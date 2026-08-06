@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""
-Download Fama-French factor data from Ken French's Data Library.
+"""从 Ken French Data Library 下载 Fama-French 因子数据。
 
-No API key required - data is freely available from:
+数据可免费获取，无需 API key：
 https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library.html
 
-Usage:
-    uv run python data/factors/ff_download.py               # Download book essentials
-    uv run python data/factors/ff_download.py --all         # Download all datasets at all frequencies
+用法：
+    uv run python data/factors/ff_download.py               # 下载本书所需的核心数据集
+    uv run python data/factors/ff_download.py --all         # 下载全部频率下的所有数据集
     uv run python data/factors/ff_download.py --dataset ff5 --frequency daily
 """
 
@@ -18,9 +17,9 @@ from pathlib import Path
 
 from utils.downloading import load_dotenv, resolve_data_dir
 
-# Datasets the book + case studies actually consume.
-# Kept explicit so a vanilla `python data/factors/ff_download.py` produces
-# every file the chapter notebooks and case study analytics expect.
+# 本书正文与案例研究实际使用的数据集。
+# 显式列出这些组合，确保直接运行 `python data/factors/ff_download.py` 即可生成
+# 各章 notebook 与案例分析所需的全部文件。
 BOOK_ESSENTIALS = [
     ("ff3", "daily"),
     ("ff3", "monthly"),
@@ -73,15 +72,15 @@ def main():
     print(f"Output: {output_dir}")
     print()
 
-    # Initialize provider with caching to output directory
+    # 初始化 provider，并将输出目录同时用作缓存目录
     provider = FamaFrenchProvider(cache_path=output_dir, use_cache=True)
 
-    # List datasets
+    # 列出数据集
     if args.list:
         print("Available dataset categories:")
         for category, datasets in FF_CATEGORIES.items():
             print(f"\n  {category}:")
-            for ds in datasets[:5]:  # Show first 5
+            for ds in datasets[:5]:  # 仅显示前 5 项
                 print(f"    - {ds}")
             if len(datasets) > 5:
                 print(f"    ... and {len(datasets) - 5} more")
@@ -90,7 +89,7 @@ def main():
         print("Use --all to download everything")
         return
 
-    # Build (dataset, frequency) job list.
+    # 构建 `(dataset, frequency)` 任务列表
     if args.dataset:
         frequencies = [args.frequency] if args.frequency else ["daily", "monthly"]
         jobs = [(args.dataset, freq) for freq in frequencies]
@@ -99,7 +98,7 @@ def main():
         frequencies = [args.frequency] if args.frequency else ["daily", "monthly"]
         jobs = list(product(all_datasets, frequencies))
     else:
-        # Default: book essentials. Honour --frequency if user asked for one.
+        # 默认下载本书核心数据；若指定 --frequency，则只使用该频率
         if args.frequency:
             unique_datasets = list(dict.fromkeys(ds for ds, _ in BOOK_ESSENTIALS))
             jobs = [(d, args.frequency) for d in unique_datasets]
@@ -124,7 +123,7 @@ def main():
     print(f"Data saved to: {output_dir}")
     print()
 
-    # List saved files
+    # 列出已保存文件
     parquet_files = list(output_dir.glob("*.parquet"))
     if parquet_files:
         print(f"Files created ({len(parquet_files)}):")

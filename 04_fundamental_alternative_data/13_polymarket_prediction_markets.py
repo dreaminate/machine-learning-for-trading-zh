@@ -1,34 +1,33 @@
 # %% [markdown]
-# # Polymarket Prediction Markets: High-Liquidity Crypto Event Contracts
+# # Polymarket 预测市场：高流动性加密事件合约
 #
-# **Chapter 4: Fundamental and Alternative Data**
-# **Docker image**: `ml4t`
+# **第 4 章：基本面与另类数据**
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
+# ## 研究目的
 #
-# Polymarket is the world's largest prediction market by trading volume, operating
-# on the Polygon blockchain with USDC settlement. This notebook loads pre-downloaded
-# Polymarket OHLCV data from the centralized data pipeline and compares it with the
-# Kalshi data from the previous notebook to illustrate cross-platform differences in
-# liquidity, pricing, and market structure. An optional live API demo is available
-# for interactive use but disabled by default for automated runs.
+# 按成交量计算，Polymarket 是全球最大的预测市场。该平台运行在 Polygon 区块链上，
+# 并使用 USDC 结算。本 notebook 从统一数据流水线加载预先下载的 Polymarket OHLCV 数据，
+# 再与前一个 notebook 的 Kalshi 数据比较，分析两个平台在流动性、定价和市场结构上的差异。
+# 另提供可选的实时 API 演示，供交互式使用；自动运行时默认关闭。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# After completing this notebook, you will be able to:
-# - Understand Polymarket contract structure and crypto mechanics
-# - Load and explore pre-downloaded Polymarket OHLCV data
-# - Compare Polymarket vs Kalshi on overlapping markets (Fed rate decisions)
-# - Build implied probability indicators from prediction market OHLCV
+# 完成本 notebook 后，你应能够：
+# - 理解 Polymarket 合约结构与链上运行机制；
+# - 加载并分析预先下载的 Polymarket OHLCV 数据；
+# - 在重叠市场（例如 Fed 利率决策）上比较 Polymarket 与 Kalshi；
+# - 根据预测市场 OHLCV 构造隐含概率指标。
 #
-# ## Cross-References
+# ## 前后关联
 #
-# - **Upstream**: `data/prediction_markets/download.py` (batch downloads)
-# - **Downstream**: Chapter 8 event features, macro regime indicators
-# - **Related**: [`12_kalshi_prediction_markets`](12_kalshi_prediction_markets.ipynb) (CFTC-regulated alternative)
+# - **上游**：`data/prediction_markets/download.py`，执行批量下载；
+# - **下游**：第 8 章事件特征、宏观 regime 指标；
+# - **相关内容**：[`12_kalshi_prediction_markets`](12_kalshi_prediction_markets.ipynb)，
+#   受 CFTC 监管的替代平台。
 
 # %%
-"""Polymarket Prediction Markets — compare crypto-based event contracts with Kalshi for ML feature engineering."""
+"""比较 Polymarket 加密事件合约与 Kalshi，并构造 ML 特征。"""
 
 import warnings
 
@@ -43,39 +42,38 @@ from utils.paths import get_output_dir
 from utils.style import COLORS
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 默认配置；CI 中由 Papermill 注入 override
 LIVE = False
 
 # %% [markdown]
-# ## 1. Polymarket Contract Structure
+# ## 1. Polymarket 合约结构
 #
-# Polymarket uses conditional tokens on the Polygon blockchain.
-# Each market has YES and NO outcome tokens that trade against USDC.
+# Polymarket 在 Polygon blockchain 上使用 conditional token。每个 market 都有 YES 与 NO
+# outcome token，并以 USDC 交易。
 #
-# | Feature | Description |
-# |---------|-------------|
-# | **Settlement** | USDC (stablecoin) |
-# | **Position Limit** | None |
+# | 特征 | 说明 |
+# |------|------|
+# | **Settlement** | USDC（stablecoin） |
+# | **Position Limit** | 无 |
 # | **Trading** | 24/7 |
-# | **Fees** | Maker rebates, taker fees (~1-2%) |
-# | **Min Order** | ~$1 |
+# | **Fee** | Maker rebate、taker fee，约 1% 至 2% |
+# | **Minimum Order** | 约 1 美元 |
 #
-# ### Polymarket vs Kalshi
+# ### Polymarket 与 Kalshi 对比
 #
-# | Aspect | Polymarket | Kalshi |
-# |--------|------------|--------|
-# | **Regulation** | Unregulated | CFTC-regulated |
-# | **Liquidity** | Higher | Lower |
-# | **US Access** | Restricted | Yes |
-# | **Settlement** | USDC (crypto) | USD (fiat) |
-# | **Position Limits** | None | \$25,000 |
+# | 维度 | Polymarket | Kalshi |
+# |------|------------|--------|
+# | **Regulation** | 未监管 | CFTC-regulated |
+# | **Liquidity** | 较高 | 较低 |
+# | **美国用户访问** | 受限 | 可以 |
+# | **Settlement** | USDC（crypto） | USD（fiat） |
+# | **Position Limit** | 无 | 25,000 美元 |
 
 # %% [markdown]
-# ## 2. Load Polymarket Data
+# ## 2. 加载 Polymarket 数据
 #
-# We load pre-downloaded OHLCV data produced by
-# `data/prediction_markets/download.py`. This keeps Chapter 4 notebooks aligned
-# with the centralized data workflow used elsewhere in the book.
+# 加载由 `data/prediction_markets/download.py` 预先下载的 OHLCV data，使第 4 章 notebook
+# 与全书其他部分的统一 data workflow 保持一致。
 
 # %%
 df = load_polymarket()
@@ -87,21 +85,18 @@ df.group_by("symbol").len().rename({"len": "days"}).sort("symbol")
 
 
 # %% [markdown]
-# ## 3. Contract Universe
+# ## 3. 合约池
 #
-# The downloaded dataset contains daily OHLCV bars for curated, non-political
-# Polymarket contracts. The `close` price is the implied probability of the YES
-# outcome. We summarize the downloaded universe before comparing it with Kalshi.
+# 下载的数据集包含经过筛选的非政治类 Polymarket 合约日频 OHLCV bar。`close` 表示
+# YES 结果的隐含概率。与 Kalshi 比较前，先汇总已下载的合约池。
 
 
 # %%
-# Map every contract into the four trading-relevant buckets the chapter
-# discusses (monetary_policy, crypto, commodities, geopolitics) using a
-# native polars regex chain — no Python UDF. The inference takes
-# precedence over the loader's coarser provider category (e.g. an
-# "economics" Fed-rate contract maps to monetary_policy here) so that
-# the cross-platform Fed comparison below picks it up. Anything that
-# doesn't match falls back to the provider category, then to "other".
+# 使用 Polars 原生正则表达式链，而不是 Python UDF，将每份合约映射到本章讨论的四个
+# 交易相关类别：monetary_policy、crypto、commodities、geopolitics。推断结果优先于
+# loader 提供的粗粒度供应商类别。例如，`economics` 类别下的 Fed 利率合约在此映射为
+# monetary_policy，确保下文的跨平台 Fed 比较能够识别。未匹配的合约依次回退到供应商
+# 类别和 `other`。
 slug = pl.col("symbol").str.to_lowercase().str.replace_all("-", " ")
 inferred_category = (
     pl.when(slug.str.contains(r"\b(fed|interest rate|fomc|inflation|cpi|gdp)\b"))
@@ -138,14 +133,13 @@ contracts = (
 contracts
 
 # %% [markdown]
-# The centralized download focuses on curated, non-political contracts with
-# useful history. This is a better fit for reproducible notebook execution than
-# querying whatever happens to be live on Polymarket at run time.
+# 统一下载流程只处理经过筛选、具有有效历史的非政治类合约。与运行时查询 Polymarket
+# 实时市场相比，这种方式更适合可复现的 Notebook 执行。
 
 # %% [markdown]
-# ## 4. Categorizing Markets
+# ## 4. 市场分类
 #
-# We compare the downloaded Polymarket markets by broad event category.
+# 按宽口径事件类别比较已下载的 Polymarket 市场。
 
 # %%
 category_stats = (
@@ -161,10 +155,9 @@ category_stats = (
 category_stats
 
 # %% [markdown]
-# ## 5. Implied Probability Distribution
+# ## 5. 隐含概率分布
 #
-# The closing price is the market's implied probability of the event occurring.
-# We visualize the latest contract probabilities across the downloaded universe.
+# 收盘价表示市场对事件发生概率的隐含估计。这里可视化已下载合约池中各合约的最新概率。
 
 # %%
 valid_prices = contracts.filter(pl.col("latest_prob").is_not_null())
@@ -196,21 +189,17 @@ fig.update_layout(
 fig.show()
 
 # %% [markdown]
-# Contracts near 0 or 1 reflect near-consensus outcomes. The contracts between
-# 0.2 and 0.8 are where genuine uncertainty exists and where prediction market
-# signals are typically most useful for feature engineering.
+# 概率接近 0 或 1 的合约反映接近共识的结果。位于 0.2 至 0.8 之间的合约仍有较大
+# 不确定性，此时预测市场信号对特征工程
+# 通常也最有价值。
 
 # %% [markdown]
-# ## 6. Volume vs Intraday Range
+# ## 6. 成交量与日内区间
 #
-# In the current snapshot, the downloaded universe has 1-2 daily bars per
-# market, so per-contract total volume is essentially constant across rows
-# (the sum-of-bars proxy clusters in a narrow band) and the corresponding
-# scatter degenerates into a vertical strip. Rather than ship a misleading
-# visual, we report the same information as a table: contracts ranked by
-# average intraday range within each category. When the downloader window
-# is widened (more bars per market), the scatter regains its usual
-# volume-vs-volatility spread.
+# 当前快照中，每个市场只有 1 至 2 根日频 bar，因此各合约的总成交量基本不变；按 bar
+# 求和得到的代理值集中在很窄区间，对应散点图会退化为垂直条带。为避免提供误导性图形，
+# 这里改用表格报告相同信息：在各类别内按平均日内区间排序合约。扩大下载窗口、增加每个
+# 市场的 bar 数后，散点图才会恢复常见的成交量与波动率离散关系。
 
 # %%
 category_colors = {
@@ -229,21 +218,17 @@ contracts.select(
 ).sort("avg_intraday_range", descending=True).head(10)
 
 # %% [markdown]
-# High-volume, high-range contracts are the ones where new information moved
-# probabilities meaningfully — the natural candidates for event features or
-# cross-platform comparison.
+# 高成交量、高日内区间合约的概率会对新信息产生显著反应，适合作为事件特征或跨平台
+# 比较的候选对象。
 
 # %% [markdown]
-# ## 7. Probability Evolution
+# ## 7. 概率演化
 #
-# The downloaded OHLCV data lets us inspect how probability evolved through
-# time for the most active contracts.
+# 使用已下载的 OHLCV 数据，检查最活跃合约的概率如何随时间演化。
 
 # %%
-# Pick the three contracts whose probability moved most over the snapshot
-# (largest |latest_prob - initial_prob|). Picking by total_volume can land
-# on contracts that flat-lined near 0 or 1 across both available bars,
-# producing a near-blank chart.
+# 选择快照内概率变动最大的三份合约，即 `|latest_prob-initial_prob|` 最大者。若按
+# `total_volume` 选择，可能选中两根 bar 都在 0 或 1 附近横盘的合约，导致图表几乎为空。
 movers = (
     contracts.with_columns(
         (pl.col("latest_prob") - pl.col("initial_prob")).abs().alias("abs_move"),
@@ -287,20 +272,17 @@ fig.update_layout(
 fig.show()
 
 # %% [markdown]
-# The snapshot bundled with the book covers a 24-hour window with one or two
-# daily bars per contract, so the trajectories appear close to flat: the
-# downloader is configured for a reproducible smoke test, not a long history.
-# Widen the window via the downloader's `--max-markets-per-category` and
-# `--search-results-per-query` flags to surface multi-week histories. The
-# most informative contracts are those that both moved materially and stayed
-# away from the trivial 0 or 1 endpoints for part of the sample.
+# 教材内置快照覆盖 24 小时，每份合约只有 1 至 2 根日频 bar，因此轨迹接近水平。下载器
+# 默认配置用于可复现的 smoke test，而不是长期历史研究。可通过
+# `--max-markets-per-category` 与 `--search-results-per-query` 扩大窗口，取得多周历史。
+# 信息量最高的合约应同时满足：概率有显著变动，且在部分样本期内未停留在 0 或 1 的
+# 无信息端点。
 
 # %% [markdown]
-# ## 8. Optional Live Market Discovery Demo
+# ## 8. 可选的实时市场发现演示
 #
-# The main notebook path should use the centralized downloads. For interactive
-# exploration, set `LIVE=True` via papermill or in the notebook to inspect the
-# current Polymarket market universe without affecting routine test runs.
+# Notebook 主流程应使用统一下载的数据。交互式探索时，可通过 Papermill 或 Notebook
+# 将 `LIVE=True`，检查当前 Polymarket 市场池，不影响常规测试运行。
 
 # %%
 live_snapshot = None
@@ -328,12 +310,11 @@ else:
 live_snapshot.head(10) if live_snapshot is not None else None
 
 # %% [markdown]
-# ## 9. Fed Rate Markets — Cross-Platform Comparison
+# ## 9. Fed 利率市场：跨平台比较
 #
-# Both Polymarket and Kalshi offer binary contracts on Federal Reserve
-# rate decisions. This creates a natural cross-platform comparison. We
-# load the Kalshi OHLCV data from disk (see notebook 13) and compare it
-# with downloaded Polymarket monetary-policy contracts.
+# Polymarket 与 Kalshi 均提供美联储利率决议的二元合约，适合进行跨平台比较。这里从
+# 本地加载 Kalshi OHLCV 数据，见 Notebook 13，并与已下载的 Polymarket 货币政策合约
+# 比较。
 
 # %%
 kalshi_df = load_kalshi()
@@ -349,12 +330,11 @@ print(f"Polymarket Fed/Macro markets: {len(fed_markets)}")
 fed_markets.select("symbol", "latest_prob", "total_volume", "avg_intraday_range")
 
 # %% [markdown]
-# ## 10. Kalshi Rate Threshold Probabilities
+# ## 10. Kalshi 利率阈值概率
 #
-# Kalshi offers multiple threshold contracts per FOMC meeting (e.g., rate
-# above 4.00%, 4.25%, 4.50%). These form a probability distribution over
-# rate outcomes. We visualize the latest Kalshi prices alongside the latest
-# downloaded Polymarket monetary-policy probabilities.
+# Kalshi 为每次 FOMC 会议提供多份阈值合约，例如利率高于 4.00%、4.25%、4.50%。这些
+# 合约共同构成利率结果的概率分布。这里并排展示 Kalshi 最新价格与已下载的 Polymarket
+# 货币政策概率。
 
 # %%
 kalshi_latest = (
@@ -423,30 +403,26 @@ fig.update_layout(
     legend=dict(orientation="h", yanchor="top", y=-0.35, xanchor="center", x=0.5),
     margin=dict(t=110, b=180, l=60, r=40),
 )
-# Push subplot titles down so the legend at the top of plot area can fit
+# 下移 subplot title，为 plot area 顶部 legend 留出空间
 for ann in fig.layout.annotations:
     ann.update(y=1.05)
 
 fig.show()
 
 # %% [markdown]
-# Kalshi's threshold structure (rate above X%) provides a richer view of the
-# probability distribution over rate outcomes. Polymarket tends to structure
-# the same underlying event as separate yes/no questions. Both encode similar
-# information, but with different contract designs.
+# Kalshi 的阈值结构，即利率高于 X%，能更完整地展示利率结果的概率分布。Polymarket
+# 倾向于将同一底层事件拆为独立的是/否问题。两者编码的信息相近，但合约设计不同。
 
 # %% [markdown]
-# ## 11. Volume Comparison
+# ## 11. 成交量比较
 #
-# Both datasets expose provider-specific volume fields. The absolute units are
-# not directly comparable, but relative activity still helps identify which
-# contracts matter most within each platform.
+# 两个数据集都提供按各自平台口径定义的成交量字段。绝对单位不能直接比较，但相对活跃度
+# 仍可用于识别各平台内最重要的合约。
 
 # %% [markdown]
-# Polymarket reports volume as USDC notional traded on the bar; Kalshi
-# reports daily contract count. The two are not directly comparable and
-# the table below should be read column-by-column to rank contracts
-# within each provider, not as a cross-provider volume ratio.
+# Polymarket 的 `volume` 表示每根 bar 的 USDC 名义成交额；Kalshi 则报告日度合约成交
+# 数量。两者不能直接比较。下表应按列阅读，用于各平台内部的合约排序，不能解释为跨平台
+# 成交量比率。
 
 # %%
 pl.DataFrame(
@@ -466,15 +442,14 @@ fed_markets.select("symbol", "total_volume", "avg_intraday_range").sort(
 )
 
 # %% [markdown]
-# Within each platform, the busiest contracts tend to be the most informative
-# because they aggregate more views and move more cleanly in response to new
-# information.
+# 在各平台内部，最活跃的合约往往信息量最高，因为它们聚合更多观点，对新信息的价格响应
+# 也更清晰。
 
 # %% [markdown]
-# ## 12. Event Indicators for ML
+# ## 12. 用于 ML 的事件指标
 #
-# The downloaded OHLCV data supports simple event features: implied probability,
-# conviction, intraday range, and a high-confidence flag.
+# 已下载的 OHLCV 数据可用于构造简单事件特征：隐含概率、conviction、日内区间和
+# high-confidence 标记。
 
 # %%
 features = df.select(
@@ -556,12 +531,11 @@ for ann in fig.layout.annotations:
 fig.show()
 
 # %% [markdown]
-# Monetary policy markets tend to have high conviction (prices near 0 or 1)
-# because FOMC outcomes are well-anticipated. Crypto and commodity markets
-# show more dispersion — more opportunities for ML-driven signals.
+# 货币政策市场通常具有较高 conviction，价格接近 0 或 1，因为 FOMC 结果往往已被充分
+# 预期。加密资产与商品市场的离散程度更高，提供更多由 ML 驱动的信号机会。
 
 # %% [markdown]
-# ## 13. Data Quality Assessment
+# ## 13. 数据质量评估
 
 # %%
 quality = (
@@ -578,7 +552,7 @@ quality = (
 quality
 
 # %% [markdown]
-# ## 14. Save Enriched Data
+# ## 14. 保存增强数据
 
 # %%
 output_dir = get_output_dir(4, "polymarket")
@@ -590,21 +564,20 @@ features.write_parquet(output_file)
 print(f"Saved {len(features)} Polymarket feature rows to {output_file}")
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 核心结论
 #
-# 1. **Centralized data path**: This notebook now uses the shared
-#    `data/prediction_markets/download.py` pipeline by default, matching the
-#    broader book workflow
+# 1. **统一 data path**：本 notebook 默认使用共享的
+#    `data/prediction_markets/download.py` pipeline，与全书整体 workflow 一致；
 #
-# 2. **Downloaded OHLCV is enough for modeling**: Probability level, conviction,
-#    and intraday range are available without hitting the live API during notebook runs
+# 2. **已下载 OHLCV 足以支持建模**：notebook 运行时无需调用 live API，即可取得 probability
+#    level、conviction 与 intraday range；
 #
-# 3. **Optional live demo remains available**: Set `LIVE=True` for an interactive
-#    market-discovery demo when current Polymarket snapshots are the point
+# 3. **保留可选 live demo**：需要交互式 market discovery、关注当前 Polymarket snapshot 时，
+#    可设置 `LIVE=True`；
 #
-# 4. **Complementary platforms**: Kalshi provides richer threshold structure,
-#    while Polymarket adds a broader crypto-native event universe. Using both
-#    gives a more complete view
+# 4. **两个平台具有互补性**：Kalshi 提供更丰富的 threshold structure，Polymarket 则提供
+#    范围更广的 crypto-native event universe。结合两者可获得更完整视角。
 #
-# **Previous**: See [`12_kalshi_prediction_markets`](12_kalshi_prediction_markets.ipynb) for OHLCV time series
-# analysis using pre-downloaded Kalshi data.
+# **上一节**：参见
+# [`12_kalshi_prediction_markets`](12_kalshi_prediction_markets.ipynb)，使用预先下载的
+# Kalshi data 分析 OHLCV time series。

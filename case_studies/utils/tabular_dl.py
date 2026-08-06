@@ -1,10 +1,10 @@
-"""Shared tabular deep learning pipeline for Ch12 case study templates.
+"""供第 12 章案例模板共用的表格深度学习流水线。
 
-Provides:
-- TabMModel: Rank-1 adapter MLP ensemble (Gorishniy et al., ICLR 2025)
-- run_tabm_cv(): Walk-forward CV with epoch-checkpoint IC evaluation
+提供以下接口：
+- TabMModel：Rank-1 adapter MLP 集成（Gorishniy 等，ICLR 2025）
+- run_tabm_cv()：在 epoch 检查点评估 IC 的 walk-forward CV
 
-Usage:
+用法：
     from case_studies.utils.tabular_dl import run_tabm_cv
     from utils.modeling import load_configs
 
@@ -34,20 +34,20 @@ from sklearn.preprocessing import StandardScaler
 from case_studies.utils.registry import compute_fold_metrics_from_predictions
 
 # ---------------------------------------------------------------------------
-# Configuration
+# 配置
 # ---------------------------------------------------------------------------
 from utils.modeling import RANDOM_SEED, seed_everything
 
 # ---------------------------------------------------------------------------
-# TabM Model
+# TabM 模型
 # ---------------------------------------------------------------------------
 
 
 class TabMModel(nn.Module):
-    """Rank-1 adapter MLP ensemble for tabular data.
+    """面向表格数据的 Rank-1 adapter MLP 集成模型。
 
-    Shared backbone + M rank-1 scaling vectors = efficient deep ensemble.
-    From Gorishniy et al. (ICLR 2025).
+    共享 backbone 配合 M 个 rank-1 缩放向量，以较低成本构造深度集成。
+    方法出自 Gorishniy 等（ICLR 2025）。
     """
 
     def __init__(
@@ -60,7 +60,7 @@ class TabMModel(nn.Module):
         super().__init__()
         self.n_members = n_members
 
-        # Shared backbone
+        # 共享 backbone
         self.backbone = nn.Sequential(
             nn.Linear(n_features, hidden_dim),
             nn.ReLU(),
@@ -70,23 +70,23 @@ class TabMModel(nn.Module):
             nn.Dropout(dropout),
         )
 
-        # Per-member rank-1 adapters (scaling vectors for last hidden layer)
+        # 各成员独立的 rank-1 adapter，即最后一层隐藏表示的缩放向量
         self.adapters = nn.Parameter(torch.randn(n_members, hidden_dim) * 0.1)
 
-        # Per-member output heads
+        # 各成员独立的输出头
         self.heads = nn.ModuleList([nn.Linear(hidden_dim, 1) for _ in range(n_members)])
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        h = self.backbone(x)  # (batch, hidden)
+        h = self.backbone(x)  # 形状：(batch, hidden)
         outputs = []
         for i in range(self.n_members):
-            h_adapted = h * self.adapters[i].unsqueeze(0)  # rank-1 scaling
+            h_adapted = h * self.adapters[i].unsqueeze(0)  # rank-1 缩放
             outputs.append(self.heads[i](h_adapted))
-        return torch.stack(outputs, dim=0).mean(dim=0).squeeze(-1)  # (batch,)
+        return torch.stack(outputs, dim=0).mean(dim=0).squeeze(-1)  # 形状：(batch,)
 
 
 # ---------------------------------------------------------------------------
-# Prediction Helpers
+# 预测辅助函数
 # ---------------------------------------------------------------------------
 
 
@@ -96,7 +96,7 @@ def _predict_in_chunks(
     device: torch.device,
     chunk_size: int = 32768,
 ) -> np.ndarray:
-    """Predict on large arrays in chunks to avoid GPU OOM."""
+    """对大型数组分块预测，避免 GPU 内存不足。"""
     model.eval()
     preds = []
     with torch.no_grad():
@@ -113,7 +113,7 @@ def _run_tabpfn_fold(
     max_samples: int,
     n_ensemble: int,
 ) -> np.ndarray:
-    """Run TabPFN on a single fold. Returns predictions or raises."""
+    """在单个 fold 上运行 TabPFN；成功时返回预测，否则抛出异常。"""
     from tabpfn import TabPFNRegressor
 
     if len(X_train) > max_samples:
@@ -127,7 +127,7 @@ def _run_tabpfn_fold(
 
 
 # ---------------------------------------------------------------------------
-# Training Loop
+# 训练循环
 # ---------------------------------------------------------------------------
 
 
@@ -144,12 +144,12 @@ def _train_tabm_fold(
     checkpoint_interval: int,
     device: torch.device,
 ) -> tuple[dict[int, float], dict[int, np.ndarray], dict[int, float]]:
-    """Train TabM on one fold, storing predictions at ALL checkpoints.
+    """在单个 fold 上训练 TabM，并保存所有检查点的预测。
 
-    Trains to completion (no early stopping). Stores predictions at every
-    checkpoint so the caller can select the best epoch after all folds finish.
+    训练完整轮次，不使用 early stopping。每个检查点都保存预测，使调用方可在
+    所有 fold 完成后选择最佳 epoch。
 
-    Returns (checkpoint_ics, checkpoint_predictions, epoch_losses).
+    返回 (checkpoint_ics, checkpoint_predictions, epoch_losses)。
     """
     model = model.to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
@@ -187,7 +187,7 @@ def _train_tabm_fold(
         avg_loss = epoch_loss / max(n_batches, 1)
         epoch_losses[epoch] = avg_loss
 
-        # Evaluate and store predictions at checkpoint epochs
+        # 在检查点 epoch 评估并保存预测
         if epoch % checkpoint_interval == 0 or epoch == n_epochs:
             val_preds = _predict_in_chunks(model, X_val, device)
             ic_frame = pl.DataFrame(
@@ -218,7 +218,7 @@ def _train_tabm_fold(
 
 
 # ---------------------------------------------------------------------------
-# Incremental Save/Load Helpers
+# 增量保存与加载辅助函数
 # ---------------------------------------------------------------------------
 
 
@@ -226,7 +226,7 @@ from case_studies.utils.registry.store import flush_fold_predictions
 
 
 def _load_incremental_preds(incr_dir: Path) -> pl.DataFrame:
-    """Reassemble all predictions from incremental fold saves."""
+    """从各 fold 的增量保存文件中重新组装全部预测。"""
     parquet_files = sorted(incr_dir.glob("*.parquet"))
     if not parquet_files:
         return pl.DataFrame()
@@ -234,7 +234,7 @@ def _load_incremental_preds(incr_dir: Path) -> pl.DataFrame:
 
 
 def _load_incremental_preds_for_config(incr_dir: Path, config_name: str) -> pl.DataFrame:
-    """Reassemble one config's predictions from its per-fold incremental saves."""
+    """从逐 fold 增量保存文件中重新组装单个配置的预测。"""
     parquet_files = sorted(incr_dir.glob(f"{config_name}_fold*.parquet"))
     if not parquet_files:
         return pl.DataFrame()
@@ -242,7 +242,7 @@ def _load_incremental_preds_for_config(incr_dir: Path, config_name: str) -> pl.D
 
 
 # ---------------------------------------------------------------------------
-# Registry Integration
+# Registry 接入
 # ---------------------------------------------------------------------------
 
 
@@ -262,7 +262,7 @@ def _register_tabm_config(
     elapsed_s: float | None = None,
     prediction_split: str = "validation",
 ) -> str:
-    """Register a single tabm config — thin delegate to register_epoch_checkpoint."""
+    """登记单个 TabM 配置，具体写入委托给 register_epoch_checkpoint。"""
     from case_studies.utils.registry import register_epoch_checkpoint
 
     return register_epoch_checkpoint(
@@ -285,7 +285,7 @@ def _register_tabm_config(
 
 
 # ---------------------------------------------------------------------------
-# Main CV Pipeline
+# CV 主流水线
 # ---------------------------------------------------------------------------
 
 
@@ -310,47 +310,47 @@ def run_tabm_cv(
     force_retrain: bool = False,
     prediction_split: str = "validation",
 ) -> dict[str, Any]:
-    """Walk-forward tabular DL CV with epoch-checkpoint IC evaluation.
+    """执行在 epoch 检查点评估 IC 的表格深度学习 walk-forward CV。
 
-    All training parameters (n_epochs, batch_size, checkpoint_interval) are
-    read from each config dict. Config dicts come from ``load_configs()``.
+    所有训练参数（n_epochs、batch_size、checkpoint_interval）均从各配置字典
+    读取。配置字典由 ``load_configs()`` 提供。
 
-    Parameters
-    ----------
+    参数
+    ----
     dataset_pd : pandas DataFrame
-        Full dataset with features, label, date, and entity columns.
+        包含特征、标签、日期和实体列的完整数据集。
     splits : list[dict]
-        Walk-forward splits from generate_cv_splits().
+        generate_cv_splits() 生成的 walk-forward 划分。
     configs : list[dict]
-        Config dicts from ``load_configs()``. Each must have ``config_name``,
-        ``params`` (with TabM arch kwargs or TabPFN kwargs), and training
-        params: ``n_epochs``, ``batch_size``, ``checkpoint_interval``.
+        ``load_configs()`` 返回的配置字典。每项必须包含 ``config_name``、
+        ``params``（TabM 架构参数或 TabPFN 参数），以及训练参数
+        ``n_epochs``、``batch_size``、``checkpoint_interval``。
     n_features : int
-        Number of input features (injected into TabM constructor).
+        输入特征数，传入 TabM 构造函数。
     feature_names : list[str]
-        Column names to use as features.
+        用作特征的列名。
     label_col : str
-        Target column name.
+        目标列名。
     date_col : str
-        Date/timestamp column name.
+        日期或时间戳列名。
     entity_col : str
-        Entity column name (default "symbol").
+        实体列名，默认为 "symbol"。
     device : str
-        "cuda" or "cpu".
+        "cuda" 或 "cpu"。
     save_dir : Path, optional
-        Directory to save predictions and metrics.
+        预测结果和指标的保存目录。
 
-    Returns
-    -------
-    dict with keys:
-        grid_results: list[dict] — per-config results ranked by best IC
+    返回
+    ----
+    字典包含以下键：
+        grid_results: list[dict]，按最佳 IC 排序的逐配置结果
         best_config_name: str
         best_epoch: int
         best_ic: float
-        predictions: pl.DataFrame — OOS predictions from best config
-        all_predictions: pl.DataFrame — predictions for ALL configs
-        fold_metrics: pl.DataFrame — per-fold cross-sectional IC for best config
-        all_learning_curves: pl.DataFrame — IC × epoch × config
+        predictions: pl.DataFrame，最佳配置的 OOS 预测
+        all_predictions: pl.DataFrame，所有配置的预测
+        fold_metrics: pl.DataFrame，最佳配置逐 fold 的截面 IC
+        all_learning_curves: pl.DataFrame，按 IC × epoch × config 组织的学习曲线
     """
     if register and save_dir is None:
         raise ValueError(
@@ -358,9 +358,8 @@ def run_tabm_cv(
             "Pass save_dir=CASE_DIR / 'run_log' / 'training' / 'tabular_dl'"
         )
 
-    # Filter out configs whose training_hash is already complete (unless
-    # force_retrain). This prevents re-running finished work across the entire
-    # sweep — the caller can override with force_retrain=True for debugging.
+    # 除非 force_retrain=True，否则过滤掉 training_hash 已完成的配置
+    # 这样可避免在整个 sweep 中重复执行已完成任务；调试时可显式覆盖
     if register and case_study and not force_retrain:
         from case_studies.utils.registry import (
             build_training_spec,
@@ -422,7 +421,7 @@ def run_tabm_cv(
 
     dates_series = dataset_pd[date_col]
 
-    # Pre-build per-fold data: mask dates → extract numpy → impute + scale
+    # 预构造逐 fold 数据：按日期筛选，提取 numpy 数组，填补缺失值并缩放
     has_fold_temporal = temporal_by_fold is not None and temporal_keys and temporal_feature_names
     print("Preparing fold data...")
     fold_data = []
@@ -453,7 +452,7 @@ def run_tabm_cv(
             train_df = dataset_pd.loc[train_mask]
             val_df = dataset_pd.loc[val_mask]
 
-        # Drop NaN labels
+        # 删除标签为 NaN 的样本
         train_valid = train_df[label_col].notna()
         val_valid = val_df[label_col].notna()
         train_df = train_df.loc[train_valid]
@@ -470,7 +469,7 @@ def run_tabm_cv(
         val_dates = val_df[date_col].values
         val_entities = val_df[entity_col].values
 
-        # Impute + scale per fold
+        # 在每个 fold 内独立填补并缩放
         imputer = SimpleImputer(strategy="median", keep_empty_features=True)
         scaler = StandardScaler()
         X_train = scaler.fit_transform(imputer.fit_transform(X_train))
@@ -494,13 +493,13 @@ def run_tabm_cv(
     if not fold_data:
         raise ValueError("No valid folds created. Check data size.")
 
-    # Grid search — train each config, evaluate at checkpoints, store ALL predictions.
-    # Incremental save: flush predictions to disk after each fold × config.
+    # 网格搜索：训练每项配置，在检查点评估并保存全部预测
+    # 增量保存：每完成一个 fold × config 组合就将预测写入磁盘
     config_results: list[dict[str, Any]] = []
     all_curves: list[dict] = []
     training_log: list[dict] = []
 
-    # Set up incremental save directory
+    # 设置增量保存目录
     incr_dir = save_dir / "_incremental" if save_dir is not None else None
     if incr_dir is not None:
         incr_dir.mkdir(parents=True, exist_ok=True)
@@ -552,7 +551,7 @@ def run_tabm_cv(
                     )["ic_mean"]
                     fold_checkpoint_ics.setdefault(1, []).append(ic)
 
-                    # Incremental save: flush this fold's predictions to disk
+                    # 增量保存：将当前 fold 的预测写入磁盘
                     if incr_dir is not None:
                         flush_fold_predictions(
                             incr_dir,
@@ -590,7 +589,7 @@ def run_tabm_cv(
                     tabpfn_available = False
                     break
             else:
-                # TabM: train to completion, store ALL checkpoint predictions
+                # TabM：完成全部训练轮次，并保存所有检查点预测
                 tabm_kwargs = {"n_features": n_features, **cfg_params}
                 model = TabMModel(**tabm_kwargs)
                 checkpoint_ics, checkpoint_preds, epoch_losses = _train_tabm_fold(
@@ -610,7 +609,7 @@ def run_tabm_cv(
                 for ep, ic in checkpoint_ics.items():
                     fold_checkpoint_ics.setdefault(ep, []).append(ic)
 
-                # Incremental save: flush ALL checkpoint predictions for this fold
+                # 增量保存：写入当前 fold 的全部检查点预测
                 if incr_dir is not None:
                     flush_fold_predictions(
                         incr_dir,
@@ -630,7 +629,7 @@ def run_tabm_cv(
 
                 best_ep = max(checkpoint_ics, key=lambda e: checkpoint_ics[e])
                 fold_elapsed = time.perf_counter() - fold_t0
-                # Sample losses at checkpoint epochs for the log
+                # 提取检查点 epoch 的 loss，写入日志
                 loss_at_checkpoints = {
                     str(k): round(epoch_losses.get(k, 0.0), 6)
                     for k in sorted(checkpoint_ics.keys())
@@ -656,7 +655,7 @@ def run_tabm_cv(
         if is_tabpfn and not tabpfn_available:
             continue
 
-        # Find best epoch for this config (mean IC across folds)
+        # 按各 fold 平均 IC 选择当前配置的最佳 epoch
         if fold_checkpoint_ics:
             best_cp = max(
                 fold_checkpoint_ics.keys(),
@@ -693,14 +692,11 @@ def run_tabm_cv(
 
         print(f"    → best_epoch={best_cp}, IC={best_ic_val:+.4f} ({elapsed:.1f}s)")
 
-        # Incremental registration: persist this config immediately so a later
-        # interruption or re-run doesn't lose work. Safe because config-major
-        # loop: this config's folds are all complete at this point.
-        # Registers ONE prediction_set per epoch checkpoint (each parquet contains
-        # exactly one epoch's predictions). The training_run is registered once on
-        # the first epoch slice via _register_tabm_config; subsequent epochs go
-        # through register_prediction_set directly so we don't re-register the
-        # training_run each time.
+        # 增量登记：当前配置完成后立即持久化，避免后续中断或重跑时丢失结果
+        # 此处采用配置优先的循环结构，执行到这里时当前配置的所有 fold 均已完成
+        # 每个 epoch 检查点登记一个 prediction_set，每个 parquet 只含单个 epoch
+        # 的预测。首个 epoch 切片通过 _register_tabm_config 登记一次 training_run；
+        # 后续 epoch 直接调用 register_prediction_set，避免重复登记 training_run
         if register and case_study and incr_dir is not None:
             try:
                 cfg_all_preds = _load_incremental_preds_for_config(incr_dir, config_name)
@@ -713,7 +709,7 @@ def run_tabm_cv(
                     }
                     epochs = sorted(cfg_all_preds["epoch"].unique().to_list())
 
-                    # First epoch registers the training_run + its prediction_set
+                    # 首个 epoch 同时登记 training_run 和对应 prediction_set
                     first_ep = best_cp if best_cp in epochs else epochs[0]
                     first_slice = cfg_all_preds.filter(pl.col("epoch") == first_ep).drop(
                         "config", "epoch"
@@ -734,7 +730,7 @@ def run_tabm_cv(
                         prediction_split=prediction_split,
                     )
 
-                    # Remaining epochs: just register prediction_sets
+                    # 其余 epoch 只登记 prediction_set
                     for ep in epochs:
                         if ep == first_ep:
                             continue
@@ -761,7 +757,7 @@ def run_tabm_cv(
     if not config_results:
         raise ValueError("No configs completed successfully.")
 
-    # Select best config
+    # 选择最佳配置
     config_results.sort(
         key=lambda r: r["best_ic"] if not np.isnan(r["best_ic"]) else -999,
         reverse=True,
@@ -773,10 +769,10 @@ def run_tabm_cv(
 
     print(f"\n  Best: {best_config_name} @ epoch {best_epoch} (IC={best_ic:+.4f})")
 
-    # Reassemble all predictions from incremental saves
+    # 从增量保存文件中重新组装全部预测
     all_predictions = _load_incremental_preds(incr_dir) if incr_dir is not None else pl.DataFrame()
 
-    # Extract best-config predictions at best epoch
+    # 提取最佳配置在最佳 epoch 的预测
     if all_predictions.height > 0:
         best_preds_df = all_predictions.filter(
             (pl.col("config") == best_config_name) & (pl.col("epoch") == best_epoch)
@@ -790,7 +786,7 @@ def run_tabm_cv(
     learning_curves = pl.DataFrame(all_curves) if all_curves else pl.DataFrame()
     training_log_df = pl.DataFrame(training_log) if training_log else pl.DataFrame()
 
-    # Save final outputs
+    # 保存最终输出
     if save_dir is not None:
         save_dir.mkdir(parents=True, exist_ok=True)
         if predictions.height > 0:
@@ -803,12 +799,10 @@ def run_tabm_cv(
             training_log_df.write_parquet(save_dir / "training_log.parquet")
         print(f"  Saved to {save_dir}")
 
-    # Register in unified registry
-    # Note: per-config registration happens incrementally inside the training
-    # loop above (see the `register` block after each config's best_epoch is
-    # computed). The old batched registration block was removed to avoid
-    # duplicate writes — each config's training_hash is persisted immediately
-    # after its folds complete, protecting against interruption losing work.
+    # 登记到统一 registry
+    # 各配置已在上方训练循环中增量登记，位置在计算 best_epoch 后的 `register`
+    # 代码块。原批量登记逻辑已移除，以免重复写入。每项配置的全部 fold 完成后
+    # 会立即持久化 training_hash，避免中断时丢失已完成工作
 
     return {
         "grid_results": config_results,

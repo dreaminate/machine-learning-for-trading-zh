@@ -1,4 +1,4 @@
-"""Shared lazy sequence datasets for PyTorch deep-learning case studies."""
+"""供 PyTorch 深度学习案例共用的惰性序列数据集。"""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from utils.modeling import RANDOM_SEED
 
 @dataclass(slots=True)
 class SequenceStore:
-    """Per-fold sequence store backed by normalized per-symbol arrays."""
+    """逐 fold 序列存储，以标准化后的逐证券数组为底层结构。"""
 
     features: list[np.ndarray]
     targets: list[np.ndarray]
@@ -34,7 +34,7 @@ class SequenceStore:
 
 
 class FoldSequenceDataset(Dataset):
-    """Lazy map-style dataset yielding lookback windows on demand."""
+    """按需生成 lookback 窗口的惰性 map-style 数据集。"""
 
     def __init__(self, store: SequenceStore, *, include_metadata: bool = False) -> None:
         self.store = store
@@ -57,7 +57,7 @@ class FoldSequenceDataset(Dataset):
 
 
 def collate_with_metadata(batch):
-    """Collate evaluation batches while preserving timestamps/entities."""
+    """合并评估 batch，同时保留时间戳和实体信息。"""
 
     X = torch.stack([item[0] for item in batch])
     y = torch.stack([item[1] for item in batch])
@@ -67,7 +67,7 @@ def collate_with_metadata(batch):
 
 
 def materialize_store_metadata(store: SequenceStore) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return targets, timestamps, and entities in dataset order."""
+    """按数据集顺序返回目标值、时间戳和实体。"""
 
     y_parts: list[np.ndarray] = []
     ts_parts: list[np.ndarray] = []
@@ -89,13 +89,13 @@ def materialize_store_metadata(store: SequenceStore) -> tuple[np.ndarray, np.nda
 def materialize_sequences(
     store: SequenceStore,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Materialize a SequenceStore into contiguous numpy arrays.
+    """将 SequenceStore 物化为连续的 numpy 数组。
 
-    Returns (X, y, timestamps, entities) where:
-    - X: shape (n_sequences, lookback, n_features), float32
-    - y: shape (n_sequences,), float32
-    - timestamps: shape (n_sequences,)
-    - entities: shape (n_sequences,), dtype U64
+    返回 (X, y, timestamps, entities)，其中：
+    - X：形状为 (n_sequences, lookback, n_features)，类型为 float32
+    - y：形状为 (n_sequences,)，类型为 float32
+    - timestamps：形状为 (n_sequences,)
+    - entities：形状为 (n_sequences,)，类型为 U64
     """
     n_seq = store.n_sequences
     if n_seq == 0:
@@ -129,7 +129,7 @@ def _sample_sequence_positions(
     lookback: int,
     max_sequences: int,
 ) -> list[np.ndarray | None]:
-    """Sample sequence endpoints while preserving full symbol coverage."""
+    """在覆盖全部证券的前提下抽样序列终点。"""
 
     sampled_positions: list[np.ndarray | None] = [None] * len(counts)
     if max_sequences <= 0 or int(counts.sum()) <= max_sequences:
@@ -182,7 +182,7 @@ def _build_symbol_arrays(
     entity_col: str,
     lookback: int,
 ) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray], list[str], np.ndarray]:
-    """Convert a fold dataframe into per-symbol arrays and sequence counts."""
+    """将 fold DataFrame 转为逐证券数组和序列计数。"""
 
     if fold_df.empty:
         return [], [], [], [], np.array([], dtype=np.int64)
@@ -194,12 +194,12 @@ def _build_symbol_arrays(
     counts: list[int] = []
 
     sorted_df = fold_df.sort_values([entity_col, date_col], kind="stable")
-    # Coerce the date column to tz-naive datetime64[ns] once. tz-aware pandas
-    # datetimes (e.g., crypto's Datetime[ms, UTC]) survive `.to_numpy()` as an
-    # object array of pd.Timestamp; that lands in polars as Object dtype,
-    # which the row-encoding path (group_by/sort/join keys) cannot handle and
-    # panics with "Unsupported in row encoding". The IC and downstream
-    # ranking ops only need unique date keys; tz is informational.
+    # 统一将日期列转为不含时区的 datetime64[ns]。带时区的 pandas datetime，
+    # 例如加密资产的 Datetime[ms, UTC]，经 `.to_numpy()` 后仍会成为
+    # pd.Timestamp object 数组，进入 polars 后对应 Object 类型。行编码路径
+    # 无法对该类型执行 group_by、sort 或 join，会报
+    # "Unsupported in row encoding"。IC 与下游排序只需要唯一日期键，
+    # 时区在此仅为附加信息
     date_col_dtype = sorted_df[date_col].dtype
     if hasattr(date_col_dtype, "tz") and date_col_dtype.tz is not None:
         sorted_df = sorted_df.assign(**{date_col: sorted_df[date_col].dt.tz_convert(None)})
@@ -209,8 +209,7 @@ def _build_symbol_arrays(
             continue
         feats = np.nan_to_num(sym_df[feature_names].to_numpy(dtype=np.float32), nan=0.0)
         targets = sym_df[label_col].to_numpy(dtype=np.float32)
-        # Cast to datetime64[ns] explicitly so concat/np.asarray downstream
-        # never falls back to object dtype.
+        # 显式转为 datetime64[ns]，避免下游 concat 或 np.asarray 回退到 object 类型
         timestamps = sym_df[date_col].to_numpy(dtype="datetime64[ns]")
         features_list.append(feats)
         targets_list.append(targets)
@@ -228,7 +227,7 @@ def _build_symbol_arrays(
 
 
 def _compute_feature_stats(features_list: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
-    """Compute mean/std across raw training rows without concatenating arrays."""
+    """无需拼接数组，直接按原始训练行计算均值和标准差。"""
 
     if not features_list:
         raise ValueError("No feature arrays available to compute scaling statistics")
@@ -255,7 +254,7 @@ def _normalize_feature_arrays(
     means: np.ndarray,
     stds: np.ndarray,
 ) -> None:
-    """Normalize feature arrays in place."""
+    """原地标准化特征数组。"""
 
     for feats in features_list:
         feats -= means
@@ -268,7 +267,7 @@ def _build_sequence_index(
     lookback: int,
     max_sequences: int,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Build flat symbol/end-position indices for a sequence store."""
+    """为序列存储构建扁平的证券索引和终点位置索引。"""
 
     sampled_positions = _sample_sequence_positions(counts, lookback, max_sequences)
     symbol_parts: list[np.ndarray] = []
@@ -277,7 +276,7 @@ def _build_sequence_index(
     for symbol_id, (entity, n_seq, positions) in enumerate(
         zip(entities, counts, sampled_positions, strict=True)
     ):
-        del entity  # entity order is already captured by the symbol_id list
+        del entity  # 实体顺序已记录在 symbol_id 列表中
         if positions is None:
             positions = np.arange(lookback, lookback + n_seq, dtype=np.int32)
         else:
@@ -298,13 +297,12 @@ def _build_val_df_with_priming(
     val_start: pd.Timestamp,
     lookback: int,
 ) -> pd.DataFrame:
-    """Per-symbol, keep last `lookback` train-tail rows + all val rows.
+    """逐证券保留训练集末尾 `lookback` 行，并拼接全部验证集行。
 
-    Train-tail rows provide the input window (priming) for the first val
-    target prediction; their labels are not emitted as val targets because
-    sequence positions start at index `lookback` within each symbol's
-    sorted array, and with exactly `lookback` priming rows the first
-    target falls at val_start.
+    训练集尾部行用于给第一个验证目标预测提供输入窗口，即 priming。这些行的
+    标签不会作为验证目标输出，因为每只证券排序后数组中的序列位置从索引
+    `lookback` 开始；恰好加入 `lookback` 行作为 priming 后，第一个目标会落在
+    val_start。
     """
     pieces: list[pd.DataFrame] = []
     for _, sym_df in full_val_source.groupby(entity_col, sort=False):
@@ -337,18 +335,16 @@ def prepare_fold_sequence_stores(
     fold_id: int | None = None,
     val_start: pd.Timestamp | str | None = None,
 ) -> tuple[SequenceStore, SequenceStore, dict[str, int]]:
-    """Build normalized train/validation sequence stores for a fold.
+    """为单个 fold 构建标准化后的训练与验证序列存储。
 
-    When ``val_start`` is provided, val sequences are built from the
-    concatenation of (a) each symbol's last ``lookback`` train-tail rows
-    and (b) its val-period rows. This "train-tail priming" ensures the
-    first val sequence predicts the target at ``val_start`` — matching
-    production behavior and Chapter 13's teaching implementation.
+    提供 ``val_start`` 时，验证序列由两部分拼接而成：每只证券训练期末尾的
+    ``lookback`` 行，以及该证券验证期内的全部行。这种 train-tail priming
+    保证第一个验证序列预测 ``val_start`` 对应目标，与生产行为和第 13 章的
+    教学实现一致。
 
-    When ``val_start`` is None, val sequences start at position
-    ``lookback`` within the val slice, which discards the first
-    ``lookback`` trading days of each val fold. Callers should pass
-    ``val_start`` so the val window aligns with production.
+    ``val_start`` 为 None 时，验证序列从验证切片内的位置 ``lookback`` 开始，
+    因而会丢弃每个验证 fold 的前 ``lookback`` 个交易日。调用方应传入
+    ``val_start``，使验证窗口与生产环境对齐。
     """
 
     use_cols = [date_col, entity_col, label_col, *feature_names]
@@ -357,9 +353,9 @@ def prepare_fold_sequence_stores(
         val_start_ts = None
     else:
         val_start_ts = pd.Timestamp(val_start)
-        # Match the date column's timezone — crypto's timestamps are
-        # tz-aware (datetime64[ms, UTC]); a tz-naive literal raises
-        # `Invalid comparison between dtype=datetime64[ms, UTC] and Timestamp`.
+        # 对齐日期列的时区。加密资产时间戳通常带时区（datetime64[ms, UTC]），
+        # 使用不带时区的字面值比较会触发
+        # `Invalid comparison between dtype=datetime64[ms, UTC] and Timestamp`
         col_tz = getattr(dataset_pd[date_col].dtype, "tz", None)
         if col_tz is not None and val_start_ts.tz is None:
             val_start_ts = val_start_ts.tz_localize(col_tz)
@@ -388,8 +384,7 @@ def prepare_fold_sequence_stores(
         )
 
         if val_start_ts is not None:
-            # Source = train-rows-before-val + val-rows (temporal columns
-            # replaced consistently per fold across both halves).
+            # 数据源 = 验证期前的训练行 + 验证行；两部分的时序列均按 fold 一致替换
             train_tail_mask = train_mask & (dataset_pd[date_col] < val_start_ts)
             full_val_source = _replace_temporal_columns(
                 dataset_pd,

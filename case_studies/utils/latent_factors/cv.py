@@ -1,4 +1,4 @@
-"""Walk-forward orchestration for latent factor models."""
+"""潜在因子模型的 walk-forward 编排。"""
 
 from __future__ import annotations
 
@@ -96,7 +96,7 @@ def run_latent_factor_cv(
     score_cadence: str | None = None,
     score_rebalance_step: int | None = None,
 ) -> dict[str, Any]:
-    """Run walk-forward latent factor CV from the raw dated dataset."""
+    """基于原始带日期数据集执行潜在因子 walk-forward CV。"""
     del panel_data
     if dataset is None or feature_names is None or label_col is None:
         raise ValueError(
@@ -263,9 +263,8 @@ def run_latent_factor_cv(
 
             if model_name in model_kwargs:
                 allowed = set(inspect.signature(runner).parameters.keys())
-                # Preset overrides defaults but must not stomp on parameters the
-                # caller explicitly passed via the cv-level signature (e.g.
-                # n_epochs for cae/sae) — Papermill smoke tests rely on this.
+                # Preset 可以覆盖默认值，但不能覆盖调用方通过 CV 级函数签名显式传入的
+                # 参数，例如 CAE/SAE 的 n_epochs；Papermill smoke test 依赖这一约定
                 explicit = {"n_epochs"} if model_name in {"cae", "sae"} else set()
                 kwargs.update(
                     {

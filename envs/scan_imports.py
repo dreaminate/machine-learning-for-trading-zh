@@ -1,35 +1,32 @@
 #!/usr/bin/env python3
-"""AST-based import scanner for the ML4T book codebase.
+"""基于 AST 扫描 ML4T 代码库的 import。
 
-Walks every ``.py`` file in the source tree, extracts the third-party
-top-level imports, and classifies them by Docker image (ml4t / py312 /
-benchmark / rapids). The scanner is the source of truth that
-``test_all_imports.py`` and ``tests/test_import_coverage.py`` use to
-detect drift — if a new chapter pulls in a dependency that isn't installed
-in the image a reader built, the scanner will flag it.
+遍历源代码树中的每个 ``.py`` 文件，提取第三方顶层 import，并按 Docker 镜像
+ml4t、py312、benchmark、rapids 分类。``test_all_imports.py`` 与
+``tests/test_import_coverage.py`` 以该扫描结果为依赖漂移的事实来源。若新章节引入的依赖
+未安装在读者构建的镜像中，扫描器会报告问题。
 
-First-party modules are auto-detected (any ``.py`` stem or ``__init__.py``
-package directory in the repo tree is treated as local and excluded).
-Stdlib modules are filtered via ``sys.stdlib_module_names``.
+第一方模块自动识别：仓库中任意 ``.py`` stem 或含 ``__init__.py`` 的包目录都视为本地
+模块并排除。标准库通过 ``sys.stdlib_module_names`` 过滤。
 
-Usage
------
+用法
+----
 
-As a library::
+作为库调用：
 
     from envs.scan_imports import scan_repo, classify, IMAGE_OVERRIDES
 
     external = scan_repo()                 # set[str] of 3rd-party import names
     groups = classify(external)            # {image_id: set[str]}
 
-As a CLI (inside a Docker container or locally)::
+作为 CLI 在 Docker 容器或本地运行：
 
-    python envs/scan_imports.py                    # test ml4t image
-    python envs/scan_imports.py --image py312      # only py312 packages
-    python envs/scan_imports.py --list             # list, don't import
-    python envs/scan_imports.py --verbose          # show all successes
+    python envs/scan_imports.py                    # 测试 ml4t 镜像
+    python envs/scan_imports.py --image py312      # 只测试 py312 包
+    python envs/scan_imports.py --list             # 仅列出，不导入
+    python envs/scan_imports.py --verbose          # 显示全部成功项
 
-Exit code: 0 if every expected import succeeded, 1 otherwise.
+全部预期 import 成功时退出码为 0，否则为 1。
 """
 
 from __future__ import annotations
@@ -43,7 +40,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# Directories to skip entirely (virtualenvs, caches, archives, .git)
+# 完全跳过的目录，包括虚拟环境、缓存、归档和 .git
 SKIP_DIRS: frozenset[str] = frozenset(
     {
         ".venv",
@@ -60,22 +57,20 @@ SKIP_DIRS: frozenset[str] = frozenset(
     }
 )
 
-# Python stdlib — auto-filtered using 3.10+ API
+# Python 标准库，通过 3.10+ API 自动过滤
 STDLIB: frozenset[str] = frozenset(sys.stdlib_module_names)
 
-# Docker-image classification for packages that are NOT in the default ml4t
-# image. Anything not listed here defaults to ``ml4t``.
+# 对不在默认 ml4t 镜像中的包进行 Docker 镜像分类；未列出的包默认归入 ml4t
 #
-# When adding a new image or dependency, extend this dict. The coverage
-# test (tests/test_import_coverage.py) enforces that everything the scanner
-# discovers is either importable in the current image or classified out.
+# 新增镜像或依赖时扩展该字典。tests/test_import_coverage.py 要求扫描到的每个依赖
+# 要么可在当前镜像导入，要么已分类到其他镜像
 IMAGE_OVERRIDES: dict[str, str] = {
-    # py312 (Python 3.12 image — packages without 3.14 wheels)
+    # py312：Python 3.12 镜像，容纳尚无 3.14 wheel 的包
     "signatory": "py312",
     "gensim": "py312",
     "pfhedge": "py312",
-    "causalimpact": "py312",  # tfcausalimpact (TFP BSTS); Ch15/06 — caps at py<3.13
-    # benchmark (Ch2/Ch3 storage-layer comparison — database clients)
+    "causalimpact": "py312",  # tfcausalimpact（TFP BSTS）；第 15 章 06，要求 py<3.13
+    # benchmark：第 2、3 章存储层比较所需数据库 client
     "arcticdb": "benchmark",
     "clickhouse_connect": "benchmark",
     "duckdb": "benchmark",
@@ -84,25 +79,24 @@ IMAGE_OVERRIDES: dict[str, str] = {
     "pykx": "benchmark",
     "questdb": "benchmark",
     "tables": "benchmark",
-    # optional — broker / market-data SDKs readers may skip
+    # 可选：读者可跳过的 broker 与市场数据 SDK
     "alpaca": "optional",
     "ib_async": "optional",
     "okx": "optional",
     "databento": "optional",
     "voyageai": "optional",
-    # optional — notebooks guard these with try/except ImportError and
-    # provide a fallback path. Readers can install on demand.
-    "openai": "optional",  # Ch22/02, Ch24/agents — alternative LLM provider
+    # 可选：notebook 通过 try/except ImportError 提供回退路径，读者可按需安装
+    "openai": "optional",  # 第 22 章 02、第 24 章 agents 的备选 LLM provider
 }
 
 VALID_IMAGES: tuple[str, ...] = ("ml4t", "py312", "benchmark", "rapids", "optional")
 
 
 def _first_party_names(root: Path) -> set[str]:
-    """Auto-detect first-party module names by scanning the tree.
+    """扫描代码树，自动识别第一方模块名。
 
-    A name is first-party if any ``{name}.py`` file or ``{name}/__init__.py``
-    package directory lives inside ``root`` (honoring SKIP_DIRS).
+    在遵守 SKIP_DIRS 的前提下，只要 ``root`` 内存在 ``{name}.py`` 或
+    ``{name}/__init__.py``，该名称即视为第一方模块。
     """
     names: set[str] = set()
     for path in root.rglob("*.py"):
@@ -119,14 +113,11 @@ def _first_party_names(root: Path) -> set[str]:
 
 
 def extract_imports_from_file(path: Path) -> set[str]:
-    """Extract every absolute top-level import name from a ``.py`` file via AST.
+    """通过 AST 提取 ``.py`` 文件中的全部绝对顶层 import 名称。
 
-    Walks the whole tree (including imports inside functions, ``try`` blocks,
-    and ``TYPE_CHECKING`` guards) — those still represent real dependencies
-    that need to resolve in the target environment.
-
-    Relative imports (``from . import X``) are ignored: they point at
-    first-party code.
+    遍历整棵 AST，包括函数、``try`` block 和 ``TYPE_CHECKING`` guard 中的 import；
+    这些依赖仍需在目标环境中可解析。相对 import（``from . import X``）指向第一方代码，
+    因此忽略。
     """
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -144,10 +135,10 @@ def extract_imports_from_file(path: Path) -> set[str]:
 
 
 def scan_repo(root: Path | None = None) -> set[str]:
-    """Return the set of external (third-party) top-level imports used in the repo.
+    """返回仓库使用的第三方顶层 import 集合。
 
-    External means: not in the Python standard library, not first-party
-    code from this repo. First-party is auto-detected from the file tree.
+    第三方指既不属于 Python 标准库，也不属于本仓库第一方代码；第一方模块从文件树
+    自动识别。
     """
     root = root or REPO_ROOT
     first_party = _first_party_names(root)
@@ -161,10 +152,9 @@ def scan_repo(root: Path | None = None) -> set[str]:
 
 
 def classify(imports: set[str]) -> dict[str, set[str]]:
-    """Partition ``imports`` by Docker image using ``IMAGE_OVERRIDES``.
+    """根据 ``IMAGE_OVERRIDES`` 按 Docker 镜像划分 ``imports``。
 
-    Returns a dict keyed by image id, with every known image pre-populated
-    so downstream code can rely on all keys being present.
+    返回以 image id 为 key 的字典，并预先加入全部已知镜像，保证下游可依赖所有 key 存在。
     """
     groups: dict[str, set[str]] = {image: set() for image in VALID_IMAGES}
     for imp in imports:
@@ -173,11 +163,10 @@ def classify(imports: set[str]) -> dict[str, set[str]]:
 
 
 def try_import(module_name: str) -> tuple[bool, str]:
-    """Attempt ``importlib.import_module(module_name)``.
+    """尝试执行 ``importlib.import_module(module_name)``。
 
-    Treats FileNotFoundError / NotADirectoryError as success — those happen
-    when a package imports OK but its configured data directory doesn't
-    exist locally, which is not an environment setup failure.
+    FileNotFoundError 与 NotADirectoryError 视为成功。这通常表示包本身可导入，只是其配置的
+    数据目录在本地不存在，不属于环境安装失败。
     """
     try:
         importlib.import_module(module_name)
@@ -186,7 +175,7 @@ def try_import(module_name: str) -> tuple[bool, str]:
         return True, ""
     except ImportError as e:
         return False, f"ImportError: {e}"
-    except Exception as e:  # noqa: BLE001 — report anything that broke the import
+    except Exception as e:  # noqa: BLE001 - 报告所有导致导入失败的异常
         return False, f"{type(e).__name__}: {e}"
 
 

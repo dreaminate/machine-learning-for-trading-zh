@@ -14,46 +14,45 @@
 # ---
 
 # %% [markdown]
-# # Sentiment Analysis Evolution: TF-IDF → Word2Vec → Transformers
+# # 情绪分析方法演进：TF-IDF → Word2Vec → Transformer
 #
-# **Chapter 10: From Text to Features - The Transformer Breakthrough**
-# **Section Reference**: See Sections 10.2, 10.3, 10.5 for conceptual discussion
+# **第 10 章：从文本到特征，Transformer 的突破**
+# **对应小节**：概念讨论见第 10.2、10.3 与 10.5 节
 #
-# **Docker image**: `ml4t-py312`
+# **Docker 镜像**：`ml4t-py312`
 #
-# > **Docker required**: This notebook uses `gensim`, which has no Python 3.14 support.
-# > Run with:
+# > **需要 Docker**：本 notebook 使用尚不支持 Python 3.14 的 `gensim`。
+# > 运行命令如下：
 # > ```bash
 # > docker compose --profile py312 run --rm py312 python 10_text_feature_engineering/03_sentiment_evolution.py
 # > ```
 #
-# ## Purpose
-# This notebook demonstrates the evolution of text representation for sentiment
-# classification, comparing three approaches on the Financial PhraseBank dataset.
-# We show how each generation of NLP techniques addresses limitations of its
-# predecessors, culminating in Transformer-based models.
+# ## 目的
+# 本 notebook 通过 Financial PhraseBank 数据集上的三种方法，展示情绪分类中文本表示的
+# 演进过程。每一代 NLP 技术都针对前一代的局限进行改进，最终发展到基于 Transformer
+# 的模型。
 #
-# ## Learning Objectives
-# After completing this notebook, you will be able to:
-# - Implement TF-IDF vectorization for document classification
-# - Use pre-trained static embeddings (GloVe) for document-level features
-# - Apply a pre-trained Transformer (FinBERT) without task-specific fine-tuning
-# - Compare accuracy and F1 scores across NLP paradigms
-# - Interpret confusion matrices to identify class-specific errors
-# - Understand why pre-trained models need fine-tuning for new tasks
+# ## 学习目标
+# 完成本 notebook 后，你将能够：
+# - 为文档分类实现 TF-IDF 向量化
+# - 使用预训练静态词向量 GloVe 构造文档级特征
+# - 在不进行任务专用 fine-tuning 的情况下应用预训练 Transformer FinBERT
+# - 比较不同 NLP 范式的 Accuracy 与 F1
+# - 解读混淆矩阵，识别各类别特定的错误
+# - 理解预训练模型在新任务上为什么需要 fine-tuning
 #
-# ## Prerequisites
-# - Sections 10.1–10.4 of the chapter (TF-IDF, static embeddings, Transformers).
-# - Financial PhraseBank `sentences_allagree` subset on disk (loaded via
-#   `data.load_financial_phrasebank`).
+# ## 前置内容
+# - 本章第 10.1-10.4 节：TF-IDF、静态词向量与 Transformer
+# - 本地 Financial PhraseBank `sentences_allagree` 子集，通过
+#   `data.load_financial_phrasebank` 加载
 #
-# ## Related Notebooks
-# - `01_word2vec_training.py` — Skip-gram mechanics on the same corpus.
-# - `04_bert_finetuning.py` — fine-tunes FinBERT on PhraseBank (this notebook
-#   shows the pre-fine-tuning baseline).
+# ## 相关 Notebooks
+# - `01_word2vec_training.py`：同一语料上的 Skip-gram 机制
+# - `04_bert_finetuning.py`：在 PhraseBank 上 fine-tune FinBERT；本 notebook 展示
+#   fine-tuning 前的基准
 
 # %%
-"""Sentiment Analysis Evolution — compare TF-IDF, Word2Vec, and Transformer approaches on Financial PhraseBank."""
+"""情绪分析方法演进：在 Financial PhraseBank 上比较 TF-IDF、Word2Vec 与 Transformer。"""
 
 import json
 import warnings
@@ -78,14 +77,14 @@ from utils.reproducibility import set_global_seeds
 warnings.filterwarnings("ignore", category=UserWarning)
 
 # %% tags=["parameters"]
-# Production defaults — Papermill can override for fast CI runs.
+# 生产环境默认值；Papermill 可为快速 CI 运行覆盖参数
 SEED = 42
-MAX_SAMPLES = 0  # 0 = use the full sentences_allagree subset
-FINBERT_TEST_SAMPLES = 0  # 0 = run FinBERT on the entire stratified test split
+MAX_SAMPLES = 0  # 0 表示使用完整 sentences_allagree 子集
+FINBERT_TEST_SAMPLES = 0  # 0 表示在完整分层测试集上运行 FinBERT
 
 # %%
-# Reproducibility — set_global_seeds covers Python random / NumPy / Torch.
-# transformers has its own RNG (used by Trainer + pipelines) that needs explicit seeding.
+# 可复现性：set_global_seeds 覆盖 Python random、NumPy 与 Torch；transformers 的
+# Trainer 和 pipeline 使用独立 RNG，需要显式设置随机种子
 set_global_seeds(SEED)
 set_transformers_seed(SEED)
 
@@ -122,19 +121,17 @@ print(json.dumps(CONFIG, indent=2))
 print("=" * 70)
 
 # %% [markdown]
-# ## 2. Load Financial PhraseBank Dataset
+# ## 2. 加载 Financial PhraseBank 数据集
 #
-# The Financial PhraseBank (Malo et al., 2014) consists of English-language
-# sentences from financial news, each labelled positive / negative / neutral
-# by 5–8 annotators. We use the `sentences_allagree` subset — the 2,264
-# sentences where every annotator picked the same label, i.e., the
-# highest-precision portion of the corpus.
+# Financial PhraseBank（Malo 等，2014）包含金融新闻中的英文句子，每个句子由 5-8 名
+# 标注者标记为正向、负向或中性。本节使用 `sentences_allagree` 子集，即全部标注者选择
+# 相同标签的 2,264 个句子，也是语料中标签精度最高的部分。
 
 # %%
 
 
 def load_financial_phrasebank() -> pl.DataFrame:
-    """Load Financial PhraseBank from canonical local storage (sentences_allagree)."""
+    """从规范本地存储加载 Financial PhraseBank 的 sentences_allagree 子集。"""
     return load_financial_phrasebank_canonical()
 
 
@@ -153,46 +150,46 @@ if MAX_SAMPLES > 0 and len(df) > MAX_SAMPLES:
     )
     print(f"Reduced dataset for test run: {len(df):,} sentences")
 
-# Map numeric labels to text
+# 将数值标签映射为文本
 label_map = {0: "negative", 1: "neutral", 2: "positive"}
 df = df.with_columns(pl.col("label").replace_strict(label_map).alias("sentiment"))
 
 # %%
 # ============================================================================
-# SANITY CHECKS
+# 合理性检查
 # ============================================================================
-# These checks ensure the data and label mapping are correct before training.
+# 这些检查用于在训练前确认数据与标签映射正确
 
 print("\n" + "=" * 70)
 print("DATASET SANITY CHECKS")
 print("=" * 70)
 
-# 1. Class distribution in full dataset
+# 1. 完整数据集的类别分布
 print("\n1. CLASS DISTRIBUTION (Full Dataset)")
 class_counts = df.group_by("label").len().sort("label")
 print(class_counts)
 
-# Majority class baseline
+# 多数类基准
 total = len(df)
 majority_row = class_counts.sort("len", descending=True).row(0)
-majority_label = majority_row[0]  # label column
-majority_count = majority_row[1]  # len column
+majority_label = majority_row[0]  # label 列
+majority_count = majority_row[1]  # len 列
 majority_baseline = majority_count / total
 print(f"\nMajority class: {label_map[majority_label]} (label={majority_label})")
 print(f"Majority baseline accuracy: {majority_baseline:.1%}")
 
-# 2. Label mapping verification
+# 2. 验证标签映射
 print("\n2. LABEL MAPPING VERIFICATION")
 print("   Dataset labels → Our labels:")
 for numeric, text in label_map.items():
     print(f"   {numeric} → {text}")
 
-# Assert label mapping matches FinBERT expectations
+# 断言标签映射符合 FinBERT 预期
 finbert_label_map = {"Negative": 0, "Neutral": 1, "Positive": 2}
 assert label_map == {0: "negative", 1: "neutral", 2: "positive"}, "Label mapping mismatch!"
 print("   [OK] Label mapping verified")
 
-# 3. Sample sentences by class
+# 3. 各类别样本句子
 print("\n3. SAMPLE SENTENCES BY CLASS")
 for label_id, label_name in label_map.items():
     sample = df.filter(pl.col("label") == label_id).head(1)["sentence"][0]
@@ -201,7 +198,7 @@ for label_id, label_name in label_map.items():
 print("\n" + "=" * 70)
 
 # %%
-# Train/test split (convert Polars columns to numpy for sklearn)
+# 切分训练集与测试集；将 Polars 列转换为 NumPy，供 sklearn 使用
 X_train, X_test, y_train, y_test = train_test_split(
     df["sentence"].to_numpy(),
     df["label"].to_numpy(),
@@ -210,7 +207,7 @@ X_train, X_test, y_train, y_test = train_test_split(
     stratify=df["label"].to_numpy(),
 )
 
-# Print split details
+# 打印切分详情
 print("\n" + "=" * 70)
 print("TRAIN/TEST SPLIT DETAILS")
 print("=" * 70)
@@ -230,7 +227,7 @@ else:
     y_test_finbert = y_test
 
 # %%
-# Class distribution in each split.
+# 各数据分区的类别分布
 train_counts = dict(zip(*np.unique(y_train, return_counts=True), strict=False))
 test_counts = dict(zip(*np.unique(y_test, return_counts=True), strict=False))
 pl.DataFrame(
@@ -242,14 +239,13 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# ## 3. TF-IDF + Logistic Regression (Lexical Baseline)
+# ## 3. TF-IDF + Logistic Regression（词汇基准）
 #
-# The simplest baseline: represent documents as weighted term frequencies,
-# then train a linear classifier. TF-IDF captures word importance but cannot
-# understand semantic similarity or context.
+# 最简单的基准是把文档表示为加权词频，再训练线性分类器。TF-IDF 能够反映词的重要性，
+# 但无法理解语义相似性与上下文。
 
 # %%
-# TF-IDF vectorization
+# TF-IDF 向量化
 tfidf = TfidfVectorizer(
     max_features=5000,
     ngram_range=(1, 2),
@@ -262,11 +258,11 @@ X_test_tfidf = tfidf.transform(X_test)
 
 print(f"TF-IDF feature dimension: {X_train_tfidf.shape[1]}")
 
-# Train logistic regression
+# 训练 Logistic Regression
 lr_tfidf = LogisticRegression(max_iter=1000, random_state=SEED)
 lr_tfidf.fit(X_train_tfidf, y_train)
 
-# Evaluate
+# 评估
 y_pred_tfidf = lr_tfidf.predict(X_test_tfidf)
 acc_tfidf = accuracy_score(y_test, y_pred_tfidf)
 f1_tfidf = f1_score(y_test, y_pred_tfidf, average="macro")
@@ -276,44 +272,43 @@ print(f"  Accuracy: {acc_tfidf:.1%}")
 print(f"  F1 (macro): {f1_tfidf:.3f}")
 
 # %% [markdown]
-# ## 4. Static Embeddings (GloVe) + Logistic Regression
+# ## 4. 静态词向量（GloVe）+ Logistic Regression
 #
-# Static embeddings map words to dense vectors that capture semantic similarity.
-# We use GloVe (Global Vectors for Word Representation) pre-trained on Wikipedia/Gigaword.
-# We average word vectors to create document representations, then train a classifier.
-# Limitation: each word has ONE vector regardless of context.
+# 静态词向量将词映射到能够反映语义相似性的稠密向量。这里使用在
+# Wikipedia/Gigaword 上预训练的 GloVe（Global Vectors for Word Representation）。
+# 对词向量取平均得到文档表示，再训练分类器。其局限是每个词只有一个向量，与上下文无关。
 
 # %% [markdown]
-# ### Load GloVe Embeddings
-# Load pre-trained GloVe vectors for document representation.
+# ### 加载 GloVe 词向量
+# 加载预训练 GloVe 向量，用于构造文档表示。
 
 # %%
 from gensim.utils import simple_preprocess
 
 
 def get_embedding_model():
-    """Load pre-trained GloVe embedding model."""
-    # Use 100-dim GloVe vectors trained on Wikipedia + Gigaword
+    """加载预训练 GloVe 嵌入模型。"""
+    # 使用在 Wikipedia + Gigaword 上训练的 100 维 GloVe 向量
     model_name = "glove-wiki-gigaword-100"
     print(f"Loading {model_name}...")
     return api.load(model_name)
 
 
 # %% [markdown]
-# ### Document Vector Computation
-# Average word vectors to create a fixed-size document representation.
+# ### 计算文档向量
+# 对词向量取平均，构造固定长度的文档表示。
 
 
 # %%
 def document_vector(doc: str, model, dim: int = 100) -> np.ndarray:
-    """Compute document vector as average of word vectors.
+    """以词向量均值计算文档向量。
 
-    Uses gensim's simple_preprocess for consistent tokenization:
-    - Lowercases text
-    - Removes punctuation and special characters
-    - Filters very short/long tokens
+    使用 gensim `simple_preprocess` 保持分词一致：
+    - 将文本转换为小写
+    - 移除标点与特殊字符
+    - 过滤过短或过长的 token
     """
-    # Use gensim's tokenizer for cleaner preprocessing
+    # 使用 gensim tokenizer 进行更规范的预处理
     words = simple_preprocess(doc, deacc=True, min_len=2, max_len=15)
     vectors = []
     for word in words:
@@ -325,22 +320,22 @@ def document_vector(doc: str, model, dim: int = 100) -> np.ndarray:
 
 
 # %%
-# Load model
+# 加载模型
 glove_model = get_embedding_model()
 embed_dim = glove_model.vector_size
 
-# Compute document vectors
+# 计算文档向量
 print("Computing document vectors...")
 X_train_emb = np.array([document_vector(doc, glove_model, embed_dim) for doc in X_train])
 X_test_emb = np.array([document_vector(doc, glove_model, embed_dim) for doc in X_test])
 
 print(f"GloVe document dimension: {X_train_emb.shape[1]}")
 
-# Train logistic regression
+# 训练 Logistic Regression
 lr_glove = LogisticRegression(max_iter=1000, random_state=SEED)
 lr_glove.fit(X_train_emb, y_train)
 
-# Evaluate
+# 评估
 y_pred_glove = lr_glove.predict(X_test_emb)
 acc_glove = accuracy_score(y_test, y_pred_glove)
 f1_glove = f1_score(y_test, y_pred_glove, average="macro")
@@ -350,24 +345,21 @@ print(f"  Accuracy: {acc_glove:.1%}")
 print(f"  F1 (macro): {f1_glove:.3f}")
 
 # %% [markdown]
-# ## 5. FinBERT Pre-trained (No Task Fine-tuning)
+# ## 5. 预训练 FinBERT（不进行任务专用 Fine-tuning）
 #
-# Transformers learn contextual representations that vary with surrounding words.
-# FinBERT (yiyanghkust/finbert-tone) is pre-trained on financial text and already
-# has a sentiment classification head. However, it was trained on analyst reports,
-# which have different phrasing patterns than Financial PhraseBank's news sentences.
-# Same labels (positive/negative/neutral), different text distribution.
+# Transformer 学习随周围词变化的上下文表示。FinBERT（yiyanghkust/finbert-tone）在金融
+# 文本上预训练，并且已经包含情绪分类 head。不过，该模型使用分析师报告训练，其表达模式
+# 不同于 Financial PhraseBank 的新闻句子。两者标签相同（正向/负向/中性），文本分布不同。
 #
-# **Critical Note**: This is NOT "zero-shot" since FinBERT-tone already has a
-# sentiment classification head trained on analyst reports. We're testing
-# **cross-dataset transfer** without task-specific fine-tuning on PhraseBank.
-# The poor performance demonstrates **distribution shift**, not model quality.
+# **关键说明**：这不是 zero-shot，因为 FinBERT-tone 已经带有在分析师报告上训练的情绪
+# 分类 head。本节检验的是不在 PhraseBank 上进行任务专用 fine-tuning 的**跨数据集迁移**。
+# 表现较弱说明的是**分布漂移**，而不是模型本身的质量。
 
 # %%
 # ============================================================================
-# FINBERT CHECKPOINT IDENTITY
+# FINBERT CHECKPOINT 标识
 # ============================================================================
-# Explicit documentation for reproducibility and reviewer scrutiny.
+# 明确记录 checkpoint，便于复现与审查
 
 print("\n" + "=" * 70)
 print("FINBERT CHECKPOINT DETAILS")
@@ -386,22 +378,22 @@ print("=" * 70)
 
 
 def get_finbert_predictions(texts: list[str], batch_size: int = 32) -> np.ndarray:
-    """Get sentiment predictions from FinBERT.
+    """获取 FinBERT 情绪预测。
 
-    Uses the yiyanghkust/finbert-tone model which is already fine-tuned
-    for financial sentiment classification on analyst reports.
+    使用 yiyanghkust/finbert-tone；该模型已经在分析师报告上针对金融情绪分类完成
+    fine-tuning。
 
-    Returns:
-        Array of predictions mapped to our label scheme (0=neg, 1=neu, 2=pos)
+    返回：
+        映射到本节标签体系的预测数组：0=负向，1=中性，2=正向
     """
     model_id = CONFIG["finbert"]["model_id"]
     tokenizer_id = CONFIG["finbert"]["tokenizer_id"]
     max_length = CONFIG["finbert"]["max_length"]
 
-    # Use GPU if available
+    # 如有 GPU 则使用 GPU
     device = 0 if torch.cuda.is_available() else -1
 
-    # Create pipeline with explicit parameters
+    # 使用显式参数构造 pipeline
     classifier = pipeline(
         "sentiment-analysis",
         model=model_id,
@@ -411,7 +403,7 @@ def get_finbert_predictions(texts: list[str], batch_size: int = 32) -> np.ndarra
         max_length=max_length,
     )
 
-    # Map FinBERT labels to our numeric labels
+    # 将 FinBERT 标签映射为本节数值标签
     label_to_id = CONFIG["finbert"]["labels"]
 
     predictions = []
@@ -434,7 +426,7 @@ print("\nFinBERT (Pre-trained on analyst reports, no PhraseBank fine-tuning):")
 print(f"  Accuracy: {acc_finbert:.1%}")
 print(f"  F1 (macro): {f1_finbert:.3f}")
 
-# Per-class diagnostic to understand failure patterns
+# 按类别诊断，理解错误模式
 from sklearn.metrics import classification_report
 
 print("\nPer-class breakdown (explains why cross-dataset transfer struggles):")
@@ -445,10 +437,10 @@ print(
 )
 
 # %% [markdown]
-# ## 6. Results Comparison
+# ## 6. 结果比较
 
 # %%
-# Summary table
+# 汇总表
 results = pl.DataFrame(
     {
         "Method": ["TF-IDF + LR", "GloVe + LR", "FinBERT (pre-trained)"],
@@ -466,7 +458,7 @@ print("=" * 50)
 print(results)
 print("=" * 50)
 
-# Relative change calculation (negative = regression vs the lexical baseline).
+# 计算相对变化；负值表示弱于词汇基准
 relative_change = (acc_finbert - acc_tfidf) / acc_tfidf * 100
 direction = "above" if relative_change >= 0 else "below"
 print(
@@ -474,7 +466,7 @@ print(
 )
 
 # %%
-# Confusion matrices
+# 混淆矩阵
 fig, axes = plt.subplots(1, 3, figsize=(14, 4))
 fig.suptitle("Sentiment Classification Confusion Matrices", fontsize=12, y=1.02)
 labels = ["negative", "neutral", "positive"]
@@ -502,7 +494,7 @@ for ax, (name, y_pred) in zip(
 plt.show()
 
 # %%
-# Bar chart comparison
+# 柱状图比较
 fig, ax = plt.subplots(figsize=(8, 5))
 
 methods = ["TF-IDF + LR", "GloVe + LR", "FinBERT (pre-trained)"]
@@ -522,7 +514,7 @@ ax.set_xticklabels(methods)
 ax.legend()
 ax.set_ylim(0, 1)
 
-# Add value labels
+# 添加数值标签
 for bar in bars1:
     height = bar.get_height()
     ax.annotate(
@@ -548,37 +540,29 @@ for bar in bars2:
 plt.show()
 
 # %% [markdown]
-# ## What the Comparison Shows
+# ## 比较结果说明
 #
-# The comparison table above is the chapter's headline result for §10.1, §10.2,
-# and the lead-in to §10.4. Three patterns to read off it:
+# 上表是第 10.1、10.2 节的主要结果，也是第 10.4 节的引入。需要关注三种模式：
 #
-# - **TF-IDF + Logistic Regression** is a hard baseline. With bigram features
-#   and stop-word removal, lexical signal alone classifies most sentences
-#   correctly because financial news vocabulary (`profit`, `loss`, `revenue`,
-#   `narrowed`, `tumbled`) is highly polarised.
-# - **GloVe averages add semantic similarity** — synonyms cluster, so a held-
-#   out phrase like "earnings retreated" benefits from proximity to training
-#   examples about "profits falling". The gain over TF-IDF is modest because
-#   the document-vector mean throws away word order and negation.
-# - **FinBERT-tone evaluated without task-specific fine-tuning** depends
-#   strongly on which PhraseBank subset is in scope. On `sentences_allagree`
-#   (this notebook's current subset — only sentences where every annotator
-#   agreed), FinBERT outperforms both lexical baselines because the high-
-#   agreement labels are the cleanest signal and the pre-trained head can
-#   transfer well. On the larger mixed-agreement subset that the chapter
-#   §10.4 table reports, FinBERT underperforms TF-IDF — the same checkpoint
-#   degrades on noisier labels because its training distribution is analyst-
-#   report tone, not journalistic news. This is "pre-trained, no task-
-#   specific fine-tuning" — not "zero-shot" in the prompted-LLM sense,
-#   because the classification head already exists.
+# - **TF-IDF + Logistic Regression** 是较强基准。加入 bigram 并移除 stop word 后，
+#   单凭词汇信号即可正确分类大多数句子，因为金融新闻词汇（`profit`、`loss`、
+#   `revenue`、`narrowed`、`tumbled`）具有明显极性。
+# - **GloVe 均值加入语义相似性**：同义词会聚集，因此留出短语“earnings retreated”
+#   可以利用训练样本“profits falling”的邻近关系。相对于 TF-IDF 的提升有限，因为文档
+#   向量均值会丢失词序与否定信息。
+# - **不进行任务专用 fine-tuning 的 FinBERT-tone** 表现高度依赖 PhraseBank 子集。
+#   在 `sentences_allagree` 上，即本 notebook 使用、全部标注者一致的句子，FinBERT
+#   优于两个词汇基准，因为高一致性标签最干净，预训练分类 head 能够较好迁移。在第
+#   10.4 节表格采用的更大混合一致性子集上，FinBERT 弱于 TF-IDF。同一 checkpoint
+#   在噪声更大的标签上退化，因为其训练分布是分析师报告语气，而不是新闻写作语气。
+#   这属于“预训练但没有任务专用 fine-tuning”，不是 prompted LLM 语境中的 zero-shot，
+#   因为分类 head 已经存在。
 #
-# The next code cells quantify each contrast with the actual run; the
-# follow-up notebook `04_bert_finetuning.py` shows what fine-tuning recovers
-# on the harder mixed-agreement subset.
+# 后续代码单元使用实际运行结果量化各项差异；`04_bert_finetuning.py` 会展示
+# fine-tuning 在更难的混合一致性子集上能够恢复多少表现。
 
 # %%
-# Structured output for automated extraction
+# 供自动提取的结构化输出
 print("=" * 70)
 print("KEY STATISTICS FOR CHAPTER PROSE")
 print("=" * 70)
@@ -590,11 +574,11 @@ print(f"FinBERT (pre-trained): Accuracy={acc_finbert:.1%}, F1={f1_finbert:.3f}")
 print(f"\nRelative change (FinBERT vs TF-IDF): {relative_change:.1f}%")
 
 # %%
-# Save results for chapter integration - both markdown and JSON artifacts
+# 保存 Markdown 与 JSON 产物，供章节整合
 output_dir = get_chapter_dir(10) / "output" / "sentiment_evolution"
 output_dir.mkdir(parents=True, exist_ok=True)
 
-# Save structured JSON artifact (for reproducibility verification)
+# 保存结构化 JSON 产物，用于可复现性验证
 results_artifact = {
     "config": CONFIG,
     "dataset": {
@@ -622,7 +606,7 @@ with open(json_file, "w") as f:
     json.dump(results_artifact, f, indent=2)
 
 # %%
-# Save markdown summary
+# 保存 Markdown 摘要
 results_file = output_dir / "results.md"
 with open(results_file, "w") as f:
     f.write("# Sentiment Evolution Results\n\n")
@@ -673,27 +657,21 @@ print(f"  - {results_file}")
 print(f"  - {json_file}")
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# 1. **TF-IDF + logistic regression** reaches 83.2% accuracy / 0.742 macro F1 on
-#    this `sentences_allagree` split, setting a hard baseline that the
-#    embedding-based methods must clear.
+# 1. **TF-IDF + Logistic Regression** 在本次 `sentences_allagree` 切分上达到
+#    83.2% Accuracy 与 0.742 macro F1，为嵌入方法设定了较强基准。
 #
-# 2. **GloVe averages do not beat TF-IDF on this split** (80.6% accuracy /
-#    0.709 macro F1). Averaging static word vectors discards word order and
-#    negation, and the resulting document representation loses information that
-#    the n-gram features preserve.
+# 2. **GloVe 均值在该切分上未超过 TF-IDF**，Accuracy 为 80.6%，macro F1 为 0.709。
+#    静态词向量取平均会丢失词序与否定信息，而 n-gram 特征能够保留这些信息。
 #
-# 3. **Pre-trained transformer transfer is subset-dependent**: on the high-
-#    agreement PhraseBank subset used here, FinBERT outperforms the lexical
-#    baselines because clean labels expose the value of pre-training. On the
-#    larger mixed-agreement subset (the §10.4 table), the same checkpoint
-#    underperforms TF-IDF — distribution shift between analyst-report training
-#    text and journalistic test text matters more when label noise grows.
+# 3. **预训练 Transformer 的迁移表现取决于子集**：在本节高一致性 PhraseBank 子集上，
+#    干净标签体现了预训练价值，FinBERT 优于词汇基准；在第 10.4 节表格使用的更大混合
+#    一致性子集上，同一 checkpoint 弱于 TF-IDF。标签噪声上升后，分析师报告训练文本
+#    与新闻测试文本之间的分布漂移影响更明显。
 #
-# 4. **Distribution shift is the key lesson**: same labels (positive/neutral/
-#    negative) do not mean same text distribution, and the gap between subsets
-#    here illustrates that label-quality and text-domain gaps interact. Always
-#    validate on your target domain *and* your target label-quality regime.
+# 4. **分布漂移是核心问题**：同样使用正向/中性/负向标签，不代表文本分布相同。不同
+#    子集的差异说明标签质量与文本领域差异会相互作用。必须同时在目标领域与目标标签
+#    质量条件下验证。
 #
-# **Next**: See `04_bert_finetuning` for how fine-tuning transforms performance.
+# **下一步**：`04_bert_finetuning` 展示 fine-tuning 如何改变模型表现。

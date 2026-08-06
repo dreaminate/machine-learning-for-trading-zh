@@ -1,22 +1,22 @@
 # %% [markdown]
-# # Tick Data Dataset
+# # Tick 数据集
 #
-# Market-by-order tick data for order book analysis and microstructure research.
+# 用于订单簿分析与市场微观结构研究的 Market-by-Order tick 数据。
 #
-# | Property | Value |
+# | 属性 | 取值 |
 # |----------|-------|
-# | **Providers** | Databento (MBO), NASDAQ FTP (ITCH) |
-# | **Asset Class** | US Equities |
-# | **Frequency** | Tick (microsecond) |
-# | **Coverage** | Point-in-time |
-# | **Size** | MBO: ~500 MB, ITCH: ~5 GB/day |
-# | **API Key** | MBO: `DATABENTO_API_KEY` (**PAID**), ITCH: None |
-# | **Loaders** | `load_mbo_data()`, `load_nasdaq_itch()` |
+# | **数据提供方** | Databento（MBO）、NASDAQ FTP（ITCH） |
+# | **资产类别** | 美国股票 |
+# | **频率** | Tick，微秒级 |
+# | **覆盖方式** | 指定时点/区间 |
+# | **数据大小** | MBO 约 500 MB；ITCH 每日约 5 GB |
+# | **API Key** | MBO 使用 `DATABENTO_API_KEY`，**付费**；ITCH 无需 |
+# | **加载器** | `load_mbo_data()`、`load_nasdaq_itch()` |
 #
-# **NOTE**: MBO data is expensive (~$0.50/symbol/day). ITCH is free but requires parsing.
+# **说明**：MBO 数据费用较高，约每标的每日 0.50 美元；ITCH 免费，但需要自行解析。
 
 # %%
-"""Tick Data - download, explore, and update workflow."""
+"""Tick 数据的下载、探索与更新流程。"""
 
 import json
 import os
@@ -26,21 +26,21 @@ from pathlib import Path
 import polars as pl
 from dotenv import load_dotenv
 
-# Load environment variables
+# 加载环境变量
 load_dotenv()
 
 # %% [markdown]
-# ## 1. Configuration
+# ## 1. 配置
 #
-# Two tick data sources are available:
+# 提供两类 tick 数据源：
 #
-# | Source | Type | Cost | Parsing |
+# | 数据源 | 类型 | 费用 | 解析状态 |
 # |--------|------|------|---------|
-# | Databento MBO | Order book events | ~$0.50/symbol/day | Pre-processed |
-# | NASDAQ ITCH | Raw exchange feed | Free | Requires parsing |
+# | Databento MBO | 订单簿事件 | 每标的每日约 0.50 美元 | 已预处理 |
+# | NASDAQ ITCH | 交易所原始 feed | 免费 | 需要解析 |
 #
-# **MBO (Market-By-Order)**: Clean order book events - add, modify, cancel, trade.
-# **ITCH**: Native NASDAQ TotalView-ITCH 5.0 messages - requires binary parsing.
+# **MBO（Market-By-Order）**：已清洗的新增、修改、撤单与成交等订单簿事件。
+# **ITCH**：原生 NASDAQ TotalView-ITCH 5.0 消息，需要解析二进制格式。
 
 # %%
 print("=== Tick Data Configuration ===")
@@ -58,26 +58,26 @@ print("  File size: 4-6 GB per day (compressed)")
 print("  Format: Binary (requires parsing)")
 
 # %% [markdown]
-# ## 2. API Key Setup
+# ## 2. API Key 配置
 #
-# ### Databento MBO (Paid)
+# ### Databento MBO（付费）
 #
-# Databento requires a paid API key. New accounts receive $125 free credit.
+# Databento 需要付费 API key，新账户可获得 125 美元免费额度。
 #
-# 1. Sign up at [Databento](https://databento.com/signup)
-# 2. Navigate to **API Keys** in your dashboard
-# 3. Add to your `.env` file:
+# 1. 在 [Databento](https://databento.com/signup) 注册；
+# 2. 在 dashboard 中进入 **API Keys**；
+# 3. 将 key 写入 `.env` 文件：
 #
 # ```bash
 # DATABENTO_API_KEY=db-your-api-key-here
 # ```
 #
-# ### NASDAQ ITCH (Free)
+# ### NASDAQ ITCH（免费）
 #
-# No API key required. Data is freely available from NASDAQ's FTP server.
+# 无需 API key，可从 NASDAQ FTP 服务器免费获取。
 
 # %%
-# Verify Databento API key
+# 检查 Databento API key 是否已配置
 databento_key = os.getenv("DATABENTO_API_KEY")
 if databento_key:
     print(f"DATABENTO_API_KEY: {databento_key[:8]}... (configured)")
@@ -89,25 +89,25 @@ print()
 print("NASDAQ ITCH: No API key required (free FTP access)")
 
 # %% [markdown]
-# ## 3. Download Data
+# ## 3. 下载数据
 #
-# **WARNING**: MBO data is expensive. Always estimate cost before downloading!
+# **警告**：MBO 数据费用较高，下载前必须先估算费用。
 
 # %%
-# Default configuration
+# 默认配置
 DEFAULT_MBO_SYMBOLS = ["NVDA", "SPY", "TSLA"]
 DEFAULT_MBO_DAYS = 10
 
 
 def get_trading_dates(start_date: str, end_date: str) -> list[str]:
-    """Generate list of trading dates (weekdays) between start and end."""
+    """生成起止日期之间的交易日列表，仅包含工作日。"""
     start = datetime.strptime(start_date, "%Y-%m-%d")
     end = datetime.strptime(end_date, "%Y-%m-%d")
 
     dates = []
     current = start
     while current <= end:
-        if current.weekday() < 5:  # Skip weekends
+        if current.weekday() < 5:  # 跳过周末
             dates.append(current.strftime("%Y%m%d"))
         current += timedelta(days=1)
 
@@ -120,16 +120,16 @@ def estimate_mbo_cost(
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> dict:
-    """Estimate MBO download cost.
+    """估算 MBO 下载费用。
 
-    Args:
-        symbols: List of symbols (default: NVDA, SPY, TSLA)
-        dates: List of dates in YYYYMMDD format
-        start_date: Start date (YYYY-MM-DD) if not providing dates list
-        end_date: End date (YYYY-MM-DD) if not providing dates list
+    参数：
+        symbols: 标的列表，默认为 NVDA、SPY、TSLA。
+        dates: YYYYMMDD 格式的日期列表。
+        start_date: 未提供 dates 时使用的起始日期，格式为 YYYY-MM-DD。
+        end_date: 未提供 dates 时使用的结束日期，格式为 YYYY-MM-DD。
 
-    Returns:
-        Cost estimate dictionary
+    返回：
+        费用估算字典。
     """
     if symbols is None:
         symbols = DEFAULT_MBO_SYMBOLS
@@ -137,7 +137,7 @@ def estimate_mbo_cost(
     if dates is None and start_date and end_date:
         dates = get_trading_dates(start_date, end_date)
     elif dates is None:
-        # Default: 10 trading days
+        # 默认 10 个交易日
         end = datetime(2024, 11, 15)
         start = end - timedelta(days=20)
         dates = get_trading_dates(start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d"))
@@ -168,18 +168,18 @@ def download_mbo_data(
     dates: list[str] | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
-    dry_run: bool = True,  # Default True for safety!
+    dry_run: bool = True,  # 为避免误产生费用，默认只预览
     force: bool = False,
 ):
-    """Download MBO tick data from Databento.
+    """从 Databento 下载 MBO tick 数据。
 
-    Args:
-        symbols: List of symbols (default: NVDA, SPY, TSLA)
-        dates: List of dates in YYYYMMDD format
-        start_date: Start date (YYYY-MM-DD) if not providing dates list
-        end_date: End date (YYYY-MM-DD) if not providing dates list
-        dry_run: If True, show cost estimate without downloading (DEFAULT: True)
-        force: If True, re-download even if data exists
+    参数：
+        symbols: 标的列表，默认为 NVDA、SPY、TSLA。
+        dates: YYYYMMDD 格式的日期列表。
+        start_date: 未提供 dates 时使用的起始日期，格式为 YYYY-MM-DD。
+        end_date: 未提供 dates 时使用的结束日期，格式为 YYYY-MM-DD。
+        dry_run: 为 True 时只显示费用估算，不执行下载；默认 True。
+        force: 为 True 时即使数据已存在也重新下载。
     """
     import databento as db
 
@@ -203,7 +203,7 @@ def download_mbo_data(
     print(f"Dates: {len(dates)} days ({dates[0]} to {dates[-1]})")
     print(f"Output: {output_dir}")
 
-    # Always show cost estimate
+    # 始终显示费用估算
     estimate = estimate_mbo_cost(symbols, dates)
 
     if dry_run:
@@ -214,7 +214,7 @@ def download_mbo_data(
         print(f"WARNING: This will cost ~${estimate['estimated_cost_usd']:.2f}")
         return
 
-    # Verify API key
+    # 检查 API key
     api_key = os.getenv("DATABENTO_API_KEY")
     if not api_key:
         raise ValueError("DATABENTO_API_KEY not set. See API Key Setup section.")
@@ -259,11 +259,11 @@ def download_mbo_data(
 
 
 def download_nasdaq_itch(date: str = "01302020", dry_run: bool = False):
-    """Download NASDAQ ITCH sample data.
+    """下载 NASDAQ ITCH 样本数据。
 
-    Args:
-        date: Date in MMDDYYYY format (default: 01302020)
-        dry_run: If True, show what would be downloaded
+    参数：
+        date: MMDDYYYY 格式的日期，默认 01302020。
+        dry_run: 为 True 时只显示待下载内容。
     """
     from ml4t.data.providers.nasdaq_itch import ITCHSampleProvider
 
@@ -301,47 +301,47 @@ def download_nasdaq_itch(date: str = "01302020", dry_run: bool = False):
 
 
 # %% [markdown]
-# ### Estimate MBO Cost (ALWAYS DO THIS FIRST!)
+# ### 估算 MBO 费用（必须先执行）
 
 # %%
-# Estimate cost for default symbols and dates
+# 估算默认标的与日期的费用
 estimate_mbo_cost()
 
 # %% [markdown]
-# ### Download MBO Data
+# ### 下载 MBO 数据
 
 # %%
-# Dry run (default) - shows what would be downloaded
+# Dry run 为默认行为，只显示待下载内容
 download_mbo_data(dry_run=True)
 
 # %%
-# Uncomment to actually download (after reviewing cost!)
+# 核对费用后，取消下一行注释执行实际下载
 # download_mbo_data(dry_run=False)
 
 # %% [markdown]
-# ### Download NASDAQ ITCH
+# ### 下载 NASDAQ ITCH
 
 # %%
-# Dry run
+# 预览，不实际下载
 download_nasdaq_itch(dry_run=True)
 
 # %%
-# Uncomment to download (4-6 GB, takes 30-60 minutes)
+# 取消下一行注释即可下载；数据约 4-6 GB，耗时约 30-60 分钟
 # download_nasdaq_itch(dry_run=False)
 
 # %% [markdown]
-# ## 4. Load and Explore
+# ## 4. 加载与探索
 #
-# Once downloaded, use the loaders throughout the book:
+# 下载完成后，全书统一使用以下 loaders：
 
 # %%
 from data import load_mbo_data, load_nasdaq_itch
 
 # %% [markdown]
-# ### MBO Data (Databento)
+# ### MBO 数据（Databento）
 
 # %%
-# Load MBO data (if available)
+# 若数据可用，则加载 MBO
 mbo = load_mbo_data(symbols=["NVDA"], start_date="2024-11-04", end_date="2024-11-04")
 
 print(f"Shape: {mbo.shape}")
@@ -349,38 +349,38 @@ print(f"Columns: {mbo.columns}")
 print(f"Memory: {mbo.estimated_size('mb'):.1f} MB")
 
 # %%
-# Preview
+# 预览
 mbo.head(10)
 
 # %%
-# Event type distribution
+# 事件类型分布
 if "action" in mbo.columns:
     print("Event types:")
     mbo.group_by("action").len().sort("len", descending=True)
 
 # %% [markdown]
-# ### NASDAQ ITCH
+# ### NASDAQ ITCH 数据
 
 # %%
-# Load ITCH data (if available and parsed)
+# 若 ITCH 数据可用且已解析，则加载
 itch = load_nasdaq_itch()
 
 print(f"Shape: {itch.shape}")
 print(f"Memory: {itch.estimated_size('mb'):.1f} MB")
 
 # %%
-# Message type distribution
+# 消息类型分布
 if "msg_type" in itch.columns:
     print("Message types:")
     itch.group_by("msg_type").len().sort("len", descending=True)
 
 # %% [markdown]
-# ## 5. Data Profile
+# ## 5. 数据 Profile
 
 # %%
 from utils import ML4T_DATA_PATH
 
-# Check for MBO profile
+# 检查 MBO profile
 mbo_profile_path = (
     ML4T_DATA_PATH / "equities" / "market" / "microstructure" / "market_by_order" / "profile.json"
 )
@@ -391,7 +391,7 @@ if mbo_profile_path.exists():
 else:
     print("MBO profile not found")
 
-# Check for ITCH profile
+# 检查 ITCH profile
 itch_profile_path = (
     ML4T_DATA_PATH / "equities" / "market" / "microstructure" / "nasdaq_itch" / "profile.json"
 )
@@ -403,37 +403,37 @@ else:
     print("ITCH profile not found")
 
 # %% [markdown]
-# ## 6. Loader Options
+# ## 6. Loader 选项
 #
-# Both loaders support filtering by symbols and dates.
+# 两个 loader 均支持按标的与日期筛选。
 
 # %% [markdown]
-# ### MBO Data
+# ### MBO 数据
 
 # %%
-# Load specific symbol and date
+# 加载指定标的与日期
 nvda = load_mbo_data(symbols=["NVDA"], start_date="2024-11-04", end_date="2024-11-04")
 print(f"NVDA Nov 4: {nvda.shape}")
 
 # %%
-# Load multiple symbols
+# 加载多个标的
 multi = load_mbo_data(symbols=["NVDA", "SPY"], start_date="2024-11-04", end_date="2024-11-04")
 print(f"NVDA + SPY: {multi.shape}")
 
 # %% [markdown]
-# ### NASDAQ ITCH
+# ### NASDAQ ITCH 数据
 
 # %%
-# Load all parsed messages
+# 加载全部已解析消息
 itch_day = load_nasdaq_itch()
 print(f"ITCH messages: {itch_day.shape}")
 
 # %%
-# Load specific message types
+# 加载指定消息类型
 # trades = load_nasdaq_itch(message_types=["P", "Q"])
 
 # %% [markdown]
-# ## 7. Documentation
+# ## 7. 参考资料
 #
 # ### Databento MBO
 #
@@ -441,84 +441,84 @@ print(f"ITCH messages: {itch_day.shape}")
 # - [XNAS.ITCH Dataset](https://databento.com/docs/datasets/xnas-itch)
 # - [MBO Schema](https://databento.com/docs/schemas/mbo)
 #
-# ### MBO Event Types
+# ### MBO 事件类型
 #
-# | Action | Description |
+# | Action | 说明 |
 # |--------|-------------|
-# | `A` | Add order to book |
-# | `M` | Modify existing order |
-# | `C` | Cancel order |
-# | `T` | Trade execution |
-# | `F` | Order fully filled |
+# | `A` | 向订单簿新增订单 |
+# | `M` | 修改已有订单 |
+# | `C` | 撤销订单 |
+# | `T` | 成交执行 |
+# | `F` | 订单全部成交 |
 #
 # ### NASDAQ ITCH
 #
 # - [NASDAQ TotalView-ITCH](https://www.nasdaq.com/docs/TotalView-ITCH-5-0.pdf)
 # - [NASDAQ FTP](https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/)
 #
-# ### ITCH Message Types
+# ### ITCH 消息类型
 #
-# | Type | Description |
+# | 类型 | 说明 |
 # |------|-------------|
-# | `S` | System event |
-# | `R` | Stock directory |
-# | `A` | Add order (no MPID) |
-# | `F` | Add order (with MPID) |
-# | `E` | Order executed |
-# | `C` | Order executed with price |
-# | `X` | Order cancel |
-# | `D` | Order delete |
-# | `U` | Order replace |
-# | `P` | Trade (non-cross) |
-# | `Q` | Cross trade |
+# | `S` | 系统事件 |
+# | `R` | 证券目录 |
+# | `A` | 新增订单，不含 MPID |
+# | `F` | 新增订单，含 MPID |
+# | `E` | 订单成交 |
+# | `C` | 带成交价的订单成交 |
+# | `X` | 撤单 |
+# | `D` | 删除订单 |
+# | `U` | 替换订单 |
+# | `P` | 普通成交，非交叉成交 |
+# | `Q` | 交叉成交（cross trade） |
 #
-# ### Data Quality Notes
+# ### 数据质量说明
 #
-# - **MBO**: Pre-processed, clean timestamps, consistent schema
-# - **ITCH**: Raw binary, requires parsing, timestamp normalization needed
-# - **MBO cost**: ~$0.45-0.50 per symbol per day
-# - **ITCH size**: 4-6 GB per day (compressed)
+# - **MBO**：已预处理，timestamp 清洁，schema 一致；
+# - **ITCH**：原始二进制，需要解析并统一 timestamp；
+# - **MBO 费用**：每标的每日约 0.45-0.50 美元；
+# - **ITCH 大小**：压缩后每日约 4-6 GB。
 
 # %% [markdown]
-# ## 8. Updating Data
+# ## 8. 更新数据
 #
-# Tick data is typically downloaded **point-in-time** for specific analysis periods.
+# tick 数据通常针对特定分析区间按需下载。
 #
-# ### MBO Updates
+# ### MBO 更新
 #
 # ```python
-# # Download specific dates (ALWAYS estimate first!)
+# # 下载指定日期，必须先估算费用
 # estimate_mbo_cost(symbols=["AAPL"], start_date="2024-12-01", end_date="2024-12-05")
 # download_mbo_data(symbols=["AAPL"], start_date="2024-12-01", end_date="2024-12-05", dry_run=False)
 # ```
 #
-# ### ITCH Updates
+# ### ITCH 更新
 #
 # ```python
-# # Download specific date
+# # 下载指定日期
 # download_nasdaq_itch(date="01152025", dry_run=False)
 # ```
 #
-# ### Cost Considerations
+# ### 费用考量
 #
-# | Data Type | Cost | Recommendation |
+# | 数据类型 | 费用 | 建议 |
 # |-----------|------|----------------|
-# | MBO | ~$0.50/symbol/day | Download only needed periods |
-# | ITCH | Free | Download as needed (5 GB/day) |
+# | MBO | 每标的每日约 0.50 美元 | 仅下载所需区间 |
+# | ITCH | 免费 | 按需下载，每日约 5 GB |
 #
-# **Best practice**: Use ITCH for broad market analysis, MBO for specific symbols.
+# **建议**：广泛市场分析使用 ITCH，特定标的分析使用 MBO。
 
 # %% [markdown]
-# ## Summary
+# ## 小结
 #
-# | Source | Cost | Format | Use Case |
+# | 数据源 | 费用 | 格式 | 使用场景 |
 # |--------|------|--------|----------|
-# | Databento MBO | ~$0.50/symbol/day | Pre-processed Parquet | Specific symbol analysis |
-# | NASDAQ ITCH | Free | Raw binary (5 GB/day) | Broad market analysis |
+# | Databento MBO | 每标的每日约 0.50 美元 | 预处理 Parquet | 特定标的分析 |
+# | NASDAQ ITCH | 免费 | 原始二进制，每日约 5 GB | 广泛市场分析 |
 #
-# **Loaders**:
-# - `load_mbo_data(symbols, start_date, end_date)` - Databento MBO
-# - `load_nasdaq_itch(date)` - NASDAQ ITCH
+# **加载器**：
+# - `load_mbo_data(symbols, start_date, end_date)`：Databento MBO；
+# - `load_nasdaq_itch(date)`：NASDAQ ITCH。
 #
-# **Primary use**: Order book reconstruction, microstructure research, market making analysis.
-# **Critical**: Always run `estimate_mbo_cost()` before downloading MBO data!
+# **主要用途**：订单簿重建、市场微观结构研究与做市分析。
+# **必须执行**：下载 MBO 数据前先运行 `estimate_mbo_cost()`。

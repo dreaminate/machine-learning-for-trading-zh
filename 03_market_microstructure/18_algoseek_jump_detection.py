@@ -14,52 +14,42 @@
 # ---
 
 # %% [markdown]
-# # Detecting Price Jumps in Intraday Returns
+# # 日内收益的价格跳跃检测
 #
-# **Chapter 3: Market Microstructure**
+# **第 3 章：市场微观结构**
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
+# ## 目的
 #
-# Realized intraday variance mixes two distinct processes: a continuous
-# diffusive component driven by the steady arrival of small order-flow
-# innovations, and a discrete jump component driven by news, scheduled
-# announcements, and large block trades. This notebook separates the two
-# on AlgoSeek NASDAQ-100 minute bars using bipower variation
-# (Barndorff-Nielsen and Shephard, 2004) for the continuous part and the
-# Lee–Mykland (2008) nonparametric test to time individual jumps. The
-# resulting daily features — jump count, signed jump variance, jump share
-# of realized variance — feed directly into the label-conditioning logic
-# of Chapter 7 and the volatility-regime features of Chapter 8.
+# 日内已实现方差混合了两个不同过程：一是由小幅订单流创新持续到达所驱动的连续扩散分量，
+# 二是由新闻、预定公告和大宗交易驱动的离散跳跃分量。本 Notebook 使用 AlgoSeek
+# NASDAQ-100 分钟 bar 分离这两个分量：以 bipower variation（Barndorff-Nielsen and
+# Shephard, 2004）估计连续分量，并以 Lee–Mykland（2008）非参数检验确定单个跳跃的时间。
+# 得到的日度特征包括 jump count、signed jump variance，以及 jump variance 占 realized
+# variance 的比例，可直接用于第 7 章的标签条件逻辑和第 8 章的波动率 regime 特征。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# - Decompose daily realized variance into continuous and jump components
-#   via bipower variation
-# - Apply the Lee–Mykland test to flag individual jumps with a
-#   leakage-free, multiple-testing-aware critical value
-# - Quantify how concentrated jumps are in time of day and across the
-#   trading year
-# - Show why a naive |z|>k threshold over-detects in low-vol regimes and
-#   under-detects in high-vol regimes
-# - Materialize a per-symbol, per-day jump-feature panel ready for
-#   downstream feature engineering
+# - 使用 bipower variation 将日度 realized variance 分解为连续分量与跳跃分量；
+# - 应用 Lee–Mykland 检验，以不泄露信息且考虑多重检验的临界值标记单个跳跃；
+# - 量化跳跃在日内时间和整个交易年度中的集中程度；
+# - 说明朴素的 $|z|>k$ 阈值为何在低波动状态下过度检测、在高波动状态下检测不足；
+# - 生成可直接用于下游特征工程的按标的、按日 jump feature panel。
 #
-# ## Book reference
+# ## 对应章节
 #
-# Section §3.5, *Detecting Price Jumps in Intraday Returns*.
+# 第 3.5 节“日内收益的价格跳跃检测”。
 #
-# ## Prerequisites
+# ## 前置条件
 #
-# - AlgoSeek TAQ minute bars under
+# - AlgoSeek TAQ 分钟 bar 位于
 #   `data/equities/market/nasdaq100/minute_bars/year=YYYY/month=MM.parquet`
-#   (Hive-partitioned), loaded via `load_nasdaq100_bars`.
-# - Companion: `13_algoseek_minute_bars_eda` for raw-bar microstructure
-#   schema.
+#   （Hive 分区），通过 `load_nasdaq100_bars` 加载；
+# - 配套内容：`13_algoseek_minute_bars_eda`，用于了解原始 bar 的微观结构 schema。
 
 # %%
-"""Lee–Mykland jump detection on AlgoSeek minute bars."""
+"""在 AlgoSeek 分钟 bar 上实现 Lee–Mykland 跳跃检测。"""
 
 from __future__ import annotations
 
@@ -77,33 +67,30 @@ from data import load_nasdaq100_bars
 from utils.paths import get_output_dir
 
 # %% tags=["parameters"]
-# AlgoSeek preserves historical tickers — for 2020 the Meta entry is "FB"
-# (the symbol change to "META" landed in mid-2022). load_nasdaq100_bars will
-# return zero rows for "META" on 2020 dates.
+# AlgoSeek 保留历史 ticker。Meta 在 2020 年使用 FB，2022 年才改为 META；
+# 因此在本日期窗口请求 META 会返回空数据。
 SYMBOLS = ["AMD", "AMZN", "FB"]
 START_DATE = "2020-01-01"
 END_DATE = "2020-12-31"
-BAR_MINUTES = 5  # Bar frequency in minutes
-LEE_MYKLAND_K = 12  # Within-session local-volatility window (~60 min at 5-min)
-JUMP_ALPHA = 0.01  # Family-wise significance level for the daily jump test
-NAIVE_Z_THRESHOLD = 4.0  # Naive comparison rule: flag |return / rolling_std| > NAIVE_Z
+BAR_MINUTES = 5  # Bar 频率，单位为分钟。
+LEE_MYKLAND_K = 12  # 交易日内局部波动率窗口，5 分钟 bar 下约为 60 分钟。
+JUMP_ALPHA = 0.01  # 每个 symbol-day 极值检验的名义显著性水平。
+NAIVE_Z_THRESHOLD = 4.0  # 对照规则：|return / 当日标准差| > 4。
 
 # %%
 OUTPUT_DIR = get_output_dir(3, "jump_features")
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-# Bipower variation theoretical constant: E[|Z|] = sqrt(2/pi) for Z ~ N(0,1)
+# Bipower variation 常数：若 Z~N(0,1)，则 E[|Z|]=sqrt(2/pi)。
 MU1 = math.sqrt(2.0 / math.pi)
-BARS_PER_DAY = (16 - 9.5) * 60 // BAR_MINUTES  # Regular hours, 78 at 5-min
+BARS_PER_DAY = (16 - 9.5) * 60 // BAR_MINUTES  # RTH 下 5 分钟 bar 理论上为 78 根。
 
 # %% [markdown]
-# ## 1. Load minute bars and compute log returns
+# ## 1. 加载分钟 bar 并计算对数收益
 #
-# We restrict to regular hours (09:30–16:00 ET) so that the diffusion
-# assumption underlying both bipower variation and the Lee–Mykland test
-# is not contaminated by extended-session stale quotes. Log returns are
-# computed per symbol-day to avoid bridging the overnight gap, which
-# behaves as a jump but is not the object of intraday inference.
+# 我们将样本限制在美国东部时间 09:30–16:00 的正常交易时段，避免扩展交易时段的陈旧报价
+# 干扰 bipower variation 与 Lee–Mykland 检验所依赖的扩散假设。对数收益按 symbol-day
+# 分别计算，以免跨越隔夜缺口；隔夜缺口表现得像跳跃，但不是日内推断的研究对象。
 
 # %%
 bars = (
@@ -141,18 +128,14 @@ print(f"Bars loaded: {bars.height:,}  symbols: {returns['symbol'].n_unique()}")
 print(f"Trading days: {returns['date'].n_unique():,}  bars/day target: {int(BARS_PER_DAY)}")
 
 # %% [markdown]
-# ## 2. Realized variance and bipower variation
+# ## 2. Realized variance 与 bipower variation
 #
-# For day $d$ with $n$ intraday log returns $r_1, \dots, r_n$, the
-# realized variance is
+# 对交易日 $d$ 的 $n$ 个日内对数收益 $r_1, \dots, r_n$，realized variance 为
 # $$\mathrm{RV}_d = \sum_{i=1}^{n} r_i^2,$$
-# which is a consistent estimator of total quadratic variation —
-# continuous *plus* squared jumps. The bipower variation,
+# 它是总二次变差的一致估计量，包括连续分量和跳跃平方。Bipower variation 为
 # $$\mathrm{BV}_d = \mu_1^{-2} \sum_{i=2}^{n} |r_i| \, |r_{i-1}|, \qquad \mu_1 = \sqrt{2/\pi},$$
-# is jump-robust: a single large $|r_i|$ is multiplied by its small
-# neighbor and contributes negligibly. The gap
-# $\max(\mathrm{RV}_d - \mathrm{BV}_d, 0)$ is therefore an estimate of
-# the jump-attributable variance on day $d$.
+# 它对跳跃具有稳健性：单个较大的 $|r_i|$ 会乘以相邻的较小收益，因此贡献可以忽略。
+# 所以，$\max(\mathrm{RV}_d-\mathrm{BV}_d,0)$ 可以估计交易日 $d$ 中由跳跃造成的方差。
 
 # %%
 daily = (
@@ -172,10 +155,8 @@ daily = (
 daily.describe()
 
 # %% [markdown]
-# Annualized, BV gives the continuous-volatility floor of each name and
-# the jump-variance share quantifies how much of the total annual
-# realized variance is attributable to discrete jumps rather than
-# diffusion.
+# 年化后，BV 给出每个标的的连续波动率下限；jump-variance share 则量化总年度已实现方差中，
+# 有多少来自离散跳跃而不是扩散过程。
 
 # %%
 annual_summary = (
@@ -194,36 +175,30 @@ annual_summary = (
 annual_summary
 
 # %% [markdown]
-# ## 3. The Lee–Mykland jump test
+# ## 3. Lee–Mykland 跳跃检验
 #
-# Lee and Mykland (2008) construct a test that times jumps to the bar.
-# For bar $i$ within a session of $n$ bars they form a standardized statistic
+# Lee and Mykland（2008）构造了一项可将跳跃定位到具体 bar 的检验。对一个包含 $n$ 根
+# bar 的交易时段，其中第 $i$ 根 bar 的标准化统计量为
 # $$L_i = \frac{r_i}{\hat\sigma_i}, \qquad
 #   \hat\sigma_i^2 = \frac{1}{K-2}\sum_{j=i-K+2}^{i-1} |r_j|\,|r_{j-1}|,$$
-# where $\hat\sigma_i$ is a local bipower volatility built from a window
-# of $K$ prior returns *within the same session* — it adapts to slow-moving
-# intraday volatility regimes and is robust to the jumps it is trying to
-# detect. Building the window per session avoids bridging the overnight
-# gap, which behaves as a jump and would contaminate the local-volatility
-# denominator for the first $K$ bars of each day. The trade-off is that
-# the first $K-1$ bars of every session are not directly testable.
+# 其中，$\hat\sigma_i$ 是用同一交易时段内此前 $K$ 个收益构造的局部 bipower volatility。
+# 它能够适应缓慢变化的日内波动率状态，并对要检测的跳跃保持稳健。按交易时段构造窗口，
+# 可以避免跨越隔夜缺口；隔夜缺口本身表现得像跳跃，会污染每天前 $K$ 根 bar 的局部波动率
+# 分母。代价是每个交易时段的前 $K-1$ 根 bar 无法直接检验。
 #
-# Under the no-jump-at-$i$ null and a continuous-diffusion alternative,
-# $\max_i |L_i|$ over the daily session converges to a Gumbel distribution.
-# The rejection rule at level $\alpha$ is
+# 在第 $i$ 根 bar 无跳跃的原假设和连续扩散备择假设下，日内交易时段的
+# $\max_i |L_i|$ 收敛到 Gumbel 分布。显著性水平 $\alpha$ 下的拒绝规则为
 # $$|L_i| > S_n \beta^*(\alpha) + C_n, \qquad
 #   C_n = \frac{(2\log n)^{1/2}}{\mu_1} - \frac{\log\pi + \log\log n}{2\mu_1 (2\log n)^{1/2}}, \;
 #   S_n = \frac{1}{\mu_1 (2\log n)^{1/2}},$$
-# and $\beta^*(\alpha) = -\log(-\log(1-\alpha))$. The multiple-testing
-# burden is absorbed by the $n$-dependent constants, not by an ad-hoc
-# Bonferroni adjustment. Lee and Mykland recommend $K \approx \sqrt n$
-# (≈9 for 78 5-minute bars per day); we use $K = 12$ as a slightly more
-# conservative window.
+# 其中 $\beta^*(\alpha)=-\log(-\log(1-\alpha))$。多重检验负担由依赖 $n$ 的常数吸收，
+# 而不是使用临时设定的 Bonferroni 校正。Lee and Mykland 建议 $K \approx \sqrt n$；对每天
+# 78 根 5 分钟 bar，约为 9。这里使用 $K=12$，窗口略为保守。
 
 
 # %%
 def gumbel_threshold(n: int, alpha: float) -> float:
-    """Lee–Mykland critical value for n bars per session at level alpha."""
+    """计算每个 session 含 n 根 bar、显著性水平为 alpha 时的 Lee–Mykland 临界值。"""
     c_n = (np.sqrt(2 * np.log(n)) / MU1) - (np.log(np.pi) + np.log(np.log(n))) / (
         2 * MU1 * np.sqrt(2 * np.log(n))
     )
@@ -233,12 +208,12 @@ def gumbel_threshold(n: int, alpha: float) -> float:
 
 
 def lee_mykland_jumps_session(rets: pl.DataFrame, k: int, threshold: float) -> pl.DataFrame:
-    """Apply Lee–Mykland (2008) per (symbol, date) so the rolling window
-    of K-2 pair products is built only from same-session bars.
+    """按 ``(symbol, date)`` 应用 Lee–Mykland（2008）检验，使 K-2 个乘积项组成的
+    rolling window 只使用同一 session 内的 bar。
 
-    Returns the input frame with three columns appended: L_stat,
-    sigma_local, is_jump. The first K-1 bars of each session have NaN
-    sigma_local (no within-session history yet) and is_jump=False.
+    返回输入 DataFrame，并附加 ``L_stat``、``sigma_local``、``is_jump`` 三列。
+    每个 session 的前 K-1 根 bar 尚无足够 session 内历史，因此 ``sigma_local`` 为 NaN，
+    ``is_jump=False``。
     """
     sessions: list[pl.DataFrame] = []
     for (_sym, _date), session in rets.group_by(["symbol", "date"], maintain_order=True):
@@ -247,16 +222,16 @@ def lee_mykland_jumps_session(rets: pl.DataFrame, k: int, threshold: float) -> p
         sigma_hat = np.full(n_obs, np.nan)
         if n_obs >= k:
             abs_r = np.abs(r)
-            # pair_prod[j] = |r_{j}| * |r_{j-1}| for j = 1 .. n_obs-1, same-session
+            # 同一 session 内，j=1..n_obs-1 时，pair_prod[j]=|r_j|*|r_{j-1}|
             pair_prod = abs_r[1:] * abs_r[:-1]
             ps_cum = np.concatenate(([0.0], np.cumsum(pair_prod)))
-            # For bar i (i >= k-1, 0-indexed), window uses pair_prod[i-k+1 .. i-2]
-            # (k-2 terms ending at bar i-1); first testable bar is index k-1, so
-            # exactly K-1 leading bars per session carry NaN sigma_local.
+            # 对 bar i（i>=k-1，索引从 0 开始），窗口使用 pair_prod[i-k+1 .. i-2]，
+            # 即在 bar i-1 结束的 k-2 个项。首个可检验 bar 的索引为 k-1，因此每个 session
+            # 恰有前 K-1 根 bar 的 sigma_local 为 NaN。
             idx = np.arange(k - 1, n_obs)
             sigma_sq = (ps_cum[idx - 1] - ps_cum[idx - k + 1]) / (k - 2)
             sigma_hat[idx] = np.sqrt(np.maximum(sigma_sq, 0.0))
-        # NaN sigma_local → NaN L → comparison yields False; no explicit guard needed.
+        # sigma_local 为 NaN 时，L 也为 NaN，比较结果自然为 False，无需显式 guard。
         L = r / sigma_hat
         sessions.append(
             session.with_columns(
@@ -269,8 +244,8 @@ def lee_mykland_jumps_session(rets: pl.DataFrame, k: int, threshold: float) -> p
 
 
 # %%
-# Multiple-testing constants depend on bars per session; computed once across
-# all (symbol, date) groups so every bar is tested against the same threshold.
+# 多重检验常数取决于每个 session 的 bar 数；在全部 ``(symbol, date)`` group 上统一
+# 计算一次，使每根 bar 都使用相同阈值。
 n_per_session = returns.group_by(["symbol", "date"]).len()["len"].to_numpy()
 N_PER_SESSION = int(np.median(n_per_session))
 threshold_used = gumbel_threshold(N_PER_SESSION, JUMP_ALPHA)
@@ -284,12 +259,10 @@ print(
 )
 
 # %% [markdown]
-# ## 4. How often do jumps fire and how big are they?
+# ## 4. 跳跃出现的频率与幅度
 #
-# A symbol-day typically sees a handful of test rejections; days with
-# scheduled news cluster materially higher. The signed magnitude of
-# the underlying log return distinguishes upside surprises from
-# downside.
+# 每个 symbol-day 通常会出现少量检验拒绝；有预定新闻的交易日会明显更集中。底层对数收益
+# 的带符号幅度可以区分向上意外与向下意外。
 
 # %%
 daily_jump_counts = (
@@ -315,9 +288,9 @@ axes[0].set_ylabel("Trading days")
 axes[0].set_title("Daily jump-count distribution")
 axes[0].legend()
 
-# Q-Q of standardized returns: all vs jump-filtered. sigma_local is NaN for
-# the first LEE_MYKLAND_K-1 bars of each session (no within-session window
-# yet), so division yields NaN — filter explicitly.
+# 标准化收益 Q-Q 图：比较全部观测与过滤 jump 后的观测。每个 session 的前
+# LEE_MYKLAND_K-1 根 bar 尚无 session 内窗口，sigma_local 为 NaN，因此除法结果为 NaN；
+# 此处显式过滤。
 all_z_raw = (flagged["log_return"] / flagged["sigma_local"]).to_numpy()
 all_z = all_z_raw[np.isfinite(all_z_raw)]
 filt = flagged.filter(~pl.col("is_jump"))
@@ -340,15 +313,12 @@ fig.tight_layout()
 fig.show()
 
 # %% [markdown]
-# ## 5. Jumps cluster in time of day
+# ## 5. 跳跃在日内时间上集中出现
 #
-# The opening minutes and the close concentrate price discovery: news
-# released overnight is impounded at the auction, and end-of-day
-# rebalancing flows produce sharp moves. The session-boundary fix means
-# the first `LEE_MYKLAND_K - 1` bars of each day (≈55 min) are not
-# testable, so any "first 30 min" detection here is limited; we report
-# the share within the testable window and look for the close-of-day
-# uptick that the test can see in full.
+# 开盘最初几分钟与收盘阶段集中了价格发现：隔夜发布的新闻会在开盘竞价中纳入价格，日末
+# 再平衡资金流也会造成剧烈波动。由于在交易时段边界重置，每天前
+# `LEE_MYKLAND_K - 1` 根 bar（约 55 分钟）无法检验，因此这里对“前 30 分钟”的检测能力
+# 有限。我们报告可检验窗口内的比例，并寻找检验能够完整观察到的收盘前上升。
 
 # %%
 tod = flagged.filter(pl.col("is_jump")).with_columns(
@@ -391,12 +361,10 @@ fig.tight_layout()
 fig.show()
 
 # %% [markdown]
-# ## 6. Variance decomposition over the year
+# ## 6. 全年方差分解
 #
-# Stacking the continuous (bipower) and jump variance components over
-# time shows that jump contribution is episodic: most days have a small
-# or zero jump variance, punctuated by clusters around earnings,
-# macroeconomic releases, and stress periods.
+# 将连续方差分量（bipower）与跳跃方差分量按时间堆叠后可以看到，跳跃贡献具有阶段性：
+# 多数交易日的跳跃方差较小或为零，在财报、宏观经济数据发布和压力期附近则成簇出现。
 
 # %%
 fig, ax = plt.subplots(figsize=(11, 4))
@@ -417,16 +385,13 @@ fig.tight_layout()
 fig.show()
 
 # %% [markdown]
-# ## 7. Why the local-volatility adjustment matters
+# ## 7. 为什么局部波动率调整很重要
 #
-# A naive rule that flags any bar with $|r_i / \hat\sigma_d| > 4$, where
-# $\hat\sigma_d$ is a single daily volatility, ignores time-of-day
-# volatility shape and slow regime changes. Compared with Lee–Mykland
-# it over-detects on calm days (the daily $\hat\sigma_d$ is small, so
-# even modestly elevated bars exceed the fixed $4\hat\sigma_d$
-# threshold) and under-detects on volatile days (the daily $\hat\sigma_d$
-# is inflated by the very moves we are trying to flag, so large bars
-# fail to clear $4\hat\sigma_d$).
+# 简单规则在 $|r_i / \hat\sigma_d| > 4$ 时标记 bar，其中 $\hat\sigma_d$ 是单一日度波动率。
+# 这种方法忽略日内波动率形态和缓慢 regime 变化。与 Lee-Mykland 相比，它会在平静交易日
+# 过度识别，因为日度 $\hat\sigma_d$ 较小，略高的 bar 也会超过固定的 $4\hat\sigma_d$ 阈值；
+# 在高波动交易日又会识别不足，因为日度 $\hat\sigma_d$ 被待识别的大幅波动本身抬高，导致
+# 较大的 bar 也无法超过 $4\hat\sigma_d$。
 
 # %%
 daily_sigma = returns.group_by(["symbol", "date"]).agg(daily_std=pl.col("log_return").std())
@@ -449,12 +414,11 @@ comparison = (
 comparison
 
 # %% [markdown]
-# ## 8. Materialize the jump-feature panel
+# ## 8. 输出 jump feature panel
 #
-# The output is a per-symbol, per-day frame with the features that
-# downstream chapters consume directly: total jump count, signed jump
-# variance, and the jump share of total realized variance. These join
-# cleanly to the bar-level feature panels of Chapters 7–8.
+# 输出结果是按标的、按日组织的数据框，包含下游章节直接使用的特征：jump count、signed
+# jump variance，以及 jump variance 占总 realized variance 的比例。这些特征可以直接连接到
+# 第 7 至 8 章的 bar 级特征面板。
 
 # %%
 features = daily_jump_counts.select(
@@ -472,21 +436,15 @@ print(f"Wrote {features.height:,} rows to {OUTPUT_DIR / 'daily_jump_features.par
 features.head(10)
 
 # %% [markdown]
-# ## Takeaways
+# ## 小结
 #
-# - Realized variance over-states diffusive risk because it absorbs
-#   jumps; bipower variation gives a jump-robust continuous-variance
-#   estimate and the difference times jump contribution.
-# - The Lee–Mykland test fires the multiple-testing-correct number of
-#   jumps per day in expectation and adapts to time-varying volatility,
-#   so it is comparable across regimes in a way that fixed-threshold
-#   rules are not.
-# - The Lee–Mykland jump rate by time of day shows a clear close-of-day
-#   uptick within the testable window (the first `LEE_MYKLAND_K - 1` bars
-#   of each session are not directly testable). See §5 for the printed
-#   per-window shares. The notebook does not condition on scheduled news
-#   days; the daily variance decomposition in §6 shows episodic jump
-#   contribution but is not aligned to an external news calendar.
-# - The daily features written above plug into Chapter 7 (jump-conditional
-#   labels and event-time sampling) and Chapter 8 (volatility-regime
-#   features and feature stratification).
+# - 已实现方差会吸收跳跃，因此高估扩散风险；双幂变差提供对跳跃稳健的连续方差估计，
+#   两者之差则度量跳跃贡献。
+# - Lee-Mykland 检验在期望意义上每天触发经过多重检验校正的跳跃数量，并适应时变波动率，
+#   因而比固定阈值规则更适合跨 regime 比较。
+# - Lee-Mykland 跳跃率的日内分布，在可检验窗口内显示出明显的收盘前上升。每个交易时段
+#   前 `LEE_MYKLAND_K - 1` 个 bar 不能直接检验；各窗口比例见 §5 的打印结果。本 Notebook
+#   不对计划内新闻日作条件分析；§6 的日度方差分解显示跳跃贡献具有阶段性，但没有与外部
+#   新闻日历对齐。
+# - 上面写出的日度特征可接入第 7 章的 jump-conditional label 与事件时间采样，以及第 8 章的
+#   波动率 regime 特征和特征分层。

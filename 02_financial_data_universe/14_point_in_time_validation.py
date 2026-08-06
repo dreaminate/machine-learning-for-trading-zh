@@ -14,41 +14,35 @@
 # ---
 
 # %% [markdown]
-# # Point-in-Time (PIT) Data Validation
+# # Point-in-Time（PIT）数据验证
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
-# Demonstrate the operational checks needed to keep a backtest free of
-# lookahead bias on real ETF and macroeconomic data. Three threads run
-# through the notebook: feature-time vs decision-time alignment, a
-# correlation-based heuristic for catching obvious feature leakage, and the
-# bitemporal (vintage) view of macro data via the FRED provider.
+# ## 研究目的
+# 使用真实 ETF 与宏观经济数据，说明避免回测前视偏差所需的实务检查。分析贯穿三条主线：
+# 特征时间与决策时间对齐；基于相关系数识别明显特征泄漏的启发式方法；以及通过 FRED
+# provider 获取宏观数据双时态 vintage 视图。
 #
-# ## Learning Objectives
-# - Distinguish *event time* (when something happened) from *knowledge time*
-#   (when we learned about it), and the bitemporal axis for macro releases.
-# - Show why a centered moving average leaks future information visually,
-#   and why a level-vs-return correlation heuristic is a *weak* leakage
-#   detector that misses obvious cases.
-# - Build the corrected scale-invariant heuristic (feature-return ↔
-#   future-return) that does fire for `close.pct_change(-1)` features.
-# - Query FRED with `vintage_date` to see how the GDP advance estimate
-#   differs from the revised value.
+# ## 学习目标
+# - 区分*事件时间*，即事件发生时点，与*知识时间*，即研究者获知事件的时点，并理解宏观发布的
+#   双时态轴。
+# - 通过图形观察居中移动平均如何泄漏未来信息，并说明“特征水平与未来收益相关系数”为什么
+#   是较弱的泄漏检测器，会漏掉明显问题。
+# - 构造经过修正、尺度不变的“特征收益与未来收益”启发式指标，使其能识别
+#   `close.pct_change(-1)` 一类特征。
+# - 使用 `vintage_date` 查询 FRED，比较 GDP 初值与修订值。
 #
-# ## Book reference
-# Chapter 2, §2.3 (data quality framework — point-in-time correctness and
-# bitemporal data). The figure below is the §2.3 illustration.
+# ## 对应章节
+# 第 2 章 §2.3 数据质量框架中的 point-in-time 正确性与双时态数据。下图对应 §2.3 插图。
 #
-# ## Prerequisites
-# - ETF parquet files materialized under `ML4T_DATA_PATH`.
-# - Macro parquet (FRED snapshot) materialized under `ML4T_DATA_PATH` or
-#   loadable via `data.load_macro`.
-# - `FRED_API_KEY` environment variable for the live vintage query in §5
-#   (free key at https://fred.stlouisfed.org/docs/api/api_key.html).
+# ## 前置条件
+# - `ML4T_DATA_PATH` 下已有 ETF Parquet 文件。
+# - `ML4T_DATA_PATH` 下已有宏观数据 Parquet，即 FRED 快照，或可通过 `data.load_macro` 读取。
+# - 第 5 节实时 vintage 查询需要环境变量 `FRED_API_KEY`；免费 key 申请地址为
+#   <https://fred.stlouisfed.org/docs/api/api_key.html>。
 
 # %%
-"""Point-in-Time Data Validation."""
+"""Point-in-time 数据验证。"""
 
 import os
 from datetime import datetime
@@ -60,12 +54,12 @@ from ml4t.data.providers import FREDProvider
 from data import load_etfs, load_macro
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产环境默认值；CI 中由 Papermill 注入覆盖值
 
 # %% [markdown]
-# ## 1. Load Real Market Data
+# ## 1. 读取真实市场数据
 #
-# SPY daily bars (2006-01-03 → 2025-12-31) anchor every example below.
+# 下方全部示例均以 2006-01-03 至 2025-12-31 的 SPY 日频 bar 为基础。
 
 # %%
 spy = load_etfs().filter(pl.col("symbol") == "SPY").sort("timestamp")
@@ -73,12 +67,10 @@ print(f"SPY data: {len(spy)} rows; {spy['timestamp'].min()} → {spy['timestamp'
 spy.head()
 
 # %% [markdown]
-# ## 2. Lookahead Bias: A Visual Demonstration
+# ## 2. 前视偏差：图形示例
 #
-# A *centered* moving average computed at time $T$ averages prices in
-# $[T-2, T+2]$ — three of those five inputs are unavailable at $T$. The
-# trailing window only uses $[T-4, T]$, which is what a live system can
-# actually compute.
+# 在 $T$ 时点计算的*居中*移动平均使用 $[T-2, T+2]$ 的价格，五个输入中有三个在 $T$
+# 时尚不可得。后向窗口只使用 $[T-4, T]$，这才是实盘系统能够计算的范围。
 
 # %%
 spy_ma = (
@@ -126,26 +118,23 @@ fig.update_layout(
 fig.show()
 
 # %% [markdown]
-# The dashed centered MA tracks SPY more tightly because it averages
-# tomorrow's price into today's smoother. A live trading system cannot
-# reproduce that line, so any backtest using it will overstate skill.
+# 虚线表示的居中 MA 与 SPY 贴合得更紧，是因为它把未来价格纳入了当前平滑值。实盘系统无法
+# 复现这条线，因此使用它的回测会高估策略能力。
 
 # %% [markdown]
-# ## 3. Why the Naïve Correlation Heuristic Fails
+# ## 3. 朴素相关启发式为何失效
 #
-# A natural-but-wrong leakage test correlates the *level* of a feature with
-# next-period *return*. The two live on different distributions: prices are
-# (close to) random walks while returns are mean-zero noise, so even a
-# feature constructed from tomorrow's close has a ~0 correlation with the
-# next-day return.
+# 一种看似自然但错误的泄漏检查，是计算特征*水平*与下一期*收益率*的相关系数。两者属于不同
+# 分布：价格近似随机游走，收益率近似零均值噪声。因此，即使特征直接使用明日收盘价，
+# 它与次日收益率的相关系数仍可能接近 0。
 
 
 # %%
 def naive_leakage_corr(df: pl.DataFrame, feature: str, price: str = "close") -> float:
-    """Correlation between a level feature and the next-period price return.
+    """计算水平型特征与下一期价格收益率的相关系数。
 
-    Reproduces the textbook-warning heuristic that *seems* like it should
-    catch lookahead but rarely does because it compares incompatible scales.
+    复现一种教材中常见的警告式启发方法。它看似能够识别前视，但由于比较的尺度不一致，
+    实际上很少奏效。
     """
     enriched = df.with_columns(
         (pl.col(price).shift(-1) / pl.col(price) - 1).alias("next_ret")
@@ -169,27 +158,24 @@ naive_results = pl.DataFrame(
 naive_results
 
 # %% [markdown]
-# All three features score near zero — the heuristic flunks both the trailing
-# (clean) and the lookahead (centered, tomorrow's close) examples. The
-# problem is the units: a ~$500 price level has no scale relationship with a
-# ±1 % daily return. The fix is a **scale-invariant** test.
+# 三个特征的结果都接近 0。该启发式既无法正确判断后向窗口这一干净特征，也无法识别居中 MA
+# 与明日收盘价这两个前视特征。问题在于单位：约 500 美元的价格水平与 ±1% 日收益率没有
+# 尺度对应关系。修正方法是使用**尺度不变**的检查。
 
 # %% [markdown]
-# ## 4. A Correct Scale-Invariant Leakage Test
+# ## 4. 正确的尺度不变泄漏检查
 #
-# Convert any feature to its own period-over-period return, then correlate
-# with the next-period price return. A feature constructed from $\mathrm{close}_{T+k}$
-# now exposes itself: when $k \geq 1$ the feature-return at $T$ literally
-# *is* the price return some periods ahead, so the correlation jumps to ~1.
+# 先把特征转换为自身的逐期收益，再与下一期价格收益率计算相关系数。由
+# $\mathrm{close}_{T+k}$ 构造的特征会暴露前视：当 $k \geq 1$ 时，$T$ 时点的特征收益
+# 本质上就是未来某期价格收益，因此相关系数会跃升至接近 1。
 
 
 # %%
 def leakage_corr_scale_invariant(df: pl.DataFrame, feature: str, price: str = "close") -> float:
-    """Correlation between a feature's own return and the next price return.
+    """计算特征自身收益与下一期价格收益率的相关系数。
 
-    Most useful when `feature` is a price-like (level) series — for return-
-    shaped features the pct_change is unstable near zero, so the caller
-    should pass them through directly instead.
+    该方法最适合价格一类的水平型序列。对于收益率型特征，`pct_change` 在接近 0 时不稳定，
+    调用方应直接传入原始收益率进行相关分析。
     """
     enriched = (
         df.with_columns(
@@ -217,22 +203,20 @@ fixed_results = pl.DataFrame(
 fixed_results
 
 # %% [markdown]
-# The same three features now sort cleanly: the trailing MA stays low, the
-# centered MA's correlation jumps because three of its five inputs sit in
-# the future, and `tomorrow_close` (which is literally the next day's price)
-# saturates near 1. This is the leakage detector you actually want.
+# 使用修正方法后，三个特征得到清晰排序：后向 MA 仍保持低相关；居中 MA 的五个输入中有三个
+# 来自未来，因此相关系数明显上升；`tomorrow_close` 本身就是次日价格，相关系数接近 1。
+# 这才是适合实际使用的泄漏检测器。
 
 # %% [markdown]
-# ## 5. Signal–Trade Lag: Trading Days, Not Calendar Days
+# ## 5. 信号到交易的滞后：使用交易日而非日历日
 #
-# Daily strategies that close-of-day on $T$ must trade no earlier than the
-# open of $T+1$. The library helper `validate_signal_trade_lag` shifts by
-# *rows* (trading days) so weekends and holidays drop out automatically.
+# 日频策略在 $T$ 日收盘后生成信号，最早只能在 $T+1$ 日开盘交易。辅助函数
+# `validate_signal_trade_lag` 按*行*，即交易日位移，因此会自动跳过周末和节假日。
 
 
 # %%
 def validate_signal_trade_lag(signals: pl.DataFrame, execution_lag: int = 1) -> pl.DataFrame:
-    """Tag each signal with the earliest tradable date `execution_lag` rows ahead."""
+    """为每个信号标记向后 `execution_lag` 行的最早可交易日期。"""
     return signals.sort("timestamp").with_columns(
         pl.col("timestamp").alias("signal_date"),
         pl.col("timestamp").shift(-execution_lag).alias("earliest_execution"),
@@ -248,11 +232,10 @@ validate_signal_trade_lag(spy_with_signal, execution_lag=1).select(
 ).head(8)
 
 # %% [markdown]
-# ## 6. Macro Data Freshness and Forward-Fill
+# ## 6. 宏观数据新鲜度与前向填充
 #
-# Macro series have very different cadences. Always forward-fill — never
-# back-fill — and remember that the timestamp must represent the *release*
-# date, not the period the data describes, for the fill to be PIT-safe.
+# 不同宏观序列的发布频率差异很大。只能前向填充，不能后向填充；并且时间戳必须表示*发布日期*，
+# 而不是数据描述的统计期，填充才符合 PIT 要求。
 
 # %%
 macro = load_macro()
@@ -285,15 +268,13 @@ unrate = (
 unrate.head(10)
 
 # %% [markdown]
-# ## 7. Bitemporal GDP via FRED `vintage_date`
+# ## 7. 通过 FRED `vintage_date` 获取双时态 GDP
 #
-# Macro data is revised. The FRED API's `realtime_start` / `realtime_end`
-# parameters return the values **as known at** a chosen historical date.
-# `FREDProvider.fetch_ohlcv` exposes that as `vintage_date`.
+# 宏观数据会被修订。FRED API 的 `realtime_start` / `realtime_end` 参数可返回指定历史日期
+# **当时已知**的数值；`FREDProvider.fetch_ohlcv` 将其暴露为 `vintage_date`。
 #
-# The cell below requires `FRED_API_KEY` (free signup); if the key is
-# missing the fetch fails loudly rather than substituting a synthetic
-# illustration.
+# 下方单元需要免费申请的 `FRED_API_KEY`。若未设置 key，读取会明确失败，不会用合成数据
+# 代替真实查询。
 
 # %%
 FRED_API_KEY = os.getenv("FRED_API_KEY")
@@ -340,24 +321,22 @@ revisions = (
 revisions
 
 # %% [markdown]
-# Q1 2023 and Q2 2023 are unchanged between the two vintages, but the Q3
-# 2023 *advance* level (released 2023-10-26 and visible to a 2023-11-01
-# query) was revised down ~0.05 % by mid-2024. That is small for GDP but
-# would compound across many series in a macro-driven backtest.
+# 两个 vintage 中，2023 年一季度和二季度数值不变；2023 年三季度*初值*于 2023-10-26
+# 发布，可在 2023-11-01 查询中看到，到 2024 年中期被下修约 0.05%。对 GDP 单项而言幅度
+# 很小，但宏观驱动回测若同时使用许多修订序列，影响会累积。
 
 # %% [markdown]
-# ## 8. PIT Validator Walkthrough
+# ## 8. PIT 验证器示例
 #
-# Wrap the scale-invariant leakage test (above), a date-monotonicity check,
-# and a gap audit into a single class so it can be run over a feature
-# matrix in one call.
+# 将上方尺度不变泄漏检查、日期单调性检查和缺口审计封装为一个类，从而一次性检查整个
+# 特征矩阵。
 
 
 # %%
 class PITValidator:
-    """Point-in-time validation for daily price-and-feature panels."""
+    """日频价格与特征面板的 point-in-time 验证器。"""
 
-    LEAK_THRESHOLD = 0.30  # |corr| above which we flag
+    LEAK_THRESHOLD = 0.30  # |corr| 超过该值时标记
 
     def __init__(self, df: pl.DataFrame, date_col: str = "timestamp"):
         self.df = df
@@ -427,42 +406,31 @@ print(
 print(f"Violations flagged: {len(validator.violations)}")
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# Operational PIT checks on SPY (2006-2025) and the FRED GDP series.
+# 以下结果概括了 2006—2025 年 SPY 与 FRED GDP 序列的 PIT 检查。
 #
-# ### Quantitative Findings
-# - **Naïve heuristic (level vs return correlation)** scores |0.0049|,
-#   |0.0100|, and |0.0189| for trailing-MA, centered-MA and `tomorrow_close`
-#   respectively — all near zero, so it cannot distinguish leakage from clean
-#   construction on this panel and is not a useful detector by itself.
-# - **Scale-invariant heuristic (feature-return vs next-return)** scores
-#   ~0 for the trailing MA-5 and momentum, jumps for the centered MA-5,
-#   and saturates near 1.0 for `tomorrow_close` — exactly the ordering one
-#   expects when leakage is real.
-# - **PIT validator** flags `ma5_centered_BAD` and `tomorrow_close_BAD` at
-#   the 0.30 threshold; trailing MA-5/20 pass. (Return-shaped features like
-#   5-day momentum should be checked by direct correlation rather than the
-#   pct_change-based helper, which destabilizes near zero.)
-# - **GDP vintage**: Q3 2023 GDP-level revision between vintages
-#   2023-11-01 and 2024-06-01 is −0.049 % ($27 623.5 → $27 610.1B). Q1/Q2
-#   are unchanged. Small in absolute terms, but every macro series in a
-#   backtest has its own revision profile.
-# - **Macro panel cadence**: `unrate` carries 9,497 daily forward-filled
-#   rows (2000-01-01 → 2025-12-31) but the underlying release is monthly —
-#   forward-fill across calendar days only is PIT-safe when the timestamp
-#   represents the release date, not the observation period.
+# ### 定量结果
+# - **朴素启发式（水平与收益率相关系数）**：后向 MA、居中 MA 与 `tomorrow_close` 的绝对值
+#   分别为 0.0049、0.0100、0.0189，均接近 0。该方法无法在本面板中区分干净构造与泄漏，
+#   不能单独作为有效检测器。
+# - **尺度不变启发式（特征收益与下一期收益）**：后向 MA-5 与动量接近 0，居中 MA-5
+#   明显上升，`tomorrow_close` 接近 1.0，排序与实际泄漏程度一致。
+# - **PIT 验证器**：在 0.30 阈值下标记 `ma5_centered_BAD` 与 `tomorrow_close_BAD`，
+#   后向 MA-5/20 通过。五日动量一类收益率型特征应直接计算相关系数，不能使用基于
+#   `pct_change` 的辅助方法，因为后者在接近 0 时不稳定。
+# - **GDP vintage**：2023-11-01 与 2024-06-01 两个 vintage 之间，2023 年三季度 GDP
+#   水平下修 0.049%，从 27,623.5 十亿美元降至 27,610.1 十亿美元；一、二季度不变。
+#   单项修订幅度不大，但回测中的每条宏观序列都有各自修订路径。
+# - **宏观面板频率**：`unrate` 经过日历日前向填充后有 9,497 个日频行，覆盖 2000-01-01
+#   至 2025-12-31，但原始发布频率是月频。只有当时间戳表示发布日期而非统计期时，
+#   跨日历日前向填充才符合 PIT 要求。
 #
-# ### Implications for Practitioners
-# - **Construction matters more than detection**: the centered-MA leak is
-#   visible in the figure but invisible to the naïve correlation test.
-#   Detection is a backstop, not a substitute for code review.
-# - **Always express features in scale-invariant form** when running
-#   automated leakage scans.
-# - **Use vintage queries for any macro indicator that is revised** (GDP,
-#   payrolls, inflation). Revisions inflate apparent strategy quality if the
-#   final value is used for a trade decision the backtest maker only could
-#   have observed at the advance value.
+# ### 实务含义
+# - **正确构造比事后检测更重要**：图中可以直接看到居中 MA 泄漏，但朴素相关检查无法识别。
+#   检测只能作为后备防线，不能替代代码审查。
+# - 运行自动泄漏扫描时，**始终把特征转换为尺度不变形式**。
+# - 对 GDP、就业、通胀等会修订的宏观指标，**必须使用 vintage 查询**。如果回测使用最终值
+#   代替决策当时只能看到的初值，就会虚增策略表现。
 #
-# **Next**: `15_survivorship_bias_detection` adds the
-# universe-membership dimension to the temporal correctness shown here.
+# **下一步**：`15_survivorship_bias_detection` 将在时间正确性之外加入股票池成员资格维度。

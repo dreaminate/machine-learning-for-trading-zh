@@ -14,40 +14,39 @@
 # ---
 
 # %% [markdown]
-# # Transformer Fine-Tuning: FinBERT vs ModernBERT
+# # Transformer Fine-tuning：FinBERT 与 ModernBERT
 #
-# **Chapter 10: From Text to Features - The Transformer Breakthrough**
+# **第 10 章：从文本到特征，Transformer 的突破**
 #
-# **Docker image**: `ml4t-gpu`
+# **Docker 镜像**：`ml4t-gpu`
 #
-# **Section Reference**: See Sections 10.4, 10.5 for conceptual discussion
+# **对应小节**：概念讨论见第 10.4、10.5 节
 #
-# ## Purpose
-# This notebook demonstrates the complete fine-tuning workflow for financial
-# sentiment classification using the Hugging Face Trainer API. We measure how
-# fine-tuning changes accuracy versus the pre-trained-checkpoint result reported
-# in NB03, and compare a domain-specific checkpoint (FinBERT) to two general
-# checkpoints (DeBERTa-v3, ModernBERT) on the same PhraseBank split.
+# ## 目的
+# 本 notebook 使用 Hugging Face Trainer API 演示金融情绪分类的完整 fine-tuning 流程。
+# 比较 fine-tuning 后的 Accuracy 与 NB03 报告的预训练 checkpoint 结果，并在相同
+# PhraseBank 切分上比较领域专用 checkpoint FinBERT 与两个通用 checkpoint
+# DeBERTa-v3、ModernBERT。
 #
-# ## Learning Objectives
-# After completing this notebook, you will be able to:
-# - Fine-tune a pre-trained Transformer for sequence classification
-# - Use the Hugging Face Trainer API with custom metrics
-# - Compare domain-specific vs general-purpose pre-trained models
-# - Interpret training dynamics (loss curves, early stopping)
-# - Evaluate models with accuracy, F1, and confusion matrices
+# ## 学习目标
+# 完成本 notebook 后，你将能够：
+# - 针对序列分类 fine-tune 预训练 Transformer
+# - 使用 Hugging Face Trainer API 与自定义指标
+# - 比较领域专用与通用预训练模型
+# - 解读训练动态，包括 loss 曲线与 early stopping
+# - 使用 Accuracy、F1 与混淆矩阵评估模型
 #
-# ## Cross-References
-# - **Upstream**: `sentiment_evolution.py` (baseline methods), Chapter 5 (text data)
-# - **Downstream**: Chapter 10 (text features in ML pipelines)
-# - **Related**: `shap_nlp_interpretation.py` (model interpretability)
+# ## 交叉引用
+# - **上游**：`sentiment_evolution.py`（基准方法）、第 5 章（文本数据）
+# - **下游**：第 10 章（机器学习流水线中的文本特征）
+# - **相关内容**：`shap_nlp_interpretation.py`（模型可解释性）
 #
-# ## Hardware Requirements
-# - **GPU recommended**: ~5 min on GPU, 30+ min on CPU
-# - **Memory**: ~4GB GPU memory for FinBERT
+# ## 硬件要求
+# - **建议使用 GPU**：GPU 约 5 分钟，CPU 超过 30 分钟
+# - **显存**：FinBERT 约需 4 GB GPU 显存
 
 # %%
-"""Transformer Fine-Tuning — fine-tune FinBERT, DeBERTa-v3, and ModernBERT for financial sentiment classification."""
+"""Transformer Fine-tuning：针对金融情绪分类训练 FinBERT、DeBERTa-v3 与 ModernBERT。"""
 
 import json
 import time
@@ -82,11 +81,11 @@ warnings.filterwarnings("ignore")
 
 # %% tags=["parameters"]
 SEED = 42
-MAX_TRAIN_STEPS = -1  # -1 = train full epochs
+MAX_TRAIN_STEPS = -1  # -1 表示训练完整 epoch
 
 # %%
-# Reproducibility — set_global_seeds covers Python random / NumPy / Torch.
-# transformers Trainer uses its own RNG that needs explicit seeding.
+# 可复现性：set_global_seeds 覆盖 Python random、NumPy 与 Torch；transformers Trainer
+# 使用独立 RNG，需要显式设置随机种子
 set_global_seeds(SEED)
 set_transformers_seed(SEED)
 
@@ -129,20 +128,20 @@ print("=" * 70)
 print(json.dumps(CONFIG, indent=2))
 print("=" * 70)
 
-# Check for GPU
+# 检查 GPU
 device = "cuda" if torch.cuda.is_available() else "cpu"
 print(f"\nUsing device: {device}")
 
 
 # %% [markdown]
-# ## 2. Load Financial PhraseBank Dataset
+# ## 2. 加载 Financial PhraseBank 数据集
 
 # %%
 df = load_financial_phrasebank(agreement="100")
 print(f"Dataset size: {len(df):,}")
 
 # %%
-# Prepare train/val/test splits (convert to pandas for sklearn, then back to Polars)
+# 准备训练集、验证集与测试集；先转为 pandas 供 sklearn 使用，再转回 Polars
 df_pd = df.to_pandas()
 train_pd, temp_pd = train_test_split(
     df_pd, test_size=0.3, random_state=SEED, stratify=df_pd["label"]
@@ -159,8 +158,8 @@ print(f"Train: {len(train_df)}, Val: {len(val_df)}, Test: {len(test_df)}")
 
 
 # %% [markdown]
-# ### Create HuggingFace DatasetDict
-# Convert Polars DataFrames to HuggingFace datasets (requires pandas at the boundary).
+# ### 创建 Hugging Face DatasetDict
+# 将 Polars DataFrame 转换为 Hugging Face dataset；边界处需要 pandas。
 
 
 # %%
@@ -183,24 +182,24 @@ def create_dataset_dict(train_df: pl.DataFrame, val_df: pl.DataFrame, test_df: p
 dataset = create_dataset_dict(train_df, val_df, test_df)
 
 # %% [markdown]
-# ## 3. Model Configuration and Training Setup
+# ## 3. 模型配置与训练设置
 
 # %%
-# Model configurations
+# 模型配置
 MODELS = {
     "FinBERT": "ProsusAI/finbert",
     "DeBERTa-v3": "microsoft/deberta-v3-small",
     "ModernBERT": "answerdotai/ModernBERT-base",
 }
 
-# Label mappings
+# 标签映射
 id2label = {0: "negative", 1: "neutral", 2: "positive"}
 label2id = {"negative": 0, "neutral": 1, "positive": 2}
 
 
 # %% [markdown]
-# ### Tokenization
-# Tokenize inputs without padding — `DataCollatorWithPadding` handles dynamic padding per batch.
+# ### 分词（Tokenization）
+# 分词时不填充；`DataCollatorWithPadding` 会对每个 batch 动态填充。
 
 
 # %%
@@ -209,13 +208,13 @@ def tokenize_function(examples, tokenizer, max_length=128):
         examples["sentence"],
         truncation=True,
         max_length=max_length,
-        # Note: Don't pad here; use DataCollatorWithPadding for dynamic padding
+        # 注意：此处不填充，使用 DataCollatorWithPadding 动态填充
     )
 
 
 # %% [markdown]
-# ### Metrics Computation
-# Custom metric function for the Trainer API — computes accuracy and macro F1.
+# ### 计算指标
+# 为 Trainer API 定义自定义指标函数，计算 Accuracy 与 macro F1。
 
 # %%
 accuracy_metric = evaluate.load("accuracy")
@@ -231,24 +230,24 @@ def compute_metrics(eval_pred):
 
 
 # %%
-# Training function
+# 训练函数
 def fine_tune_model(model_name: str, model_path: str, dataset: DatasetDict) -> dict:
-    """Fine-tune a transformer model for sentiment classification."""
+    """针对情绪分类 fine-tune Transformer 模型。"""
     print(f"\n{'=' * 60}")
     print(f"Fine-tuning: {model_name}")
     print(f"Model: {model_path}")
     print(f"{'=' * 60}")
 
-    # Load tokenizer and model
+    # 加载 tokenizer 与模型
     tokenizer = AutoTokenizer.from_pretrained(model_path)
 
-    # Handle models without pad token (proper approach for encoder-only models)
-    # Encoder models like BERT don't have eos_token; use [PAD] or add one
+    # 处理没有 pad token 的模型，这是 encoder-only 模型的规范做法
+    # BERT 等 encoder 模型没有 eos_token，因此使用或新增 [PAD]
     if tokenizer.pad_token is None:
         if tokenizer.eos_token is not None:
             tokenizer.pad_token = tokenizer.eos_token
         else:
-            # For BERT-like models, add [PAD] token
+            # 为 BERT 类模型新增 [PAD] token
             tokenizer.add_special_tokens({"pad_token": "[PAD]"})
 
     model = AutoModelForSequenceClassification.from_pretrained(
@@ -259,29 +258,29 @@ def fine_tune_model(model_name: str, model_path: str, dataset: DatasetDict) -> d
         ignore_mismatched_sizes=True,
     )
 
-    # Resize embeddings if we added a new token
+    # 如果新增了 token，则调整嵌入矩阵大小
     model.resize_token_embeddings(len(tokenizer))
 
-    # Handle pad token in model config
+    # 在模型配置中设置 pad token
     if model.config.pad_token_id is None:
         model.config.pad_token_id = tokenizer.pad_token_id
 
-    # Create data collator for dynamic padding (more efficient than max_length padding)
+    # 创建动态填充 data collator；比按 max_length 填充更高效
     data_collator = DataCollatorWithPadding(tokenizer=tokenizer)
 
-    # Tokenize dataset
+    # 对数据集分词
     tokenized = dataset.map(
         lambda x: tokenize_function(x, tokenizer),
         batched=True,
         remove_columns=["sentence"],
     )
 
-    # Training arguments - save checkpoints under chapter output directory
+    # 训练参数；将 checkpoint 保存到本章输出目录
     chapter_dir = get_chapter_dir(10)
     output_dir = chapter_dir / "output" / "bert_finetuning" / model_name.lower().replace("-", "_")
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # Use CONFIG values consistently
+    # 统一使用 CONFIG 中的配置
     train_config = CONFIG["training"]
     num_epochs = train_config["num_epochs"]
     batch_size = train_config["batch_size"]
@@ -289,12 +288,12 @@ def fine_tune_model(model_name: str, model_path: str, dataset: DatasetDict) -> d
 
     max_steps = MAX_TRAIN_STEPS
 
-    # Build training arguments dict with version-compatible parameter names
-    # transformers 4.36+ uses eval_strategy, older versions use evaluation_strategy
-    eval_strat_key = "eval_strategy"  # Default to newer API
+    # 使用兼容不同版本的参数名构造训练参数字典
+    # transformers 4.36+ 使用 eval_strategy，旧版本使用 evaluation_strategy
+    eval_strat_key = "eval_strategy"  # 默认使用新版 API
     save_strat_key = "save_strategy"
     try:
-        # Test if the newer API is available
+        # 检查新版 API 是否可用
         import inspect
 
         sig = inspect.signature(TrainingArguments)
@@ -302,14 +301,14 @@ def fine_tune_model(model_name: str, model_path: str, dataset: DatasetDict) -> d
             eval_strat_key = "evaluation_strategy"
             save_strat_key = "save_strategy"
     except Exception:
-        pass  # Use defaults
+        pass  # 使用默认值
 
-    # Compute eval_steps and save_steps ensuring save_steps is a multiple of eval_steps
-    # (required by load_best_model_at_end)
+    # 计算 eval_steps 与 save_steps，并确保 save_steps 是 eval_steps 的整数倍；
+    # load_best_model_at_end 要求如此
     if max_steps > 0:
         eval_steps = max(10, max_steps // 5)
-        # save_steps must be a multiple of eval_steps
-        save_steps = eval_steps * 2  # evaluate twice, save once
+        # save_steps 必须是 eval_steps 的整数倍
+        save_steps = eval_steps * 2  # 评估两次，保存一次
     else:
         eval_steps = None
         save_steps = None
@@ -330,13 +329,13 @@ def fine_tune_model(model_name: str, model_path: str, dataset: DatasetDict) -> d
         "load_best_model_at_end": True,
         "metric_for_best_model": "f1",
         "greater_is_better": True,
-        "report_to": "none",  # Disable wandb/tensorboard
+        "report_to": "none",  # 禁用 wandb/tensorboard
         "fp16": torch.cuda.is_available(),
     }
 
     training_args = TrainingArguments(**training_kwargs)
 
-    # Create trainer with data collator for dynamic padding
+    # 创建 Trainer，并使用 data collator 动态填充
     trainer = Trainer(
         model=model,
         args=training_args,
@@ -347,15 +346,15 @@ def fine_tune_model(model_name: str, model_path: str, dataset: DatasetDict) -> d
         callbacks=[EarlyStoppingCallback(early_stopping_patience=2)],
     )
 
-    # Train
+    # 训练
     start_time = time.time()
     train_result = trainer.train()
     train_time = time.time() - start_time
 
-    # Evaluate on test set
+    # 在测试集上评估
     test_results = trainer.evaluate(tokenized["test"])
 
-    # Get predictions for confusion matrix
+    # 获取预测结果，用于计算混淆矩阵
     predictions = trainer.predict(tokenized["test"])
     y_pred = np.argmax(predictions.predictions, axis=-1)
     y_true = predictions.label_ids
@@ -373,16 +372,16 @@ def fine_tune_model(model_name: str, model_path: str, dataset: DatasetDict) -> d
 
 
 # %% [markdown]
-# ## 4. Fine-Tune Models
+# ## 4. Fine-tune 模型
 
 # %%
 results = {name: fine_tune_model(name, path, dataset) for name, path in MODELS.items()}
 
 # %% [markdown]
-# ## 5. Results Comparison
+# ## 5. 结果比较
 
 # %%
-# Summary table
+# 汇总表
 summary_df = pl.DataFrame(
     [
         {
@@ -399,10 +398,10 @@ summary_df = pl.DataFrame(
 summary_df
 
 # %%
-# Visualization: Performance comparison
+# 可视化：表现比较
 fig, axes = plt.subplots(1, 2, figsize=(12, 5))
 
-# Accuracy/F1 comparison
+# Accuracy/F1 比较
 ax = axes[0]
 models = list(results.keys())
 accuracies = [results[m]["accuracy"] for m in models]
@@ -421,7 +420,7 @@ ax.set_xticklabels(models)
 ax.legend()
 ax.set_ylim(0, 1)
 
-# Training time comparison
+# 训练时间比较
 ax = axes[1]
 times = [results[m]["train_time"] for m in models]
 bars = ax.bar(models, times, color="#1a2d4a")
@@ -442,7 +441,7 @@ for bar in bars:
 plt.show()
 
 # %%
-# Confusion matrices for each model
+# 各模型的混淆矩阵
 n_models = len(results)
 fig, axes = plt.subplots(1, n_models, figsize=(5 * n_models, 4))
 fig.suptitle("Fine-Tuned Model Confusion Matrices", fontsize=12, y=1.02)
@@ -467,42 +466,37 @@ for ax, (name, r) in zip(axes, results.items(), strict=False):
 plt.show()
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# ### Measured results
-# - FinBERT fine-tuned: accuracy 97.4%, F1 (macro) 0.958
-# - DeBERTa-v3 fine-tuned: accuracy 95.3%, F1 (macro) 0.939
-# - ModernBERT fine-tuned: accuracy 95.9%, F1 (macro) 0.953
-# - FinBERT pre-trained vs fine-tuned on this PhraseBank subset: 93.2% (NB03) → 97.4%
-# - Training time per model on RTX 3090: 13–17s at batch size 16
+# ### 实测结果
+# - Fine-tuned FinBERT：Accuracy 97.4%，F1（macro）0.958
+# - Fine-tuned DeBERTa-v3：Accuracy 95.3%，F1（macro）0.939
+# - Fine-tuned ModernBERT：Accuracy 95.9%，F1（macro）0.953
+# - 在该 PhraseBank 子集上，FinBERT 从预训练状态到 fine-tuned：93.2%（NB03）→ 97.4%
+# - RTX 3090、batch size 16 时，每个模型训练 13-17 秒
 #
-# ### Fine-tuning effect on FinBERT
-# Fine-tuning on the ~1,600-sentence training split changes FinBERT's accuracy on
-# the PhraseBank test set from 93.2% (the pre-trained FinBERT-tone checkpoint
-# measured in NB03 on the same `sentences_allagree` split) to 97.4%. The
-# pre-trained checkpoint already performs well — PhraseBank is in-domain for it —
-# and the fine-tuning step recovers most of the remaining headroom.
+# ### Fine-tuning 对 FinBERT 的影响
+# 在约 1,600 个句子的训练集上 fine-tune 后，FinBERT 在 PhraseBank 测试集上的 Accuracy
+# 从 93.2% 提升至 97.4%。前者是 NB03 在相同 `sentences_allagree` 切分上测得的预训练
+# FinBERT-tone checkpoint 结果。由于 PhraseBank 属于该模型的领域内数据，预训练结果
+# 已经较好，fine-tuning 进一步取得了剩余提升空间中的大部分。
 #
-# ### Patterns in the run
-# - FinBERT has both the highest accuracy (97.4%) and the highest macro F1
-#   (0.958). Differences between the three fine-tuned models are within a few
-#   percentage points on this PhraseBank test set.
-# - DeBERTa-v3 finishes at 95.3% accuracy / 0.939 F1; its disentangled-attention
-#   design targets longer contexts that this single-sentence task does not
-#   exercise.
-# - All three models converge within 2-3 epochs under the early-stopping rule.
+# ### 本次运行中的模式
+# - FinBERT 的 Accuracy（97.4%）与 macro F1（0.958）均为最高。在该 PhraseBank
+#   测试集上，三个 fine-tuned 模型之间的差异只有几个百分点。
+# - DeBERTa-v3 达到 95.3% Accuracy 与 0.939 F1。其 disentangled attention 设计
+#   面向更长上下文，而单句任务没有充分利用这一优势。
+# - 在 early stopping 规则下，三个模型均在 2-3 个 epoch 内收敛。
 #
-# ### Scope of these numbers
-# - These results are for a stratified random split of Financial PhraseBank
-#   ("sentences_allagree") with seed 42. PhraseBank is sentence-level financial
-#   news; the notebook does not measure cross-domain transfer to other text
-#   sources (compare NB06 for the cross-dataset evaluation on FinMarBa) nor
-#   downstream alpha (NB07, NB08, NB09).
-# - The Hugging Face Trainer API used here handles the training loop, evaluation
-#   schedule, and checkpointing for all three models.
+# ### 数值适用范围
+# - 这些结果来自 Financial PhraseBank `sentences_allagree` 子集以 seed 42 进行的分层
+#   随机切分。PhraseBank 是句子级金融新闻；本 notebook 未测量向其他文本来源的跨领域
+#   迁移（FinMarBa 跨数据集评估见 NB06），也未测量下游 Alpha（NB07、NB08、NB09）。
+# - 本节使用 Hugging Face Trainer API 统一处理三个模型的训练循环、评估计划与
+#   checkpoint 保存。
 
 # %%
-# Structured per-model summary for chapter cross-reference
+# 供章节交叉引用的逐模型结构化摘要
 for r in results.values():
     print(f"\n{r['model_name']}:")
     print(f"  Accuracy: {r['accuracy']:.1%}")

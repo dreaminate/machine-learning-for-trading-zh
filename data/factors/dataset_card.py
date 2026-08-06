@@ -1,21 +1,21 @@
 # %% [markdown]
-# # Academic Factor Data Dataset
+# # 学术因子数据集
 #
-# Fama-French and AQR factor returns for benchmarking and risk adjustment.
+# Fama-French 与 AQR 因子收益，用于 benchmark 比较与风险调整。
 #
-# | Property | Value |
+# | 属性 | 取值 |
 # |----------|-------|
-# | **Provider** | Ken French Library, AQR |
-# | **Asset Class** | Factor Returns |
-# | **Frequency** | Monthly (daily available) |
-# | **Factors** | FF3, FF5, Momentum, QMJ, BAB |
-# | **Coverage** | 1926-present (FF), varies (AQR) |
-# | **Size** | ~5 MB |
-# | **API Key** | None (free) |
-# | **Loader** | `load_ff_factors()`, `load_aqr_factors()` |
+# | **数据提供方** | Ken French Library、AQR |
+# | **资产类别** | 因子收益 |
+# | **频率** | 月频，也提供日频 |
+# | **因子** | FF3、FF5、Momentum、QMJ、BAB |
+# | **覆盖区间** | FF 为 1926 年至今；AQR 视数据集而定 |
+# | **数据大小** | 约 5 MB |
+# | **API Key** | 无需，免费 |
+# | **加载器** | `load_ff_factors()`、`load_aqr_factors()` |
 
 # %%
-"""Academic Factor Data - download, explore, and update workflow."""
+"""学术因子数据的下载、探索与更新流程。"""
 
 import json
 from pathlib import Path
@@ -23,10 +23,10 @@ from pathlib import Path
 import polars as pl
 
 # %% [markdown]
-# ## 1. Configuration
+# ## 1. 配置
 #
-# Academic factor data is **provider-defined** (no local config file). Each provider
-# maintains their own factor definitions and data format.
+# 学术因子数据由**数据提供方定义**，不使用本地配置文件。各提供方分别维护因子定义
+# 与数据格式。
 
 # %%
 print("=== Academic Factor Configuration ===")
@@ -43,9 +43,9 @@ print("  - HML Devil: Industry-adjusted value")
 print("  - Coverage: varies by factor")
 
 # %% [markdown]
-# ## 2. API Key Setup
+# ## 2. API Key 配置
 #
-# **No API key required.** Both Ken French Library and AQR provide free public access.
+# **无需 API key。**Ken French Library 与 AQR 均提供免费公开访问。
 
 # %%
 print("Ken French Library: Free, no API key required")
@@ -54,21 +54,21 @@ print("\nAQR Research: Free, no API key required")
 print("  URL: https://www.aqr.com/Insights/Datasets")
 
 # %% [markdown]
-# ## 3. Download Data
+# ## 3. 下载数据
 #
-# The `ml4t-data` library handles downloading and caching factor data.
+# `ml4t-data` 库负责下载并缓存因子数据。
 
 
 # %%
 def download_ff_factors(
     datasets: list[str] | None = None, frequency: str = "monthly", dry_run: bool = False
 ):
-    """Download Fama-French factor data.
+    """下载 Fama-French 因子数据。
 
-    Args:
-        datasets: Specific datasets to download (default: core factors)
-        frequency: "monthly" or "daily"
-        dry_run: If True, show what would be downloaded
+    参数：
+        datasets: 指定待下载数据集；默认下载核心因子。
+        frequency: ``"monthly"`` 或 ``"daily"``。
+        dry_run: 为 True 时只显示待下载内容。
     """
     from ml4t.data.providers.fama_french import FamaFrenchProvider
 
@@ -76,7 +76,7 @@ def download_ff_factors(
 
     output_dir = ML4T_DATA_PATH / "factors" / "fama-french"
 
-    # Default core datasets
+    # 默认核心数据集
     if datasets is None:
         datasets = ["ff3", "ff5", "mom"]
 
@@ -108,11 +108,11 @@ def download_ff_factors(
 
 
 def download_aqr_factors(datasets: list[str] | None = None, dry_run: bool = False):
-    """Download AQR factor data.
+    """下载 AQR 因子数据。
 
-    Args:
-        datasets: Specific datasets to download (default: core factors)
-        dry_run: If True, show what would be downloaded
+    参数：
+        datasets: 指定待下载数据集；默认下载核心因子。
+        dry_run: 为 True 时只显示待下载内容。
     """
     from ml4t.data.providers.aqr import AQRProvider
 
@@ -120,7 +120,7 @@ def download_aqr_factors(datasets: list[str] | None = None, dry_run: bool = Fals
 
     output_dir = ML4T_DATA_PATH / "factors" / "aqr"
 
-    # Default core datasets
+    # 默认核心数据集
     if datasets is None:
         datasets = ["qmj", "bab"]
 
@@ -151,38 +151,38 @@ def download_aqr_factors(datasets: list[str] | None = None, dry_run: bool = Fals
 
 
 # %% [markdown]
-# ### Download Fama-French Factors
+# ### 下载 Fama-French 因子
 
 # %%
-# Uncomment to download
+# 取消下一行注释即可下载
 # download_ff_factors()
 
 # %% [markdown]
-# ### Download AQR Factors
+# ### 下载 AQR 因子
 
 # %%
-# Uncomment to download
+# 取消下一行注释即可下载
 # download_aqr_factors()
 
 # %% [markdown]
-# ### Dry Run (Preview)
+# ### Dry Run（预览）
 
 # %%
 download_ff_factors(dry_run=True)
 
 # %% [markdown]
-# ## 4. Load and Explore
+# ## 4. 加载与探索
 #
-# Once downloaded, use the loaders throughout the book:
+# 下载完成后，全书统一使用以下 loaders：
 
 # %%
 from data import load_aqr_factors, load_ff_factors
 
 # %% [markdown]
-# ### Fama-French Factors
+# ### Fama-French 因子
 
 # %%
-# Load Fama-French factors
+# 加载 Fama-French 因子
 ff = load_ff_factors()
 
 print(f"Shape: {ff.shape}")
@@ -191,25 +191,25 @@ print(f"Date range: {ff['timestamp'].min()} to {ff['timestamp'].max()}")
 print(f"Memory: {ff.estimated_size('mb'):.1f} MB")
 
 # %%
-# Preview
+# 预览
 ff.tail(10)
 
 # %%
-# Factor statistics (annualized)
+# 因子统计量，按年化口径
 factor_cols = [c for c in ff.columns if c not in ["timestamp", "date"]]
 print("Factor Annualized Statistics (%):")
 for col in factor_cols[:6]:
     series = ff[col].drop_nulls()
-    mean_annual = series.mean() * 12  # Monthly to annual
+    mean_annual = series.mean() * 12  # 月频均值年化
     vol_annual = series.std() * (12**0.5)
     sharpe = mean_annual / vol_annual if vol_annual > 0 else 0
     print(f"  {col:8s}: mean={mean_annual:6.2f}, vol={vol_annual:6.2f}, SR={sharpe:.2f}")
 
 # %% [markdown]
-# ### AQR Factors
+# ### AQR 因子
 
 # %%
-# Load AQR factors
+# 加载 AQR 因子
 aqr = load_aqr_factors()
 
 print(f"Shape: {aqr.shape}")
@@ -217,16 +217,16 @@ print(f"Columns: {aqr.columns}")
 print(f"Date range: {aqr['timestamp'].min()} to {aqr['timestamp'].max()}")
 
 # %%
-# Preview
+# 预览
 aqr.tail(10)
 
 # %% [markdown]
-# ## 5. Data Profile
+# ## 5. 数据 Profile
 
 # %%
 from utils import ML4T_DATA_PATH
 
-# Check for profiles
+# 检查已有 profiles
 for provider, subdir in [("Fama-French", "fama-french"), ("AQR", "aqr")]:
     profile_path = ML4T_DATA_PATH / "factors" / subdir / "profile.json"
     if profile_path.exists():
@@ -237,75 +237,75 @@ for provider, subdir in [("Fama-French", "fama-french"), ("AQR", "aqr")]:
         print(f"{provider} profile not found at {profile_path}")
 
 # %% [markdown]
-# ## 6. Loader Options
+# ## 6. Loader 选项
 #
-# The loaders support filtering by frequency and date range:
+# loaders 支持按频率与日期区间筛选：
 
 # %%
-# Daily frequency
+# 日频数据
 ff_daily = load_ff_factors(frequency="daily")
 print(f"FF daily: {ff_daily.shape}")
 
 # %%
-# Date range
+# 日期区间
 recent_ff = load_ff_factors(start_date="2020-01-01")
 print(f"FF 2020+: {recent_ff.shape}")
 
 # %% [markdown]
-# ## 7. Documentation
+# ## 7. 参考资料
 #
 # ### Fama-French Factors
 #
-# From Ken French's Data Library:
+# Ken French Data Library 提供以下因子：
 #
-# | Factor | Description |
+# | 因子 | 说明 |
 # |--------|-------------|
-# | Mkt-RF | Market excess return |
-# | SMB | Small Minus Big (size) |
-# | HML | High Minus Low (value) |
-# | RMW | Robust Minus Weak (profitability) |
-# | CMA | Conservative Minus Aggressive (investment) |
-# | Mom | Momentum (12-1 month return) |
+# | Mkt-RF | 市场超额收益 |
+# | SMB | Small Minus Big，规模因子 |
+# | HML | High Minus Low，价值因子 |
+# | RMW | Robust Minus Weak，盈利能力因子 |
+# | CMA | Conservative Minus Aggressive，投资因子 |
+# | Mom | Momentum，过去 12-1 个月收益 |
 #
 # [Ken French Data Library](https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library.html)
 #
-# ### AQR Factors
+# ### AQR 因子
 #
-# Alternative factors from AQR Capital:
+# AQR Capital 提供的另类因子：
 #
-# | Factor | Description |
+# | 因子 | 说明 |
 # |--------|-------------|
-# | QMJ | Quality Minus Junk (profitability, growth, safety) |
-# | BAB | Betting Against Beta (low-beta premium) |
-# | VME | Value Minus Everything (alternative value) |
-# | HML Devil | Value with industry adjustment |
+# | QMJ | Quality Minus Junk，综合盈利、成长与安全性 |
+# | BAB | Betting Against Beta，低 beta 溢价 |
+# | VME | Value Minus Everything，另类价值因子 |
+# | HML Devil | 经行业调整的价值因子 |
 #
 # [AQR Datasets](https://www.aqr.com/Insights/Datasets)
 
 # %% [markdown]
-# ## 8. Updating Data
+# ## 8. 更新数据
 #
-# To update with the latest data:
+# 更新到最新数据：
 #
 # ```python
-# # Update Fama-French factors
+# # 更新 Fama-French 因子
 # download_ff_factors()
 #
-# # Update AQR factors
+# # 更新 AQR 因子
 # download_aqr_factors()
 # ```
 #
-# Factor data is typically updated monthly.
+# 因子数据通常按月更新。
 
 # %% [markdown]
-# ## Summary
+# ## 小结
 #
-# | Item | Value |
+# | 项目 | 取值 |
 # |------|-------|
-# | Providers | Ken French, AQR |
-# | Frequencies | Monthly, Daily |
-# | Coverage | 1926-present (FF), varies (AQR) |
-# | API Key | None (free) |
-# | Loaders | `load_ff_factors()`, `load_aqr_factors()` |
+# | 数据提供方 | Ken French、AQR |
+# | 频率 | 月频、日频 |
+# | 覆盖区间 | FF 为 1926 年至今；AQR 视数据集而定 |
+# | API Key | 无需，免费 |
+# | 加载器 | `load_ff_factors()`、`load_aqr_factors()` |
 #
-# **Primary use**: Risk attribution, alpha measurement, factor investing research.
+# **主要用途**：风险归因、alpha 度量与因子投资研究。

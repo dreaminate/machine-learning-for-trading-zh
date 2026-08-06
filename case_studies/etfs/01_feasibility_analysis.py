@@ -6,7 +6,7 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
-#       jupytext_version: 1.19.1
+#       jupytext_version: 1.19.3
 #   kernelspec:
 #     display_name: Python 3 (ipykernel)
 #     language: python
@@ -14,37 +14,35 @@
 # ---
 
 # %% [markdown]
-# # ETF Case Study: Feasibility Analysis
+# # ETF 案例研究：可行性分析
 #
-# This notebook tests whether the ETF dataset can deliver on the strategy declared
-# in `config/setup.yaml`. `setup.yaml` is the canonical, hand-curated source of
-# truth: universe, costs, decision schedule, mapping class, labels, sweep grid,
-# and evaluation protocol. This notebook does not write it. Instead, it produces
-# the evidence that justifies its values: universe breadth over time, point-in-
-# time eligibility, return distributions at multiple horizons relative to
-# transaction costs, a walk-forward fold demonstration, and an edge-to-cost
-# ratio. Findings persist to `config/exploration/feasibility_report.json`.
+# 本 notebook 检验 ETF 数据集能否支持 `config/setup.yaml` 中声明的策略设计。
+# `setup.yaml` 是经过人工维护的权威配置，涵盖投资范围、成本、决策频率、映射类别、
+# 标签、参数扫描网格和评估协议。本 notebook 不改写该文件，而是为其中的取值提供证据：
+# 投资范围宽度随时间的变化、point-in-time 可交易资格、多期限收益分布与交易成本的关系、
+# walk-forward fold 示例，以及 edge-to-cost ratio。结论保存至
+# `config/exploration/feasibility_report.json`。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# - Verify the data delivers what `setup.yaml` assumes (breadth, costs, holdout)
-# - Implement point-in-time eligibility (no survivorship bias within the universe)
-# - Test whether typical price moves exceed transaction costs at candidate horizons
-# - Demonstrate the walk-forward structure has adequate breadth per fold
-# - Persist findings as a stable artifact downstream notebooks can cite
+# - 验证数据是否满足 `setup.yaml` 对截面宽度、成本和 holdout 的假设
+# - 实现投资范围内部的 point-in-time 可交易资格，避免在该层面引入存续偏差
+# - 检验候选持有期限上的典型价格变动是否超过交易成本
+# - 验证 walk-forward 结构中每个 fold 是否具备足够的截面宽度
+# - 将结论保存为稳定产物，供后续 notebooks 直接引用
 #
-# ## Book Reference
+# ## 教材对应内容
 #
-# Chapter 6, Sections 6.2-6.6
+# 第 6 章第 6.2–6.6 节
 #
-# ## Prerequisites
+# ## 前置条件
 #
-# - ETF data available via `load_etfs()`
-# - `config/setup.yaml` exists (canonical strategy spec)
-# - Understanding of walk-forward cross-validation (Section 6.5)
+# - 可通过 `load_etfs()` 获取 ETF 数据
+# - 已存在 `config/setup.yaml`，作为策略规范的权威来源
+# - 理解 walk-forward 交叉验证，参见第 6.5 节
 
 # %%
-"""ETF Case Study: Feasibility Analysis."""
+"""ETF 案例研究：可行性分析。"""
 
 import json
 import warnings
@@ -69,7 +67,7 @@ ADV_THRESHOLD = 10e6
 MAX_SYMBOLS = 0
 
 # %% [markdown]
-# ## Configuration
+# ## 配置
 
 # %%
 CASE_DIR = get_case_study_dir("etfs")
@@ -87,34 +85,32 @@ HOLDOUT_START = str(SETUP["evaluation"]["holdout_start"])
 
 
 def as_float(value: object) -> float:
-    """Convert Polars scalar outputs to plain float."""
+    """将 Polars 标量输出转为普通 float。"""
     return float(str(value))
 
 
 # %% [markdown]
 # ---
 #
-# ## Section A: Orientation (Section 6.2)
+# ## A 部分：研究定位（第 6.2 节）
 #
-# ETFs provide diversified exposure across asset classes with high liquidity and
-# low costs. This case study explores price-based signals at monthly cadences,
-# where turnover economics are manageable.
+# ETF 能够以较高流动性和较低成本提供跨资产类别的分散敞口。本案例研究月度频率下的
+# 价格类信号，在这一频率下，换手带来的成本通常仍处于可控范围。
 #
-# `setup.yaml` declares the trading setup. This notebook asks whether the data
-# delivers on those declarations:
+# `setup.yaml` 声明交易设定。本 notebook 检查数据能否支持这些设定：
 #
-# - **Universe**: Is point-in-time breadth adequate across the sample period?
-# - **Costs**: Do typical moves exceed the cost grid at candidate horizons?
-# - **Evaluation**: Do walk-forward folds carry enough cross-sectional breadth?
-# - **Holdout**: Is the holdout cleanly separated from training data?
+# - **投资范围**：整个样本期内，point-in-time 截面宽度是否充足？
+# - **成本**：候选期限上的典型价格变动是否超过成本网格？
+# - **评估**：walk-forward folds 是否具备足够的截面宽度？
+# - **Holdout**：holdout 是否与训练数据彻底分离？
 
 # %% [markdown]
 # ---
 #
-# ## Section B: Universe and Cost Feasibility (Sections 6.3-6.4)
+# ## B 部分：投资范围与成本可行性（第 6.3–6.4 节）
 
 # %% [markdown]
-# ### B.1 Load and Explore the Data
+# ### B.1 加载并探索数据
 
 # %%
 etf_data = load_etfs()
@@ -133,8 +129,8 @@ print(f"Loaded {n_symbols} ETFs, {len(prices):,} rows")
 print(f"Period: {prices['timestamp'].min()} to {prices['timestamp'].max()}")
 
 # %% [markdown]
-# **Note**: The `close` column from `load_etfs()` is adjusted for splits and
-# dividends. We verify this by checking SPY's 2006 price level.
+# **说明**：`load_etfs()` 返回的 `close` 列已对拆股和分红进行复权。
+# 这里通过核对 SPY 在 2006 年的价格水平加以验证。
 
 # %%
 spy_2006 = prices.filter((pl.col("symbol") == "SPY") & (pl.col("timestamp").dt.year() == 2006))
@@ -145,31 +141,29 @@ assert spy_first_close < 130, (
 print(f"SPY 2006 first close: ${spy_first_close:.2f} (adjusted -- verified)")
 
 # %% [markdown]
-# ### B.2 Universe Selection: Rolling Point-in-Time Methodology
+# ### B.2 投资范围筛选：滚动 Point-in-Time 方法
 #
-# A critical mistake in backtesting is using **end-of-sample information** to select
-# the universe. For example, filtering to "ETFs with ADV > $50M" using today's volume
-# excludes ETFs that had sufficient volume historically but have since declined.
+# 回测中一个严重错误是使用**样本末期信息**筛选投资范围。例如，以当前成交量筛选
+# “ADV > 5,000 万美元的 ETF”，会排除历史上流动性充足、但后来成交量下降的 ETF。
 #
-# The correct approach is **rolling selection**: at each decision point, use only
-# information available at that time.
+# 正确方法是**滚动筛选**：每个决策时点只使用当时已经可获得的信息。
 #
-# For this case study, we will:
-# 1. First explore the historical distribution of dollar volume
-# 2. Set a threshold that is realistic but lenient (this is a demo, not production)
-# 3. Implement point-in-time universe membership
+# 本案例依次完成：
+# 1. 探索美元成交额的历史分布
+# 2. 设定现实但相对宽松的阈值，本例用于教学而非生产
+# 3. 实现 point-in-time 投资范围成员资格
 
 # %% [markdown]
-# #### Exploratory Analysis: Dollar Volume Distribution Over Time
+# #### 探索性分析：美元成交额的时间分布
 #
-# Before setting thresholds, we need to understand how dollar volume has evolved.
-# A threshold that seems reasonable today may have excluded most ETFs in 2007.
+# 设定阈值之前，需要先了解美元成交额如何随时间变化。当前看似合理的阈值，
+# 在 2007 年可能会排除大多数 ETF。
 
 # %%
-# Compute daily dollar volume
+# 计算日度美元成交额。
 prices_with_dv = prices.with_columns((pl.col("close") * pl.col("volume")).alias("dollar_volume"))
 
-# Annual statistics: median dollar volume across all ETF-days in each year
+# 年度统计：计算每年全部“ETF—交易日”样本的美元成交额分布。
 annual_dv_stats = (
     prices_with_dv.with_columns(pl.col("timestamp").dt.year().alias("year"))
     .group_by("year")
@@ -183,7 +177,7 @@ annual_dv_stats = (
     .sort("year")
 )
 
-# Display as DataFrame (values in millions)
+# 以 DataFrame 展示，数值单位为百万美元。
 annual_dv_stats.select(
     [
         "year",
@@ -195,7 +189,7 @@ annual_dv_stats.select(
 )
 
 # %% [markdown]
-# #### Visualize the Dollar Volume Evolution
+# #### 美元成交额变化可视化
 
 # %%
 fig, ax = plt.subplots(figsize=(10, 4))
@@ -210,7 +204,7 @@ ax.fill_between(years, p75_dv, p90_dv, alpha=0.2, color="#808080", label="p75-p9
 ax.plot(years, median_dv, "o-", color="#404040", linewidth=2, label="Median")
 ax.plot(years, p90_dv, "s--", color="#606060", linewidth=1, label="90th percentile")
 
-# Show potential thresholds
+# 标出候选阈值。
 ax.axhline(10, color="black", linestyle=":", linewidth=1.5, label="$10M threshold")
 ax.axhline(50, color="#404040", linestyle=":", linewidth=1.5, label="$50M threshold")
 
@@ -225,32 +219,30 @@ fig.tight_layout()
 plt.show()
 
 # %% [markdown]
-# #### Interpretation
+# #### 结果解读
 #
-# The figure shows that:
-# - Dollar volume has grown substantially over time (market growth + ETF adoption)
-# - A \$50M/day threshold would have excluded many ETFs in early years
-# - A \$10M/day threshold is more inclusive historically
+# 图中可以看到：
+# - 随着市场增长和 ETF 普及，美元成交额明显上升
+# - 日均 5,000 万美元的阈值会排除早期年份的许多 ETF
+# - 从历史样本看，日均 1,000 万美元的阈值覆盖面更广
 #
-# **For this demo case study**, we use a lenient threshold ($10M) to maintain a
-# broad universe (the sample of 100 ETFs has already been selected based on liquidity). A production system might use higher thresholds but would need
-# to account for the changing market structure.
+# **在本教学案例中**，采用较宽松的 1,000 万美元阈值，以维持足够宽的投资范围；
+# 这 100 只 ETF 本身已经按流动性筛选。生产系统可以使用更高阈值，但必须考虑市场结构
+# 随时间变化的问题。
 
 # %% [markdown]
-# #### Implement Rolling Universe Selection
+# #### 实现滚动投资范围筛选
 #
-# The proper point-in-time approach: at the end of each year, compute trailing ADV
-# and select ETFs for the following year.
+# 符合 point-in-time 原则的处理是：每年年末计算历史 ADV，并据此筛选下一年度可交易 ETF。
 
 # %%
-# For each ETF, compute trailing 252-day ADV at each month-end
-# Then apply threshold to create point-in-time universe membership
+# 对每只 ETF，在各月末计算过去 252 个交易日的 ADV，
+# 再应用阈值生成 point-in-time 投资范围成员资格。
 
-# Simplification for demo: compute annual ADV and apply to next year.
-# Note: annual granularity is coarser than the monthly decision cadence.
-# An ETF that becomes illiquid in March remains "eligible" through December.
-# Production systems would recompute eligibility at each decision date using
-# a trailing window (e.g., 63-day or 126-day rolling ADV).
+# 教学示例采用简化处理：计算年度 ADV，并将结果用于下一年度。
+# 注意，年度粒度比月度决策频率更粗。如果某只 ETF 在 3 月失去流动性，
+# 按该规则仍会在当年 12 月前保持“可交易”。生产系统应在每个决策日使用历史窗口
+# 重新计算资格，例如采用 63 日或 126 日滚动 ADV。
 annual_adv = (
     prices_with_dv.with_columns(pl.col("timestamp").dt.year().alias("year"))
     .group_by(["symbol", "year"])
@@ -258,11 +250,11 @@ annual_adv = (
         pl.col("dollar_volume").mean().alias("avg_dv"),
         pl.col("timestamp").count().alias("n_days"),
     )
-    .filter(pl.col("n_days") >= 200)  # Require most of the year
+    .filter(pl.col("n_days") >= 200)  # 要求该年度大部分交易日都有数据。
     .sort(["symbol", "year"])
 )
 
-# Threshold: $10M/day average (lenient for demo)
+# 阈值：日均 1,000 万美元，本教学案例采用相对宽松的设定。
 ADV_THRESHOLD = 10e6
 
 eligible_by_year = (
@@ -271,7 +263,7 @@ eligible_by_year = (
     .select(["symbol", "eligible_year", "avg_dv"])
 )
 
-# Count eligible ETFs per year
+# 统计每年具备资格的 ETF 数量。
 eligibility_counts = (
     eligible_by_year.group_by("eligible_year")
     .agg(pl.col("symbol").n_unique().alias("n_eligible"))
@@ -282,49 +274,43 @@ print(f"Eligible ETFs per year (ADV threshold: ${ADV_THRESHOLD / 1e6:.0f}M):")
 eligibility_counts
 
 # %% [markdown]
-# #### Point-in-Time Universe: Eligibility Mask
+# #### Point-in-Time 投资范围：资格掩码
 #
-# **Critical**: We do NOT filter to a fixed asset list based on full-sample eligibility.
-# That would use future information (survivorship bias). Instead, we create a
-# point-in-time eligibility table that downstream code uses at each decision date.
+# **关键要求**：不能根据完整样本期资格筛选出固定资产列表，否则会使用未来信息并引入
+# 存续偏差。这里创建 point-in-time 资格表，供后续代码在每个决策日使用。
 #
-# The rule: an ETF is tradable in year Y if it met the ADV threshold in year Y-1.
+# 规则是：只有在 Y-1 年达到 ADV 阈值的 ETF，才可在 Y 年交易。
 #
-# **Two-Layer Bias Assessment**:
+# **两层偏差评估**：
 #
-# Understanding survivorship bias in this case study requires distinguishing two layers:
+# 理解本案例的存续偏差，需要区分两个层次：
 #
-# - **Layer 1 (universe composition)**: The 100 ETFs were selected *after the fact*
-#   based on their relevance and liquidity at sample end (2025). ETFs that were liquid
-#   in 2007 but have since been delisted or merged are excluded. This bias **cannot be
-#   fully resolved** without historical constituent data, which is not readily available
-#   for ETFs. It inflates apparent signal quality by removing negative outcomes.
+# - **第一层（投资范围构成）**：这 100 只 ETF 是事后根据样本末期（2025 年）的相关性
+#   和流动性选出的。2007 年流动性充足、但后来退市或被合并的 ETF 不在样本内。
+#   如果没有难以取得的历史成分数据，这一偏差**无法彻底解决**。由于负面结果被排除，
+#   表观信号质量可能被高估。
 #
-# - **Layer 2 (eligibility within the universe)**: Given the 100-ETF sample, the
-#   point-in-time ADV filter correctly prevents using future liquidity information.
-#   An ETF is only tradable in year Y if it met the threshold in year Y-1. This layer
-#   **is** point-in-time correct.
+# - **第二层（投资范围内部资格）**：在既定的 100 只 ETF 样本内，point-in-time ADV
+#   筛选能够正确阻止未来流动性信息进入决策。ETF 只有在 Y-1 年达到阈值后，才可在
+#   Y 年交易。这一层处理**符合** point-in-time 原则。
 #
-# The two layers partially work at cross purposes: the rolling filter creates rigor at
-# Layer 2 while Layer 1 already embeds the bias it's trying to avoid. Readers should
-# understand which bias is mitigated (within-universe eligibility) and which is not
-# (universe composition).
+# 两层处理存在一定张力：滚动筛选保证了第二层的严谨性，但第一层已经包含它试图避免的
+# 偏差。需要明确，得到缓解的是投资范围内部的资格偏差，尚未解决的是投资范围构成本身
+# 的存续偏差。
 #
-# Additionally, the $10M ADV threshold is not inflation-adjusted. Ten million
-# dollars in 2006 had different purchasing power than in 2025. A more rigorous
-# approach would step down the threshold for earlier years (e.g., scale by CPI
-# or market cap growth). We proceed with the fixed threshold for simplicity---the
-# 100-ETF universe was already curated for liquidity.
+# 1,000 万美元 ADV 阈值也没有进行通胀调整。2006 年与 2025 年的 1,000 万美元购买力
+# 并不相同。更严谨的做法是降低早期年份阈值，例如按 CPI 或总市值增长比例缩放。
+# 为保持示例简洁，这里使用固定阈值；这 100 只 ETF 已经做过流动性初筛。
 
 # %%
-# All assets in the dataset are candidates
+# 数据集中的全部资产均作为候选标的。
 ASSETS = prices["symbol"].unique().sort().to_list()
 
-# Eligibility table: which assets are tradable in which years
-# eligibility_by_year already has (asset, eligible_year) pairs
+# 资格表记录每项资产可在哪些年份交易；
+# `eligibility_by_year` 已包含 `(asset, eligible_year)` 对。
 eligibility_table = eligible_by_year.select(["symbol", "eligible_year"]).unique()
 
-# Summary: how many ETFs eligible per year
+# 汇总每年具备资格的 ETF 数量。
 eligibility_summary = (
     eligibility_table.group_by("eligible_year")
     .agg(pl.col("symbol").count().alias("n_eligible"))
@@ -339,25 +325,23 @@ eligibility_summary
 # %% [markdown]
 # ---
 #
-# ### B.3 Trading Cost Analysis: Horizon Feasibility
+# ### B.3 交易成本分析：持有期限可行性
 #
-# A fundamental question for any trading strategy is: **at which holding periods
-# do typical price moves exceed transaction costs?**
+# 任何交易策略都需要回答一个基本问题：**在哪些持有期限上，典型价格变动能够超过
+# 交易成本？**
 #
-# This analysis informs which horizons are worth exploring, without prescribing
-# a specific signal type.
+# 该分析用于筛选值得研究的期限，但不预设具体信号类型。
 
 # %% [markdown]
-# #### Return Distributions at Multiple Horizons
+# #### 多期限收益率分布
 #
-# We compute returns at daily, weekly, and monthly frequencies and examine their
-# distributions relative to transaction costs.
+# 分别计算日频、周频和月频收益率，并将其分布与交易成本比较。
 
 # %%
-# Filter to universe assets
+# 筛选投资范围内的资产。
 universe_prices = prices.filter(pl.col("symbol").is_in(ASSETS)).sort(["symbol", "timestamp"])
 
-# Daily returns
+# 日收益率。
 daily_returns = (
     universe_prices.with_columns(
         (pl.col("close") / pl.col("close").shift(1) - 1).over("symbol").alias("return")
@@ -366,7 +350,7 @@ daily_returns = (
     .select(["symbol", "timestamp", "return"])
 )
 
-# Weekly returns (resample to week-end)
+# 周收益率，重采样至周末。
 weekly_prices = (
     universe_prices.with_columns(pl.col("timestamp").dt.strftime("%G-W%V").alias("week"))
     .group_by(["symbol", "week"])
@@ -377,7 +361,7 @@ weekly_returns = weekly_prices.with_columns(
     (pl.col("close") / pl.col("close").shift(1) - 1).over("symbol").alias("return")
 ).filter(pl.col("return").is_not_null())
 
-# Monthly returns
+# 月收益率。
 monthly_prices = (
     universe_prices.with_columns(pl.col("timestamp").dt.strftime("%Y-%m").alias("month"))
     .group_by(["symbol", "month"])
@@ -393,25 +377,25 @@ print(f"Weekly returns: {len(weekly_returns):,} observations")
 print(f"Monthly returns: {len(monthly_returns):,} observations")
 
 # %% [markdown]
-# #### Summary Statistics by Horizon
+# #### 各期限汇总统计
 #
-# The key question: what fraction of absolute price moves exceed the round-trip cost?
+# 核心问题是：绝对价格变动中，有多大比例超过双边交易成本？
 
 # %%
-# Extract absolute returns
+# 提取绝对收益率。
 daily_abs = daily_returns["return"].abs().to_numpy()
 weekly_abs = weekly_returns["return"].abs().to_numpy()
 monthly_abs = monthly_returns["return"].abs().to_numpy()
 
-# Cost assumptions: per-leg cost 10 bps → round-trip 20 bps
+# 成本假设：单边 10 bps，双边合计 20 bps。
 PER_LEG_COST_BPS = 10
 ROUND_TRIP_COST_BPS = 2 * PER_LEG_COST_BPS
 ROUND_TRIP_COST = ROUND_TRIP_COST_BPS / 10_000  # 0.0020
 
 
-# Build summary DataFrame
+# 构建汇总 DataFrame。
 def compute_return_stats(data: np.ndarray, horizon: str) -> dict:
-    """Compute return distribution statistics for a given horizon."""
+    """计算指定期限的收益率分布统计量。"""
     return {
         "horizon": horizon,
         "median_pct": np.median(data) * 100,
@@ -432,7 +416,7 @@ return_stats = pl.DataFrame(
 )
 
 # %% [markdown]
-# **Return Distribution Summary** (absolute returns):
+# **收益率分布汇总**（绝对收益率）：
 
 # %%
 return_stats.select(
@@ -447,10 +431,10 @@ return_stats.select(
 )
 
 # %% [markdown]
-# **Fraction of moves exceeding cost threshold** (round-trip = 20 bps):
+# **超过成本阈值的价格变动比例**（双边成本 = 20 bps）：
 
 # %%
-# Cost threshold analysis
+# 成本阈值分析。
 COST_THRESHOLDS_BPS = [10, 20, 30, 50]
 
 cost_exceedance = []
@@ -472,15 +456,14 @@ cost_df.select(
 )
 
 # %% [markdown]
-# #### Visualize Return Distributions
+# #### 收益率分布可视化
 #
-# The visualization shows return distributions at each horizon with cost reference lines.
-# Note how the distributions widen as the horizon increases.
+# 图中展示各期限的收益率分布，并标出成本参考线。持有期限越长，分布越宽。
 
 # %%
 fig, axes = plt.subplots(1, 3, figsize=(14, 4))
 
-# Use grayscale for book compatibility
+# 使用灰度配色，便于教材印刷。
 horizons = [
     ("Daily", daily_abs, "#404040"),
     ("Weekly", weekly_abs, "#707070"),
@@ -488,7 +471,7 @@ horizons = [
 ]
 
 for ax, (label, data, color) in zip(axes, horizons, strict=False):
-    # Use different x-limits to show the actual distribution shape
+    # 为各期限使用不同的 x 轴范围，以显示实际分布形态。
     if label == "Daily":
         xlim = 0.06
     elif label == "Weekly":
@@ -496,14 +479,14 @@ for ax, (label, data, color) in zip(axes, horizons, strict=False):
     else:
         xlim = 0.15
 
-    # Histogram
+    # 直方图。
     bins = np.linspace(0, xlim, 40)
     ax.hist(data[data < xlim], bins=bins, density=True, alpha=0.7, color=color, edgecolor="white")
 
-    # Cost reference line
+    # 成本参考线。
     ax.axvline(ROUND_TRIP_COST, color="black", linestyle="--", linewidth=2, label="Cost: 20 bps")
 
-    # Statistics annotation
+    # 统计量标注。
     median_val = np.median(data)
     frac_above = (data > ROUND_TRIP_COST).mean()
     ax.axvline(median_val, color="#404040", linestyle="-", linewidth=1.5, alpha=0.7)
@@ -532,63 +515,49 @@ fig.tight_layout()
 plt.show()
 
 # %% [markdown]
-# #### Interpretation
+# #### 结果解读
 #
-# The return distributions clearly differ by horizon. Looking at the tables above:
+# 各期限的收益率分布明显不同。结合上表：
 #
-# - **Daily**: Median moves are small relative to costs. A majority of moves exceed
-#   the 20 bps threshold, but high-turnover strategies operate with thin margins.
-# - **Weekly**: Moves are larger, providing reasonable headroom over costs.
-# - **Monthly**: Moves comfortably exceed costs in the vast majority of cases.
+# - **日频**：中位数价格变动相对于成本较小。虽然多数变动超过 20 bps，
+#   但高换手策略的成本余量仍然有限。
+# - **周频**：价格变动更大，相对于成本具有合理余量。
+# - **月频**：绝大多数样本中的价格变动都明显超过成本。
 #
-# **Connecting costs to the cost model**: The cost exceedance table above spans
-# 10 to 50 bps round-trip. Our stated cost model (5--15 bps per leg, i.e., 10--30
-# bps round-trip) maps directly to the 10, 20, and 30 bps columns. For large liquid
-# ETFs (SPY, QQQ) at the low end (10 bps RT), even daily moves exceed costs ~75%
-# of the time. For smaller thematic ETFs at the high end (30 bps RT), only monthly
-# moves are comfortably above cost in most observations. The choice of horizon
-# therefore depends on the *cost tier* of the ETFs you're trading, not just the
-# horizon in isolation.
+# **将分析连接到成本模型**：上表覆盖 10–50 bps 的双边成本。设定的成本模型为单边
+# 5–15 bps，即双边 10–30 bps，分别对应表中的 10、20 和 30 bps 列。对于 SPY、QQQ
+# 等大型高流动性 ETF，在较低的 10 bps 双边成本下，即使日度变动也约有 75% 超过成本。
+# 对于成本较高的中小型主题 ETF，在 30 bps 双边成本下，通常只有月度变动具备充足余量。
+# 因此，期限选择不仅取决于期限本身，还取决于所交易 ETF 的*成本层级*。
 #
-# **This analysis guides but does not dictate**: We establish that all three horizons
-# are feasible. Chapter 7 will test features at each horizon.
+# **本分析提供筛选依据，但不直接决定策略**：三个期限都具备研究可行性。
+# 第 7 章将分别检验各期限上的特征表现。
 
 # %% [markdown]
-# #### Cost-Regime Choice: per-Share + Tiered Spread
+# #### 成本设定：按股佣金 + 分层价差
 #
-# `setup.yaml::costs.model = per_share_plus_spread` — costs are declared as
-# a per-share commission plus a per-asset half-spread in dollars per share,
-# not as a flat bps rate.
+# `setup.yaml::costs.model = per_share_plus_spread`：成本由按股佣金和各资产以
+# 美元/股计的半价差组成，而不是统一的 bps 费率。
 #
-# **Commission.** The `per_share = 0.0035` value is IBKR Pro Tiered's top
-# tier (the rate readers see at the broker when they execute monthly ETF
-# rotations at retail scale). This is the library default in
-# `ml4t-backtest` set because we downloaded IBKR Pro pricing for exactly
-# this purpose — the cost dispatcher has nothing to invent.
+# **佣金。** `per_share = 0.0035` 对应 IBKR Pro Tiered 的最高费率档，接近零售规模
+# 执行月度 ETF 轮动时可见的券商费率。`ml4t-backtest` 将其设为库默认值，来源是已取得的
+# IBKR Pro 定价资料，不需要由成本分派器自行估计。
 #
-# **Spread.** The per-asset half-spread map in
-# `setup.yaml::costs.asset_spreads` ties each ticker to an industry-
-# knowledge tier: mega-ETFs (SPY/QQQ/IWM/EFA/EEM/DIA/VTI/VOO) at 0.5¢,
-# sector XL* funds at 1¢, default 2¢ for thematic/regional/factor ETFs.
-# This is a *reasoned simplification* — ETF nominal prices do not drift
-# much over the validation window, so a static map is defensible — but it
-# is **not** an empirical measurement. We do not have AlgoSeek-grade NBBO
-# quotes spanning the broad ETF universe; the analogous case study with
-# measured per-asset spreads is `nasdaq100_microstructure`, which has
-# AlgoSeek minute-bar NBBO close quotes for its 100-ticker NASDAQ-100
-# universe. The nasdaq100 measurements are NOT a proxy for liquid-ETF
-# spreads: they cover different securities under different microstructure.
-# The tiered ETF map should be read as "what an institutional trader
-# knowledgeable about US ETFs would assert as the going rate" rather than
-# as a quote-grounded estimate. The cost sensitivity sweep in `16_costs.py`
-# probes how robust this assumption is across both bps and per-share
-# grids.
+# **价差。** `setup.yaml::costs.asset_spreads` 中的逐资产半价差映射，根据行业经验
+# 为各 ticker 分层：大型 ETF（SPY/QQQ/IWM/EFA/EEM/DIA/VTI/VOO）为 0.5 美分，
+# XL* 行业基金为 1 美分，主题、区域和因子 ETF 默认为 2 美分。这是一项*有依据的简化*：
+# ETF 名义价格在验证期内变化不大，因此静态映射尚可接受，但它**不是实证测量值**。
+# 当前没有覆盖广泛 ETF 投资范围、达到 AlgoSeek 质量的 NBBO 报价。可对照的
+# `nasdaq100_microstructure` 案例拥有 100 只 NASDAQ-100 股票的 AlgoSeek 分钟线
+# NBBO 收盘报价，但这些测量不能作为高流动性 ETF 价差的代理，因为证券和微观结构
+# 均不相同。因此，分层 ETF 映射应理解为熟悉美国 ETF 的机构交易员对常见费率的
+# 专业判断，而非基于报价的估计。`16_costs.py` 会在 bps 与按股成本网格上进行敏感性
+# 扫描，检验该假设的稳健性。
 
 # %% [markdown]
-# ### B.4 Feasibility Ratio
+# ### B.4 可行性比率
 #
-# A simple edge-to-cost ratio confirms that typical signal magnitude
-# comfortably exceeds transaction costs before proceeding further.
+# 在继续研究前，先用简单的 edge-to-cost ratio 检查典型信号幅度是否明显超过交易成本。
 
 # %%
 median_monthly_abs_return = float(np.median(monthly_abs))
@@ -603,76 +572,66 @@ print(f"Assessment: {'PROCEED' if feasibility_ratio > 1.0 else 'KILL -- edge too
 # %% [markdown]
 # ---
 #
-# ## Section C: Design Decisions
+# ## C 部分：设计决策
 #
-# Design decisions are the strategy choices encoded in `setup.yaml` that the
-# feasibility evidence above supports. They are justified here, not in the YAML.
+# 设计决策指 `setup.yaml` 中记录的策略选择，上述可行性证据为这些选择提供支持。
+# 决策依据写在这里，而不是写进 YAML 配置。
 
 # %% [markdown]
-# ### C.1 Decision Cadence
+# ### C.1 决策频率
 #
-# Monthly month-end is the conventional cadence for cross-asset momentum studies
-# (Moskowitz, Ooi, and Pedersen 2012; Asness, Moskowitz, and Pedersen 2013), which
-# makes our results directly comparable to published benchmarks. However, the choice
-# deserves scrutiny rather than deference.
+# 月末月频是跨资产动量研究的常见频率（Moskowitz、Ooi 与 Pedersen，2012；
+# Asness、Moskowitz 与 Pedersen，2013），便于将结果与已发表基准直接比较。
+# 但这一选择仍需检验，不能只因文献惯例而接受。
 #
-# A **weekly (5-day) cadence** would multiply effective sample size roughly 4x
-# (~1,040 weekly vs ~240 monthly decision dates), improving IC estimate stability
-# per fold. Purging becomes cheaper: a 1-week purge burns 5 trading days vs 21 for
-# monthly. The cost analysis above confirms that weekly absolute returns comfortably
-# exceed the 20 bps round-trip threshold for most of the universe.
+# **周频（5 日）决策**可将有效样本量扩大约 4 倍，约为 1,040 个周度决策日，
+# 对比约 240 个月度决策日，从而提高每个 fold 的 IC 估计稳定性。purging 的样本损耗
+# 也更低：一周 purge 只损失 5 个交易日，而月频需要 21 日。上方成本分析表明，
+# 对大多数标的而言，周度绝对收益率能够较充分地超过 20 bps 双边成本阈值。
 #
-# The complications are real: turnover increases mechanically (even if signals are
-# slow-moving, weekly rebalancing amplifies noise-driven rank changes), and coupling
-# signal horizon with decision cadence requires care---you can evaluate a signal weekly
-# but still use 4-week forward labels, at the cost of overlapping labels that demand
-# proper purge/embargo handling.
+# 但周频也会带来实际问题：换手率会机械性上升；即使信号变化缓慢，周度再平衡也会放大
+# 噪声驱动的排序变化。信号期限与决策频率的匹配同样需要谨慎。可以按周评估信号、
+# 仍使用 4 周前瞻标签，但标签窗口重叠后必须正确设置 purge/embargo。
 #
-# We treat cadence as a **first-class parameter**. `setup.yaml` declares the
-# default monthly cadence (`decision.cadence: monthly_month_end`) and exposes
-# `fwd_ret_5d` as a weekly-horizon label variant for comparison.
+# 因此，决策频率被视为**一级参数**。`setup.yaml` 将月末月频声明为默认值
+# （`decision.cadence: monthly_month_end`），同时提供 `fwd_ret_5d` 作为周度期限标签，
+# 用于对照分析。
 
 # %% [markdown]
-# ### C.2 Kill Conditions
+# ### C.2 终止条件
 #
-# Kill conditions are falsifiable checkpoints --- if any triggers, the strategy
-# is abandoned or substantially reworked. Defining them upfront prevents
-# post-hoc rationalization. The thresholds below are anchored to the feasibility
-# evidence above (cost-exceedance and edge-to-cost analysis):
+# 终止条件是可证伪的检查点。触发任一条件，都应放弃策略或进行实质性重构。
+# 预先定义这些条件可以防止事后合理化。以下阈值依据上方的成本超越比例和
+# edge-to-cost 分析设定：
 #
-# - **KC1 (IC floor)**: IC < 0.01 with t-stat < 2.0 across all lookback horizons
-#   (3M-12M). Gate: Chapter 8 feature evaluation.
-# - **KC2 (edge-cost)**: Edge-to-cost ratio < 1.0x after realistic transaction
-#   costs. Gate: Chapter 7 label evaluation / Chapter 17 backtest. B.4 above
-#   tests this gate on raw return magnitudes before the model is even trained.
-# - **KC3 (EW underperformance)**: Equal-weight benchmark posts a higher Sharpe
-#   and lower max drawdown than the strategy across all test folds. Gate:
-#   Chapter 17 backtest.
+# - **KC1（IC 下限）**：全部 3–12 个月回看期限的 IC < 0.01 且 t 统计量 < 2.0。
+#   在第 8 章特征评估中检验。
+# - **KC2（收益边际—成本）**：计入现实交易成本后，edge-to-cost ratio < 1.0。
+#   在第 7 章标签评估或第 17 章回测中检验。上方 B.4 在模型训练前，已使用原始收益
+#   幅度预检该条件。
+# - **KC3（弱于等权基准）**：全部测试 folds 中，等权基准同时取得更高 Sharpe 和
+#   更低最大回撤。在第 17 章回测中检验。
 
 # %% [markdown]
-# ### C.3 Mapping Class
+# ### C.3 映射类别
 #
-# `setup.yaml` declares the simplest credible mapping: **long-only, equal-weight,
-# top-N** (`mapping.class: long_only_rank_and_rebalance`, `sizing: equal_weight`).
-# Long-only is appropriate because (a) most ETFs are difficult or expensive to
-# short, (b) the target audience for this case study is long-only portfolio
-# construction, and (c) it isolates the ranking signal from short-side
-# complexity. Equal-weight is the minimal-assumption sizing rule---it avoids
-# introducing a secondary optimization (risk-parity, inverse-vol) that would
-# confound evaluation of the ranking signal itself. Chapter 18 explores
-# alternative weighting schemes via the `backtest.sweep.allocators` grid in
-# `setup.yaml`.
+# `setup.yaml` 声明最简单且可信的映射：**只做多、等权、top-N**
+# （`mapping.class: long_only_rank_and_rebalance`，`sizing: equal_weight`）。
+# 只做多较为合适，原因有三：多数 ETF 做空困难或成本较高；本案例面向只做多的组合构建；
+# 只做多能把排序信号与空头侧复杂性分离。等权是附加假设最少的仓位规则，可以避免引入
+# risk parity、inverse volatility 等二次优化，干扰对排序信号本身的评估。第 18 章将通过
+# `setup.yaml` 中的 `backtest.sweep.allocators` 网格研究其他权重方案。
 
 # %% [markdown]
 # ---
 #
-# ## Section D: Walk-Forward Structure (Section 6.5)
+# ## D 部分：Walk-Forward 结构（第 6.5 节）
 #
-# We verify that the data supports the walk-forward design declared in
-# `setup.yaml::evaluation` (`n_splits`, `train_size`, `val_size`, `holdout_start`).
+# 验证数据是否支持 `setup.yaml::evaluation` 中声明的 walk-forward 设计，包括
+# `n_splits`、`train_size`、`val_size` 和 `holdout_start`。
 
 # %% [markdown]
-# ### D.1 Effective Sample Size and Data Coverage
+# ### D.1 有效样本量与数据覆盖范围
 
 # %%
 n_decision_dates = monthly_prices["month"].n_unique()
@@ -686,40 +645,39 @@ print(f"  Decision points (months): {n_decision_dates}")
 print(f"  Approx years: {n_years:.1f}")
 
 # %% [markdown]
-# ### D.2 Walk-Forward Fold Demonstration
+# ### D.2 Walk-Forward Fold 示例
 #
-# `case_studies/utils/cv_window.py` owns the operational splits; this cell
-# reproduces the fold boundaries from canonical `setup.yaml` parameters to verify
-# the data supports the declared design. Each fold has:
+# 实际数据划分由 `case_studies/utils/cv_window.py` 负责。本单元根据权威配置
+# `setup.yaml` 的参数复现 fold 边界，以验证数据能够支持声明的设计。每个 fold 包含：
 #
-# - **Train period**: `setup.yaml::evaluation.train_size`
-# - **Test period**: `setup.yaml::evaluation.val_size`
-# - **Purge gap**: 1 month between train end and test start (matches the 21D
-#   buffer for the 1-month primary label)
+# - **训练期**：`setup.yaml::evaluation.train_size`
+# - **测试期**：`setup.yaml::evaluation.val_size`
+# - **Purge gap**：训练期结束与测试期开始之间间隔 1 个月，与月度主要标签的
+#   21 日 buffer 对应
 
 # %%
 n_splits_declared = int(SETUP["evaluation"]["n_splits"])
-purge_months = 1  # matches setup.yaml::labels.buffer (21D) at monthly cadence
-train_months = 10 * 12  # setup.yaml::evaluation.train_size = 10Y
-test_months = 1 * 12  # setup.yaml::evaluation.val_size = 1Y
-step_months = 1 * 12  # consecutive, non-overlapping
+purge_months = 1  # 与月频下 setup.yaml::labels.buffer 的 21 日设定对应。
+train_months = 10 * 12  # setup.yaml::evaluation.train_size = 10Y。
+test_months = 1 * 12  # setup.yaml::evaluation.val_size = 1Y。
+step_months = 1 * 12  # 连续且互不重叠。
 
-# Get sorted list of decision dates (month-ends)
+# 获取排序后的月末决策日列表。
 decision_dates = (
     monthly_prices.select("timestamp").unique().sort("timestamp")["timestamp"].to_list()
 )
 
-# Holdout boundary
+# Holdout 边界。
 holdout_start_dt = pl.Series([HOLDOUT_START]).str.to_date("%Y-%m-%d").item()
 cv_dates = [d for d in decision_dates if d < holdout_start_dt]
 
-# Generate splits
+# 生成数据划分。
 splits = []
 test_start_idx = train_months
 
 while test_start_idx + test_months <= len(cv_dates):
     train_start_idx = test_start_idx - train_months
-    train_end_idx = test_start_idx - purge_months  # purge gap
+    train_end_idx = test_start_idx - purge_months  # purge gap。
     test_end_idx = test_start_idx + test_months
 
     split = {
@@ -735,7 +693,7 @@ while test_start_idx + test_months <= len(cv_dates):
 
 print(f"Generated {len(splits)} walk-forward folds")
 
-# Sanity check: verify all folds fit within pre-holdout data
+# 合理性检查：确认全部 folds 都位于 holdout 之前的数据范围内。
 assert len(splits) == n_splits_declared, (
     f"Expected {n_splits_declared} folds (setup.yaml), got {len(splits)}"
 )
@@ -746,18 +704,17 @@ assert last_test_end < HOLDOUT_START, (
 )
 
 # %% [markdown]
-# **Walk-forward fold summary:**
+# **Walk-forward fold 汇总：**
 
 # %%
 splits_df = pl.DataFrame(splits)
 splits_df
 
 # %% [markdown]
-# #### Universe Breadth per Fold
+# #### 各 Fold 的投资范围宽度
 #
-# We verify that each fold has adequate cross-sectional breadth by counting
-# eligible ETFs in each test period. Thin early folds would weaken cross-sectional
-# signals (quintile sorting requires reasonable N).
+# 统计各测试期具备资格的 ETF 数量，验证每个 fold 是否有足够的截面宽度。
+# 如果早期 folds 过窄，截面信号会被削弱，因为五分位数排序需要合理的样本数量。
 
 # %%
 fold_breadth = []
@@ -777,20 +734,18 @@ print("Eligible ETFs per fold test period:")
 fold_breadth_df
 
 # %% [markdown]
-# All folds have 70+ eligible ETFs, which is sufficient for cross-sectional ranking
-# and quintile construction. The early folds have fewer ETFs because some symbols
-# (e.g., ARKK, XLC) had not yet launched---this is the correct point-in-time behavior,
-# not a data problem.
+# 所有 folds 都有 70 只以上具备资格的 ETF，足以进行截面排序和五分位数组合构建。
+# 早期 folds 的 ETF 较少，是因为 ARKK、XLC 等标的当时尚未上市；这是符合
+# point-in-time 原则的正确结果，并非数据问题。
 
 # %% [markdown]
 # ---
 #
-# ## Section E: Eligibility Artifact
+# ## E 部分：资格数据产物
 #
-# Point-in-time (asset, year) eligibility is the one decision-relevant artifact
-# this notebook generates (everything else lives in `setup.yaml`). It is keyed by
-# year because the ADV filter runs annually; downstream labels and features
-# consume it to enforce point-in-time membership.
+# Point-in-time 的“资产—年份”资格表，是本 notebook 生成的唯一决策相关产物；
+# 其余设定均保存在 `setup.yaml`。由于 ADV 筛选按年执行，资格表以年份为键。
+# 后续标签和特征使用该表执行 point-in-time 成员筛选。
 
 # %%
 eligibility_path = CASE_DIR / "eligibility.csv"
@@ -802,15 +757,13 @@ print(f"Written: {eligibility_path} ({len(eligibility_table):,} asset-year pairs
 # %% [markdown]
 # ---
 #
-# ## Section F: Findings vs `setup.yaml`
+# ## F 部分：研究发现与 `setup.yaml` 对照
 #
-# The canonical strategy declarations live in `config/setup.yaml`. This section
-# enumerates each declared knob alongside the feasibility evidence above that
-# motivates it. Setup.yaml is not regenerated here --- it is the hand-curated
-# source of truth, and this notebook reads it.
+# 权威策略声明位于 `config/setup.yaml`。本节逐项列出配置参数及其对应的可行性证据。
+# 这里不会重新生成 `setup.yaml`；该文件是人工维护的权威来源，本 notebook 只读取它。
 
 # %%
-# Numbers used in the side-by-side report
+# 对照报告中使用的统计量。
 median_d_abs_pct = float(np.median(daily_abs) * 100)
 median_w_abs_pct = float(np.median(weekly_abs) * 100)
 median_m_abs_pct = float(np.median(monthly_abs) * 100)
@@ -866,7 +819,7 @@ print(
 )
 
 # %% [markdown]
-# ### Persist Feasibility Findings
+# ### 保存可行性结论
 
 # %%
 feasibility_report = {
@@ -905,36 +858,32 @@ print(f"Written: {report_path}")
 # %% [markdown]
 # ---
 #
-# ## Key Takeaways
+# ## 主要结论
 #
-# 1. **Universe**: Two-layer bias assessment---universe composition has survivorship
-#    bias (Layer 1, not fully resolvable, the 100 ETFs were chosen backward-looking);
-#    within-universe eligibility is point-in-time correct (Layer 2, via $10M ADV
-#    threshold applied annually with one-year lag). 70+ eligible ETFs per fold.
-# 2. **Cost feasibility**: All three horizons clear the 20bps round-trip threshold,
-#    but the margin depends on the cost tier---large liquid ETFs (10 bps RT) support
-#    daily strategies, while smaller thematic ETFs (30 bps RT) require monthly
-#    holding periods. `setup.yaml` accommodates both via tiered `costs.asset_spreads`.
-# 3. **Cadence**: Monthly month-end as default for literature comparability;
-#    weekly tested as a variant via `labels.variants: [fwd_ret_5d]`.
-# 4. **Mapping**: Long-only equal-weight top-N as simplest credible baseline;
-#    alternative allocators sweep in `setup.yaml::backtest.sweep.allocators`
-#    (explored in Chapter 17--18).
-# 5. **Evaluation**: 8 walk-forward folds with verified holdout separation
-#    (`evaluation.holdout_start` enforced).
-# 6. **Kill conditions**: KC2 (edge-to-cost > 1.0x) already cleared---feasibility
-#    ratio at monthly horizon is comfortably above 1.0 on raw return magnitudes.
-#    KC1 (IC floor) and KC3 (EW underperformance) are tested in later chapters.
+# 1. **投资范围**：偏差需要分两层看。投资范围构成本身存在存续偏差，且无法完全解决，
+#    因为 100 只 ETF 是事后筛选的；投资范围内部资格则符合 point-in-time 原则，
+#    使用 1,000 万美元 ADV 年度阈值并滞后一年。每个 fold 至少有 70 只合格 ETF。
+# 2. **成本可行性**：三个期限都超过 20 bps 双边成本阈值，但余量取决于成本层级。
+#    大型高流动性 ETF 在 10 bps 双边成本下可以支持日频策略；成本为 30 bps 的小型
+#    主题 ETF 则需要月度持有期。`setup.yaml` 通过分层 `costs.asset_spreads` 兼容两者。
+# 3. **决策频率**：为便于与文献比较，默认使用月末月频；同时通过
+#    `labels.variants: [fwd_ret_5d]` 检验周频对照方案。
+# 4. **映射**：只做多、等权、top-N 是最简单且可信的基线；其他配置由
+#    `setup.yaml::backtest.sweep.allocators` 扫描，并在第 17–18 章研究。
+# 5. **评估**：设置 8 个 walk-forward folds，并确认 holdout 与训练期分离，
+#    由 `evaluation.holdout_start` 强制执行。
+# 6. **终止条件**：KC2（edge-to-cost > 1.0）已经通过。按原始收益幅度计算，
+#    月度期限的可行性比率明显高于 1。KC1（IC 下限）与 KC3（弱于等权基准）
+#    留待后续章节检验。
 #
-# **Known limitations**:
-# - Layer 1 survivorship bias is documented but not resolved.
-# - Annual eligibility granularity is coarser than monthly decision cadence.
-# - The $10M ADV threshold is not inflation-adjusted.
+# **已知局限**：
+# - 第一层存续偏差已经披露，但尚未解决。
+# - 年度资格筛选的粒度粗于月度决策频率。
+# - 1,000 万美元 ADV 阈值未进行通胀调整。
 #
-# **Artifacts written**:
-# - `eligibility.csv`: point-in-time (asset, year) membership.
-# - `config/exploration/feasibility_report.json`: summary numbers downstream
-#   notebooks and the chapter README can cite without re-running this notebook.
+# **写出的研究产物**：
+# - `eligibility.csv`：point-in-time 的“资产—年份”成员资格。
+# - `config/exploration/feasibility_report.json`：汇总统计，后续 notebooks 和章节
+#   README 无需重新运行本 notebook 即可引用。
 #
-# **Next**: Chapter 7 creates labels at the monthly and weekly horizons declared
-# in `setup.yaml::labels`.
+# **下一步**：第 7 章将按照 `setup.yaml::labels` 声明的月度与周度期限创建标签。

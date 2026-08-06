@@ -6,7 +6,7 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
-#       jupytext_version: 1.18.1
+#       jupytext_version: 1.19.3
 #   kernelspec:
 #     display_name: Python 3 (ipykernel)
 #     language: python
@@ -14,39 +14,29 @@
 # ---
 
 # %% [markdown]
-# # Constructing Continuous Futures Contracts
+# # 构造期货连续合约
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# **Purpose**: Walk through the construction of a continuous futures price
-# series from individual expiring contracts: detect rolls, compare
-# adjustment methods (raw, Panama / additive back-adjustment, ratio /
-# multiplicative back-adjustment), and validate against the vendor-built
-# continuous series.
+# **研究目的**：从逐个到期的单合约构造期货连续价格序列，包括识别换月、比较原始价格、
+# Panama 加法后复权和比例乘法后复权，并与供应商构造的连续合约序列进行对照。
 #
-# **Learning objectives**:
+# **学习目标**：
 #
-# - Detect roll dates using volume-based front-month identification (with a
-#   no-rollback constraint to avoid spurious switches).
-# - Apply Panama (additive) back-adjustment to preserve dollar P&L across
-#   rolls.
-# - Apply ratio (multiplicative) back-adjustment to preserve percentage
-#   returns across rolls.
-# - Cross-check constructed continuous prices against Databento's pre-built
-#   continuous series and quantify the disagreement.
+# - 根据成交量识别近月合约和换月日期，并使用禁止回切约束避免虚假切换。
+# - 应用 Panama 加法后复权，保持换月前后以美元计量的 P&L 连续。
+# - 应用比例乘法后复权，保持换月前后百分比收益率连续。
+# - 将自建连续价格与 Databento 预构建序列对照，并量化差异。
 #
-# **Book reference**: §2.2 ("The Asset-Class Market Data Landscape" —
-# Futures); the methodology comparison underpins the engineering decision
-# in §2.2 to store raw contract histories alongside one or more continuous
-# variants.
+# **对应章节**：§2.2“各资产类别的市场数据版图”中的期货部分。这里的方法比较解释了
+# §2.2 中的工程选择：同时保存单合约原始历史和一种或多种连续合约版本。
 #
-# **Prerequisites**: `data` package on `PYTHONPATH`; individual ES contract
-# parquet at `ML4T_DATA_PATH/futures/market/individual/ES/data.parquet` and
-# the contract-definitions parquet at
-# `ML4T_DATA_PATH/futures/market/contract_definitions.parquet`.
+# **前置条件**：`data` 包已加入 `PYTHONPATH`；ES 单合约 Parquet 数据位于
+# `ML4T_DATA_PATH/futures/market/individual/ES/data.parquet`，合约定义文件位于
+# `ML4T_DATA_PATH/futures/market/contract_definitions.parquet`。
 
 # %%
-"""Continuous Futures Construction."""
+"""构造期货连续合约。"""
 
 import re
 from datetime import UTC, date, datetime
@@ -59,12 +49,12 @@ from data import load_cme_futures
 from utils import ML4T_DATA_PATH
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产环境默认值；CI 中由 Papermill 注入覆盖值
 
 # %% [markdown]
-# ## 1. Understanding the Data
+# ## 1. 理解数据结构
 #
-# ### 1.1 Load Individual Contracts
+# ### 1.1 读取单合约数据
 
 # %%
 es_individual = load_cme_futures(products=["ES"], frequency="hourly", continuous=False)
@@ -91,13 +81,13 @@ print(f"Contracts: {len(contract_stats)} (sorted by first trade)")
 contract_stats.head(10)
 
 # %% [markdown]
-# ### 1.2 Understanding Contract Naming
+# ### 1.2 合约代码规则
 #
-# ES contract symbols follow the pattern: ES + Month Code + Year
+# ES 合约代码采用“ES + 月份代码 + 年份”的格式。
 #
-# Month codes:
-# - H = March, M = June, U = September, Z = December (standard quarterly)
-# - F = January, G = February, J = April, K = May, N = July, Q = August, V = October, X = November
+# 月份代码：
+# - H = 3 月，M = 6 月，U = 9 月，Z = 12 月，为标准季度合约；
+# - F = 1 月，G = 2 月，J = 4 月，K = 5 月，N = 7 月，Q = 8 月，V = 10 月，X = 11 月。
 
 # %%
 _MONTH_CODES = {
@@ -118,7 +108,7 @@ _SYMBOL_RE = re.compile(r"^([A-Z]+)([FGHJKMNQUVXZ])(\d+)$")
 
 
 def parse_contract_symbol(symbol: str) -> dict:
-    """Parse a futures contract symbol like ESH24 or RTYM25 into product / month / year."""
+    """将 ESH24 或 RTYM25 一类期货代码解析为品种、月份和年份。"""
     match = _SYMBOL_RE.match(symbol)
     if not match:
         raise ValueError(f"Cannot parse symbol: {symbol}")
@@ -150,17 +140,15 @@ print(f"ES contract definitions: {contract_df.height} contracts")
 contract_df.select("symbol", "month_code", "month", "year", "expiration").head(10)
 
 # %% [markdown]
-# ### 1.3 Contract Expiration from Symbols
+# ### 1.3 根据合约代码推断到期日
 #
-# Without a separate definitions file, we can derive expiration information
-# from contract symbols. For ES contracts, the pattern is ESH24 (March 2024),
-# ESM24 (June 2024), etc.
+# 在没有单独合约定义文件时，可以根据合约代码推断到期信息。例如，ES 合约中的 ESH24
+# 表示 2024 年 3 月，ESM24 表示 2024 年 6 月。
 
 # %% [markdown]
-# `parse_contract_symbol` and the contract-definitions parquet give us actual
-# expiration dates. For products where we only see the symbol (no definitions
-# file), the expiration can be approximated as the 15th of the contract month
-# — close enough for roll detection but not for delivery scheduling.
+# `parse_contract_symbol` 与合约定义 Parquet 可以给出实际到期日。若某个品种只有代码、
+# 没有定义文件，可暂用合约月份的 15 日近似到期日。该近似足以识别换月，但不能用于
+# 实物交割安排。
 
 # %%
 es_definition = contract_df.select(
@@ -175,27 +163,26 @@ print(f"ES definition rows: {es_definition.height}")
 es_definition.head(10)
 
 # %% [markdown]
-# ## 2. Roll Detection
+# ## 2. 换月识别
 #
-# The "roll" is when we switch from the near-month contract to the next contract.
-# There are several approaches:
+# “换月”是指从近月合约切换到下一合约。常用方法包括：
 #
-# 1. **Volume-based**: Roll when the next contract has higher daily volume
-# 2. **Open Interest-based**: Roll when next contract has higher open interest
-# 3. **Fixed Schedule**: Roll N days before expiration (e.g., first Thursday of expiry month)
+# 1. **基于成交量**：次月合约日成交量超过近月时换月；
+# 2. **基于持仓量**：次月合约持仓量超过近月时换月；
+# 3. **固定日程**：到期前 N 天换月，例如到期月第一个星期四。
 #
-# We'll implement volume-based rolling.
+# 本例实现基于成交量的换月方法。
 
 
 # %%
 def identify_front_month(
     individual_df: pl.DataFrame, min_outright_price: float = 500.0
 ) -> pl.DataFrame:
-    """Volume-based front-month detection with no-rollback constraint."""
-    # Filter to outright contracts only (exclude calendar spreads at ~$50-100)
+    """根据成交量识别近月合约，并使用禁止回切约束。"""
+    # 只保留单边合约，排除价格约为 50 至 100 美元的跨期价差合约
     outrights = individual_df.filter(pl.col("close") >= min_outright_price)
 
-    # Aggregate to daily volume per contract
+    # 按合约聚合日成交量
     daily_volume = (
         outrights.with_columns(pl.col("timestamp").dt.date().alias("date"))
         .group_by(["date", "instrument_id"])
@@ -208,7 +195,7 @@ def identify_front_month(
         .sort("date")
     )
 
-    # No-rollback constraint — switch to new leaders, never go back
+    # 禁止回切：一旦切换到新的成交量领先合约，就不再切回旧合约
     leader_ids = daily_leader["leader"].to_list()
     dates = daily_leader["date"].to_list()
     used_contracts = {leader_ids[0]}
@@ -223,7 +210,7 @@ def identify_front_month(
 
     daily_front = pl.DataFrame({"date": dates, "front_symbol": front})
 
-    # Expand back to hourly bars
+    # 将日频近月标识扩展回小时 bar
     hourly = individual_df.select("timestamp").unique().sort("timestamp")
     hourly = hourly.with_columns(pl.col("timestamp").dt.date().alias("date"))
     front_month = hourly.join(daily_front, on="date", how="left").drop("date")
@@ -248,16 +235,15 @@ print("Most recent 10 roll dates:")
 roll_dates.tail(10).select("timestamp", "prev_front", "front_symbol")
 
 # %% [markdown]
-# ### 2.2 Calendar-Based Roll (Alternative)
+# ### 2.2 基于日历的换月方法
 #
-# An alternative to volume-based rolling is **calendar-based**: roll a fixed number
-# of days before contract expiration. This is simpler and more predictable, but may
-# not track liquidity as well as volume-based methods.
+# **日历换月**是成交量方法的替代方案：在合约到期前固定天数换月。该方法更简单、时点
+# 更可预测，但未必像成交量方法一样准确跟踪流动性迁移。
 #
-# Common calendar roll schedules:
-# - 5 business days before expiry (conservative)
-# - First notice day (for physical delivery commodities)
-# - 2 weeks before expiry (popular for equity index futures)
+# 常见日历换月规则：
+# - 到期前 5 个工作日，较为保守；
+# - 首次通知日，适用于实物交割商品；
+# - 到期前 2 周，常用于股票指数期货。
 
 
 # %%
@@ -266,25 +252,24 @@ def identify_front_month_calendar(
     definition_df: pl.DataFrame,
     roll_days_before: int = 5,
 ) -> pl.DataFrame:
-    """Identify front month using calendar-based roll (fixed days before expiry)."""
-    # Get expiration dates from definitions
-    # NOTE: Requires individual data to have a "symbol" column with contract names
+    """按到期前固定天数的日历规则识别近月合约。"""
+    # 从合约定义中读取到期日
+    # 注意：单合约数据必须包含记录合约代码的 `symbol` 列
     expirations = definition_df.select(["symbol", "expiration"]).with_columns(
         pl.col("expiration").cast(pl.Date).alias("expiry_date")
     )
 
-    # Join with individual data (requires symbol column)
+    # 与单合约数据合并；输入必须有 `symbol` 列
     with_expiry = individual_df.join(expirations, on="symbol", how="left").with_columns(
         pl.col("timestamp").cast(pl.Date).alias("trade_date")
     )
 
-    # Calculate days to expiry
+    # 计算距离到期日的天数
     with_expiry = with_expiry.with_columns(
         (pl.col("expiry_date") - pl.col("trade_date")).dt.total_days().alias("days_to_expiry")
     )
 
-    # Filter to contracts with more than roll_days_before to expiry
-    # Then select the nearest such contract for each day
+    # 只保留距离到期超过 `roll_days_before` 的合约，再为每天选择其中最近到期的合约
     front_month = (
         with_expiry.filter(pl.col("days_to_expiry") > roll_days_before)
         .sort(["timestamp", "days_to_expiry"])
@@ -294,7 +279,7 @@ def identify_front_month_calendar(
         .sort("timestamp")
     )
 
-    # Add roll indicators
+    # 添加换月标识
     front_month = front_month.with_columns(
         pl.col("front_symbol").shift(1).alias("prev_front"),
     ).with_columns(
@@ -305,39 +290,35 @@ def identify_front_month_calendar(
 
 
 # %% [markdown]
-# Calendar-based roll detection requires the individual data to carry a symbol
-# column that joins to the contract-definitions table. The Databento individual
-# parquet uses numeric `instrument_id` rather than ESH24-style symbols, so we
-# present the calendar logic above as a teaching reference and use volume-based
-# detection for the rest of the notebook.
+# 日历换月要求单合约数据包含 `symbol` 列，以便与合约定义表关联。Databento 单合约
+# Parquet 使用数值型 `instrument_id`，而不是 ESH24 形式的代码。因此，上述日历逻辑只作
+# 教学参考，本 notebook 后续仍使用成交量方法。
 
 # %%
 volume_rolls = front_months.filter(pl.col("is_roll"))
 print(f"Volume-based rolls (ES, 2016-2025): {len(volume_rolls)}")
 
 # %% [markdown]
-# **Volume vs Calendar Trade-offs**:
-# - **Volume-based**: Follows liquidity naturally, but roll timing varies
-# - **Calendar-based**: Predictable timing, easier to automate, but may roll into less liquid contract
+# **成交量方法与日历方法的权衡**：
+# - **基于成交量**：自然跟随流动性迁移，但换月日期不固定；
+# - **基于日历**：换月时点可预测、容易自动化，但可能过早切入流动性较差的合约。
 #
-# For this notebook, we use **volume-based** roll detection as our primary method since it
-# better reflects actual market liquidity transitions.
+# 本 notebook 主要采用**基于成交量**的换月识别，因为它更贴近实际市场中的流动性迁移。
 
 # %% [markdown]
-# ## 3. Adjustment Methods
+# ## 3. 连续合约复权方法
 #
-# When we roll from contract A to contract B, there's usually a price gap.
-# If we don't adjust, our time series will have artificial jumps.
+# 从合约 A 换到合约 B 时通常存在价差。若不复权，时间序列会出现人为跳变。
 #
-# ### 3.1 No Adjustment (Raw)
+# ### 3.1 不复权：原始价格
 #
-# Simply use prices as-is. Returns calculated on roll dates are invalid.
+# 直接拼接原始价格；换月日计算出的收益率无效。
 
 
 # %%
 def create_continuous_raw(individual_df: pl.DataFrame, front_months: pl.DataFrame) -> pl.DataFrame:
-    """Create continuous series with no adjustment (raw prices)."""
-    # Join individual prices with front month info
+    """使用未复权原始价格构造连续合约序列。"""
+    # 将单合约价格与近月合约标识合并
     continuous = (
         individual_df.join(
             front_months.select(["timestamp", "front_symbol"]), on="timestamp", how="inner"
@@ -356,21 +337,19 @@ print(f"Raw continuous series: {len(es_continuous_raw)} hourly bars")
 es_continuous_raw.head(10)
 
 # %% [markdown]
-# ### 3.2 Panama (Back-Adjustment)
+# ### 3.2 Panama 加法后复权
 #
-# Add the price gap to all historical prices. This preserves dollar P&L
-# but distorts percentage returns for old data.
+# 将换月价差加到全部历史价格上。这能保持美元 P&L 连续，但会扭曲较早数据的百分比收益率。
 #
-# Gap = Close_new_contract - Close_old_contract
-# Adjusted_price = Price + cumulative_gap
+# Gap = 新合约收盘价 - 旧合约收盘价
+# 复权价格 = 原始价格 + 累计价差
 #
-# Note: We add (not subtract) because we're bringing old prices UP to the
-# current contract's level, eliminating the discontinuity at roll dates.
+# 注意：这里使用加法而不是减法，是为了把历史价格抬升到当前合约的价位，消除换月断点。
 
 
 # %%
 def _compute_roll_gaps(individual_df: pl.DataFrame, front_months: pl.DataFrame) -> pl.DataFrame:
-    """Compute price gaps at each roll date (new - old contract close)."""
+    """计算各换月日的新旧合约收盘价差。"""
     roll_info = front_months.filter(pl.col("is_roll"))
     prices_lookup = individual_df.select(["timestamp", "instrument_id", "close"])
 
@@ -396,18 +375,18 @@ def _compute_roll_gaps(individual_df: pl.DataFrame, front_months: pl.DataFrame) 
 
 
 # %% [markdown]
-# ### Panama Adjustment
+# ### 应用 Panama 复权
 #
-# Apply the computed gaps cumulatively backwards through the raw series.
+# 从当前向历史方向累计应用已计算的价差。
 
 
 # %%
 def create_continuous_panama(
     individual_df: pl.DataFrame, front_months: pl.DataFrame
 ) -> pl.DataFrame:
-    """Create continuous series with Panama (back) adjustment.
+    """使用 Panama 加法后复权构造连续合约序列。
 
-    Uses vectorized Polars joins instead of row-by-row iteration for O(n) complexity.
+    使用 Polars 向量化 join 代替逐行迭代，时间复杂度为 O(n)。
     """
     raw = create_continuous_raw(individual_df, front_months)
     roll_info = front_months.filter(pl.col("is_roll"))
@@ -420,12 +399,12 @@ def create_continuous_panama(
     if len(gaps_df) == 0:
         return raw.with_columns(pl.lit(0.0).alias("cumulative_adjustment"))
 
-    # Adjustment applies to dates STRICTLY BEFORE each roll date
+    # 复权只应用于每个换月日之前的日期，不包含换月日
     raw_with_gaps = raw.join(gaps_df, on="timestamp", how="left").with_columns(
         pl.col("gap").fill_null(0.0)
     )
 
-    # Cumulative sum in reverse, shift by 1 to exclude roll date from adjustment
+    # 反向累计求和，并位移一期以排除换月日
     raw_with_gaps = raw_with_gaps.with_columns(
         pl.col("gap")
         .reverse()
@@ -460,18 +439,17 @@ es_continuous_panama.select(
 ).head(10)
 
 # %% [markdown]
-# ### 3.3 Ratio Adjustment
+# ### 3.3 比例乘法复权
 #
-# Multiply historical prices by the ratio of new/old contract prices.
-# This preserves percentage returns but distorts dollar amounts.
+# 将历史价格乘以新旧合约价格比。这能保持百分比收益率，但会改变以美元计量的金额。
 #
-# Ratio = Close_new_contract / Close_old_contract
-# Adjusted_price = Price * cumulative_ratio
+# Ratio = 新合约收盘价 / 旧合约收盘价
+# 复权价格 = 原始价格 × 累计比例
 
 
 # %%
 def _compute_roll_ratios(individual_df: pl.DataFrame, front_months: pl.DataFrame) -> pl.DataFrame:
-    """Compute price ratios (new/old) at each roll date."""
+    """计算各换月日的新旧合约价格比。"""
     roll_info = front_months.filter(pl.col("is_roll"))
     prices_lookup = individual_df.select(["timestamp", "instrument_id", "close"])
 
@@ -498,18 +476,18 @@ def _compute_roll_ratios(individual_df: pl.DataFrame, front_months: pl.DataFrame
 
 
 # %% [markdown]
-# ### Ratio Adjustment
+# ### 应用比例复权
 #
-# Apply the computed ratios cumulatively backwards through the raw series.
+# 从当前向历史方向累计应用已计算的价格比。
 
 
 # %%
 def create_continuous_ratio(
     individual_df: pl.DataFrame, front_months: pl.DataFrame
 ) -> pl.DataFrame:
-    """Create continuous series with ratio adjustment.
+    """使用比例乘法复权构造连续合约序列。
 
-    Uses vectorized Polars joins instead of row-by-row iteration for O(n) complexity.
+    使用 Polars 向量化 join 代替逐行迭代，时间复杂度为 O(n)。
     """
     raw = create_continuous_raw(individual_df, front_months)
     roll_info = front_months.filter(pl.col("is_roll"))
@@ -522,12 +500,12 @@ def create_continuous_ratio(
     if len(ratios_df) == 0:
         return raw.with_columns(pl.lit(1.0).alias("cumulative_ratio"))
 
-    # Adjustment applies to dates STRICTLY BEFORE each roll date
+    # 复权只应用于每个换月日之前的日期，不包含换月日
     raw_with_ratios = raw.join(ratios_df, on="timestamp", how="left").with_columns(
         pl.col("ratio").fill_null(1.0)
     )
 
-    # Cumulative product in reverse, shift by 1 to exclude roll date
+    # 反向累计求积，并位移一期以排除换月日
     raw_with_ratios = raw_with_ratios.with_columns(
         pl.col("ratio")
         .reverse()
@@ -562,14 +540,12 @@ es_continuous_ratio.select(
 ).head(10)
 
 # %% [markdown]
-# ## 4. Validation
+# ## 4. 对照检验
 #
-# Let's compare our construction to DataBento's pre-built continuous series.
+# 将自建序列与 Databento 预构建连续序列进行比较。
 #
-# We compare our construction against DataBento's production continuous series.
-# Both use volume-based roll detection, but the implementations differ in detail
-# (daily aggregation window, exact crossover threshold, etc.), so some divergence
-# on roll timing is expected — typically by a day or two around the roll date.
+# 两者均使用基于成交量的换月识别，但日频聚合窗口、成交量交叉阈值等实现细节不同，
+# 因此换月时点出现一至两天的差异属于预期情况。
 
 # %%
 es_databento = load_cme_futures(products=["ES"], tenors=[0], frequency="hourly", continuous=True)
@@ -608,19 +584,16 @@ print("Sample of bars with large differences:")
 large_diffs.head(10)
 
 # %% [markdown]
-# Most differences come from roll-timing disagreements — when our volume-based
-# detector rolls a day earlier or later than Databento's, the two series report
-# the price of a different contract for those hours, and the
-# contango/backwardation spread between expiries produces a gap. The median
-# signed difference is essentially zero, but mean absolute difference is on the
-# order of tens of dollars, with occasional larger gaps around roll dates where
-# the two algorithms disagree by more than a day.
+# 大部分差异来自换月时点不一致。如果本地成交量检测器比 Databento 提前或推迟一天换月，
+# 两条序列在这些小时内会引用不同合约，期限之间的 contango 或 backwardation 价差随之形成
+# 偏离。有符号差异的中位数接近 0，但平均绝对差异约为数十美元；当两种算法在换月日上
+# 相差超过一天时，局部差异会更大。
 
 # %% [markdown]
-# ### 4.1 Visualize the Difference
+# ### 4.1 差异可视化
 
 # %%
-# Plot both series
+# 绘制两条序列
 fig = make_subplots(
     rows=2, cols=1, shared_xaxes=True, subplot_titles=("Price Comparison", "Difference")
 )
@@ -643,19 +616,16 @@ fig.update_layout(height=600, title="ES Continuous: Our Construction vs DataBent
 fig.show()
 
 # %% [markdown]
-# ## 5. Construct + Validate Helper
+# ## 5. 构造与检验辅助函数
 #
-# The construction logic is generic across products. The Databento subscription
-# bundled with the book ships individual contract data for ES only; the other
-# 29 products are delivered exclusively as pre-built continuous series. We
-# therefore wrap the construction-plus-validation in a single function and
-# apply it to ES — the only product where individual data is currently
-# available on disk.
+# 构造逻辑可用于不同品种，但本书附带的 Databento 订阅只提供 ES 单合约数据；其余 29 个
+# 品种只提供预构建连续序列。因此，将构造与检验封装为一个函数，并只对当前本地具有
+# 单合约数据的 ES 应用。
 
 
 # %%
 def construct_and_validate(product: str) -> dict:
-    """Construct a raw continuous series and validate it against the vendor continuous."""
+    """构造原始连续合约序列，并与供应商连续序列对照。"""
     individual = load_cme_futures(products=[product], frequency="hourly", continuous=False)
     fronts = identify_front_month(individual)
     continuous_raw = create_continuous_raw(individual, fronts)
@@ -684,59 +654,47 @@ print("Construction-vs-vendor validation (ES):")
 validation_summary
 
 # %% [markdown]
-# ## 6. Production Pipeline
+# ## 6. 生产数据流程
 #
-# The teaching examples above demonstrate roll detection and adjustment methods on a single product.
-# For production use, the pipeline is:
+# 上述教学示例以单个品种说明换月识别与复权方法。生产流程如下：
 #
-# 1. **Download**: Databento provides pre-rolled continuous contracts (hourly OHLCV) for
-#    front, second, and third month tenors → `data/futures/market/continuous/hourly/`
-# 2. **Session aggregation**: [`05_futures_session_aggregation`](05_futures_session_aggregation.ipynb) assigns CME session dates
-#    and aggregates hourly bars into daily OHLCV → `data/futures/market/continuous/daily/continuous_daily.parquet`
-# 3. **Loading**: `load_cme_futures()` reads the daily parquet for downstream analysis
+# 1. **下载**：Databento 提供近月、次近月和次次近月的预换月小时频连续 OHLCV，写入
+#    `data/futures/market/continuous/hourly/`；
+# 2. **交易时段聚合**：[`05_futures_session_aggregation`](05_futures_session_aggregation.ipynb)
+#    分配 CME 交易时段日期，并将小时 bar 聚合为日频 OHLCV，写入
+#    `data/futures/market/continuous/daily/continuous_daily.parquet`；
+# 3. **读取**：后续分析通过 `load_cme_futures()` 读取日频 Parquet。
 
 # %% [markdown]
 # ---
 #
-# ## Key Takeaways
+# ## 要点
 #
-# 1. **Roll detection (volume-based, ES, 2016-2025)** finds **40 rolls** —
-#    matching the four quarterly rolls per year × 10 years. The
-#    no-rollback constraint is necessary because raw daily-volume leadership
-#    can flicker between contracts during the roll window.
-# 2. **Calendar spreads contaminate raw individual data**: CME ships outright
-#    contracts alongside calendar spreads that trade at the inter-month
-#    price difference (~$50–100) rather than the index level (~$5,000). The
-#    `min_outright_price` filter in `identify_front_month` is what prevents
-#    a high-volume spread from being selected as "front month".
-# 3. **Panama (additive) adjustment** for the ES series adds about
-#    **$625 to the earliest 2016 prices** (so the start-of-history close is
-#    ~30% above the original quote). This preserves dollar P&L across rolls
-#    but distorts percentage returns the further back you go.
-# 4. **Ratio (multiplicative) adjustment** for the same window has a
-#    **cumulative ratio of ~1.11 at the start of the series** (about
-#    +11% scaling). Returns stay correct in percentage terms across the
-#    whole window — the right choice for IC, momentum features, and any
-#    statistical analysis.
-# 5. **Validation against Databento's continuous** (2,581 daily-aligned bars):
-#    **mean absolute difference ~$27**, **median signed difference ~$2.50**
-#    (essentially zero relative to ~$3,800 average price). 2,444 of those
-#    bars differ by more than $1 (most by a few dollars; **maximum absolute
-#    gap ~$583**). Differences come almost entirely from roll-timing
-#    disagreements — when our detector rolls a day earlier or later than the
-#    vendor's algorithm, the two series report the price of a different
-#    contract for those hours. The signed median near zero means the
-#    disagreements wash out: neither algorithm is systematically high or
-#    low.
+# 1. 2016—2025 年 ES 的**成交量换月识别**共发现 **40 次换月**，与每年四个季度合约、
+#    共十年的结构一致。换月窗口内，不同合约的日成交量领先地位可能反复变化，因此必须使用
+#    禁止回切约束。
+# 2. **跨期价差会混入单合约原始数据**：CME 同时提供单边合约与跨期价差。价差合约的价格
+#    是月份间价差，约为 50 至 100 美元，而不是约 5,000 美元的指数水平。
+#    `identify_front_month` 中的 `min_outright_price` 可防止高成交量价差被误选为近月合约。
+# 3. ES 序列的 **Panama 加法复权**会给 2016 年最早价格增加约 **625 美元**，使样本起点
+#    收盘价比原始报价高约 30%。这种方法保持换月前后的美元 P&L，但越往历史方向，
+#    百分比收益率失真越明显。
+# 4. 同一窗口的**比例乘法复权**在样本起点累计比例约为 **1.11**，即放大约 11%。
+#    整个窗口的百分比收益率保持正确，适用于 IC、动量特征和统计分析。
+# 5. 与 Databento 连续序列对照，共有 2,581 个按日对齐的 bar：**平均绝对差异约 27 美元**，
+#    **有符号差异中位数约 2.50 美元**，相对于约 3,800 美元的平均价格接近于零。其中
+#    2,444 个 bar 的差异超过 1 美元，多数只差几美元，**最大绝对差异约 583 美元**。
+#    差异几乎全部来自换月时点不一致。两种算法若相差一天，就会在若干小时内引用不同合约。
+#    有符号差异中位数接近零，说明两种方法都没有系统性高估或低估。
 #
-# ### Adjustment Method Selection
-# | Use Case | Recommended Method | Reason |
+# ### 复权方法选择
+# | 用途 | 推荐方法 | 原因 |
 # |----------|-------------------|--------|
-# | Backtesting P&L | Panama (additive) | Preserves dollar gains/losses across rolls |
-# | Statistical analysis | Ratio | Preserves percentage returns accurately |
-# | Live trading | Raw + position management | Handle rolls in execution layer |
+# | 回测 P&L | Panama 加法复权 | 保持换月前后的美元盈亏连续 |
+# | 统计分析 | 比例复权 | 准确保留百分比收益率 |
+# | 实盘交易 | 原始价格 + 头寸管理 | 在执行层处理移仓换月 |
 #
-# ### Next Steps
+# ### 后续内容
 #
-# - **Chapter 8**: Carry and momentum features built on continuous series.
-# - **Chapter 16**: Backtesting with adjusted P&L.
+# - **第 8 章**：基于连续合约构造 Carry 和动量特征。
+# - **第 16 章**：使用复权 P&L 进行回测。

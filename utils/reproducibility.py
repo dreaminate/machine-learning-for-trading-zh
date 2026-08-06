@@ -1,9 +1,8 @@
-"""One-call seed initialization for reproducible notebook runs.
+"""通过一次调用初始化随机种子，保证 notebook 运行可复现。
 
-Notebooks that produce any random output should call ``set_global_seeds()``
-in their preamble, between imports and the first computation. Monte Carlo
-demos that *want* per-run variability should still call it, with the seed
-declared in their parameters cell so readers can change it explicitly.
+任何会产生随机输出的 notebook 都应在前置代码中、import 之后且首次计算之前调用
+``set_global_seeds()``。即便 Monte Carlo 演示有意保留不同运行间的变化，也应调用
+该函数，并在 parameters cell 中声明 seed，便于读者显式修改。
 """
 
 from __future__ import annotations
@@ -13,22 +12,19 @@ import random
 
 
 def set_global_seeds(seed: int = 42) -> None:
-    """Seed Python ``random``, NumPy, Torch (CPU+CUDA), and ``PYTHONHASHSEED``.
+    """设置 Python ``random``、NumPy、Torch（CPU 与 CUDA）及 ``PYTHONHASHSEED``。
 
-    Polars and pandas operations that need a seed accept it per-call
-    (e.g. ``df.sample(seed=seed)``) — there is no global polars seed to set.
-    Scikit-learn estimators take ``random_state=`` per-instance.
+    Polars 与 pandas 中需要随机种子的操作在每次调用时接收 seed，例如
+    ``df.sample(seed=seed)``；Polars 没有可设置的全局 seed。Scikit-learn estimator
+    则逐实例接收 ``random_state=``。
 
-    Returns ``None`` rather than the seed so that a bare
-    ``set_global_seeds(SEED)`` in a notebook preamble does not render a
-    spurious ``42`` execute_result. Notebooks that want to echo the seed back
-    to the reader should ``print(SEED)`` explicitly.
+    函数返回 None 而非 seed，避免 notebook 前置代码中的
+    ``set_global_seeds(SEED)`` 额外渲染一个无意义的 ``42`` execute_result。
+    若要向读者显示 seed，应显式调用 ``print(SEED)``。
 
-    ``PYTHONHASHSEED`` is set on ``os.environ`` for the benefit of subprocesses
-    spawned after the call; it has **no effect** on hash randomization in the
-    currently running interpreter (that value is read once at startup). For
-    end-to-end hash determinism the kernel must be launched with
-    ``PYTHONHASHSEED=<seed>`` already set in the environment.
+    ``PYTHONHASHSEED`` 写入 ``os.environ``，只影响此后启动的子进程；它不会改变
+    当前解释器的 hash 随机化，因为该值只在启动时读取。若要实现端到端 hash
+    确定性，必须在启动 kernel 前设置环境变量 ``PYTHONHASHSEED=<seed>``。
     """
     os.environ["PYTHONHASHSEED"] = str(seed)
     random.seed(seed)

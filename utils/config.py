@@ -1,13 +1,13 @@
-"""Centralized configuration using python-dotenv.
+"""基于 python-dotenv 的集中配置入口。
 
-This module loads all configuration from the .env file in the repository root.
-It provides explicit, fail-fast configuration with clear error messages.
+本模块从仓库根目录的 .env 文件加载全部配置，并提供显式、fail-fast 的配置
+校验；出错时给出清晰错误信息。
 
-Configuration priority:
-1. .env file (ONLY source - no fallbacks)
-2. Validation ensures paths exist or provides clear instructions
+配置优先级：
+1. .env file（唯一配置源，无 fallback）
+2. Validation 确保路径存在，或给出明确修复说明
 
-Usage:
+用法：
     from utils import ML4T_PATH, ML4T_DATA_PATH, REPO_ROOT
 """
 
@@ -16,11 +16,11 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-# Find repository root (where .env lives)
+# 定位仓库根目录（.env 所在位置）
 REPO_ROOT = Path(__file__).parent.parent.resolve()
 ENV_FILE = REPO_ROOT / ".env"
 
-# Auto-create .env from .env.example if missing (CI, first-time setup)
+# 如果缺少 .env，则从 .env.example 自动创建（CI、首次安装）
 if not ENV_FILE.exists():
     example = REPO_ROOT / ".env.example"
     if example.exists():
@@ -40,15 +40,15 @@ if not ENV_FILE.exists():
             f"  #   ML4T_DATA_PATH=/path/to/data\n"
         )
 
-# Load environment variables from .env
-# override=False means environment variables take precedence over .env file
+# 从 .env 加载环境变量。
+# override=False 表示真实环境变量优先于 .env 文件。
 load_dotenv(ENV_FILE, override=False)
 
 # ============================================================================
-# Required Paths
+# 必需路径
 # ============================================================================
 
-# Priority: 1. Environment variable, 2. .env file, 3. Default
+# 优先级：1. 环境变量，2. .env 文件，3. 默认值
 ML4T_PATH = Path(os.getenv("ML4T_PATH", str(REPO_ROOT))).expanduser().resolve()
 data_path = os.getenv("ML4T_DATA_PATH")
 if data_path is None:
@@ -56,8 +56,8 @@ if data_path is None:
 else:
     ML4T_DATA_PATH = Path(data_path).expanduser().resolve()
 
-# Case studies directory - centralized artifact store for all strategies
-# Default: case_studies/ in repo root (git-tracked configs, gitignored binaries)
+# 案例研究目录：全部策略的集中 artifact store。
+# 默认：仓库根目录下的 case_studies/（configs 进 git；二进制产物 gitignored）
 case_studies_path = os.getenv("CASE_STUDIES_DIR")
 if case_studies_path is None:
     CASE_STUDIES_DIR = REPO_ROOT / "case_studies"
@@ -65,17 +65,17 @@ else:
     CASE_STUDIES_DIR = Path(case_studies_path).expanduser().resolve()
 
 # ============================================================================
-# Validation
+# 校验
 # ============================================================================
 
-# Validate ML4T_PATH exists
+# 校验 ML4T_PATH 存在
 if not ML4T_PATH.exists():
     raise FileNotFoundError(
         f"ML4T_PATH does not exist: {ML4T_PATH}\n\n"
         f"Update ML4T_PATH in .env to point to the repository root."
     )
 
-# Validate ML4T_DATA_PATH exists
+# 校验 ML4T_DATA_PATH 存在
 if not ML4T_DATA_PATH.exists():
     raise FileNotFoundError(
         f"Data directory not found: {ML4T_DATA_PATH}\n\n"
@@ -86,13 +86,12 @@ if not ML4T_DATA_PATH.exists():
     )
 
 # ============================================================================
-# CUDA Library Path (local uv environments)
+# CUDA 库路径（本地 uv 环境）
 # ============================================================================
 
-# PyTorch bundles its own CUDA libraries which may be newer than system ones.
-# Without this, torch imports fail with "undefined symbol" errors on systems
-# where the system libcudart.so is older than what torch expects.
-# Docker images don't need this (CUDA is installed system-wide).
+# PyTorch 自带 CUDA libraries，可能比系统 CUDA 更新。如果不设置这里，在系统
+# libcudart.so 低于 torch 预期版本的机器上，导入 torch 会因 "undefined symbol"
+# 失败。Docker 镜像不需要这段处理，因为 CUDA 已按系统方式安装。
 if not os.environ.get("LD_LIBRARY_PATH", "").startswith("/usr/local/cuda"):
     try:
         import torch as _torch
@@ -111,10 +110,10 @@ if not os.environ.get("LD_LIBRARY_PATH", "").startswith("/usr/local/cuda"):
         pass
 
 # ============================================================================
-# API Keys (optional - only needed for data downloads)
+# API Keys（可选，仅下载数据时需要）
 # ============================================================================
 
-# These are optional and only needed if you're downloading data
+# 这些 key 都是可选项，只在下载对应数据时需要。
 DATABENTO_API_KEY = os.getenv("DATABENTO_API_KEY", "")
 OANDA_API_KEY = os.getenv("OANDA_API_KEY", "")
 ALPACA_API_KEY = os.getenv("ALPACA_API_KEY", "")

@@ -9,25 +9,25 @@ authors = [{ name = "Stefan Jansen" }]
 
 dependencies = [
     # ===================
-    # Core Data Science
+    # 核心数据科学工具
     # ===================
     "numpy>=1.26",
-    # scipy<1.18: 1.18 removed the private scipy.cluster.hierarchy._LINKAGE_METHODS
-    # that PyPortfolioOpt 1.6.0 (latest) still references for HRP linkage validation
-    # (Ch17 08_library_comparison). Lift once pypfopt ships a scipy>=1.18 fix.
+    # scipy<1.18：1.18 移除了私有接口 scipy.cluster.hierarchy._LINKAGE_METHODS，
+    # 而最新的 PyPortfolioOpt 1.6.0 在第 17 章 08_library_comparison 的 HRP linkage
+    # 验证中仍引用该接口。pypfopt 发布兼容 scipy>=1.18 的修复后再解除上限。
     "scipy>=1.12,<1.18",
     "pandas>=2.2",
     "polars>=1.0",
     "pyarrow>=15.0",
     # ===================
-    # Visualization
+    # 可视化
     # ===================
     "plotly>=5.20",
     "matplotlib>=3.8",
     "seaborn>=0.13",
     "kaleido==0.2.1",
     # ===================
-    # Machine Learning
+    # 机器学习
     # ===================
     "scikit-learn>=1.4",
     "xgboost>=3.1",
@@ -40,7 +40,7 @@ dependencies = [
     "gymnasium>=1.2",
     "stable-baselines3>=2.7",
     # ===================
-    # ML4T Libraries (PyPI, pre-release)
+    # ML4T 库：PyPI 预发布版本
     # ===================
     "ml4t-data>=0.1.0b15",
     "ml4t-diagnostic>=0.1.0b21",
@@ -48,14 +48,13 @@ dependencies = [
     "ml4t-backtest>=0.1.0b20",
     "ml4t-live>=0.1.0b3",
     # ===================
-    # Deep Learning
+    # 深度学习
     # ===================
     "torch>=2.2",
     "pytorch-lightning>=2.2",
     "torchdiffeq>=0.2",
-    # torchode (Lienen & Günnemann 2022) would offer per-sample adaptive
-    # integration in Ch5 NB04 but its torchtyping dependency is incompatible
-    # with torch>=2.10, so the notebook uses torchdiffeq instead.
+    # torchode（Lienen & Günnemann，2022）可在第 5 章 NB04 中提供逐样本自适应积分，
+    # 但其 torchtyping 依赖与 torch>=2.10 不兼容，因此 notebook 改用 torchdiffeq。
     "transformers>=4.40,<5",
     "sentencepiece>=0.2",
     "sentence-transformers>=2.6",
@@ -63,7 +62,7 @@ dependencies = [
     "granite-tsfm>=0.3",
     "chronos-forecasting>=1.4",
     # ===================
-    # Time Series
+    # 时间序列
     # ===================
     "statsmodels>=0.14",
     "arch>=8.0",
@@ -77,37 +76,38 @@ dependencies = [
     "pywavelets>=1.6",
     "ruptures>=1.1",
     # ===================
-    # Causal Inference
+    # 因果推断
     # ===================
     "dowhy>=0.11",
     "econml>=0.15",
     "causalml>=0.15",
     "tigramite>=5.2",
-    # tfcausalimpact (BSTS, Ch15 NB06): py312 image only — requires Python <3.13.
-    # See envs/py312/pyproject.toml; pycausalimpact (ARIMA, 2020-dead) removed.
+    # tfcausalimpact（BSTS，第 15 章 NB06）只在 py312 镜像中提供，因为它要求
+    # Python <3.13。详见 envs/py312/pyproject.toml；已移除 2020 年后停止维护的
+    # pycausalimpact（ARIMA）。
     "causal-learn>=0.1",
     "linearmodels>=6.0",
     # ===================
-    # NLP / Text
+    # NLP / 文本
     # ===================
-    # gensim: word2vec/Doc2Vec only (Ch10 NB01-02). No Python 3.14 support.
-    # Use Docker: docker compose --profile word2vec run --rm word2vec python ...
+    # gensim 只用于第 10 章 NB01-02 的 word2vec/Doc2Vec，不支持 Python 3.14。
+    # 使用 Docker：docker compose --profile word2vec run --rm word2vec python ...
     "datasets>=2.19",
     "evaluate>=0.4",
     # ===================
-    # Portfolio / Finance
+    # 组合与金融
     # ===================
     "PyPortfolioOpt>=1.5",
     "riskfolio-lib>=6.0",
     "skfolio>=0.3",
     "vectorbt>=0.26",
     # ===================
-    # Data Sources
+    # 数据源
     # ===================
     "yfinance>=0.2",
     "edgartools>=5.9",
-    # sec-edgar-api: removed — no notebook imports it (they use edgartools).
-    # sec-edgar-api 1.1.0 is broken with pyrate-limiter 4.x anyway.
+    # 已移除 sec-edgar-api：没有 notebook 导入该包，相关流程使用 edgartools；
+    # 同时，sec-edgar-api 1.1.0 与 pyrate-limiter 4.x 不兼容。
     "secedgar>=0.6",
     "iex-parser>=1.7",
     "beautifulsoup4>=4.12",
@@ -116,22 +116,22 @@ dependencies = [
     "gdown>=5.1",
     "oandapyV20>=0.7",
     # ===================
-    # Technical Analysis
+    # 技术分析
     # ===================
     "ta-lib>=0.6.8",
     "ta>=0.11",
     # ===================
-    # Synthetic Data
+    # 合成数据
     # ===================
     "be-great>=0.0.5",
     "opacus>=1.4",
-    # signatory/esig: separate env (envs/py312/). Only Ch5 NB03, Ch9 NB06/12.
+    # signatory/esig 使用独立环境 envs/py312/，仅用于第 5 章 NB03 与第 9 章 NB06/12。
     # ===================
-    # Strategy
+    # 策略
     # ===================
     "exchange-calendars>=4.5",
     # ===================
-    # Utilities
+    # 工具
     # ===================
     "python-dotenv>=1.0",
     "pyyaml>=6.0",
@@ -159,7 +159,7 @@ dependencies = [
     "nbconvert>=7.16",
     "nbformat>=5.10",
     # ===================
-    # File Formats
+    # 文件格式
     # ===================
     "tables>=3.10",
     "duckdb>=1.0",
@@ -175,26 +175,25 @@ dependencies = [
     "ml4t-models>=0.1.0a4",
     "llama-index-vector-stores-chroma>=0.5.5",
     "llama-index-llms-openai>=0.7.7",
-    # Ch24 Autonomous Agents (required at notebook runtime; Docker installs
-    # main deps only, so these must not live in an optional-dependencies group)
+    # 第 24 章 Autonomous Agent：notebook 运行时必需。Docker 只安装主依赖，因此这些包
+    # 不能放入 optional-dependencies group。
     "crewai>=0.86",
-    # litellm enters transitively via crewai. Pin the security floor directly:
-    # crewai's newest 0.x (0.118) caps litellm <1.83, which carries proxy-server
-    # CVEs (GHSA OIDC bypass / proxy-config priv-esc). The book only uses litellm
-    # as a client lib, but we keep the patched line anyway; this floor holds
-    # crewai at 0.95 (last 0.x allowing litellm>=1.83). crewai 1.x needs
-    # chromadb<1.2, which conflicts with the Ch22 RAG stack.
+    # litellm 由 crewai 传递引入。这里直接固定安全版本下限：crewai 最新 0.x 版本 0.118
+    # 将 litellm 限制在 <1.83，而该范围存在 proxy server CVE，包括 GHSA OIDC bypass
+    # 与 proxy-config privilege escalation。本书只把 litellm 用作 client library，仍保留
+    # 已修复版本线。该下限会把 crewai 固定在 0.95，这是最后一个允许 litellm>=1.83 的
+    # 0.x 版本。crewai 1.x 要求 chromadb<1.2，与第 22 章 RAG stack 冲突。
     "litellm>=1.83.0",
     "langgraph>=0.2",
     "google-genai>=0.3",
-    # Anthropic is the first provider in the Ch24 agent auto-detect cascade
-    # (agent_providers.create_llm_client). It is a runtime dependency, not a
-    # dev tool — readers with ANTHROPIC_API_KEY set need it in the Docker image.
+    # Anthropic 是第 24 章 agent 自动检测链 agent_providers.create_llm_client 中的
+    # 首选 provider。它是运行时依赖，不是开发工具；设置 ANTHROPIC_API_KEY 的读者需要
+    # Docker 镜像内安装该包。
     "anthropic>=0.89.0",
 ]
 
 [project.optional-dependencies]
-# Database benchmark extras (requires Docker for servers)
+# 数据库 benchmark 的附加依赖；server 需要 Docker
 db-benchmark = [
     "arcticdb>=4.5",
     "clickhouse-connect>=0.7",
@@ -202,23 +201,23 @@ db-benchmark = [
     "influxdb-client>=1.45",
     "questdb>=2.0",
 ]
-# Bayesian modeling
+# Bayesian 建模
 bayesian = [
     "pymc>=5.14",
     "arviz>=0.18,<1.0",
 ]
-# MLOps (Ch26)
+# MLOps（第 26 章）
 mlops = [
     "feast>=0.61",
     "mlflow>=2.16",
 ]
-# Live Trading (Ch25)
+# 实盘交易（第 25 章）
 live = [
     "ib_insync>=0.9",
     "python-okx>=0.3",
     "alpaca-py>=0.33",
 ]
-# Development tools
+# 开发工具
 dev = [
     "pytest>=8.0",
     "pytest-rerunfailures>=15.0",
@@ -228,12 +227,12 @@ dev = [
 ]
 
 [tool.uv]
-# ml4t-engineer only has pre-release versions on PyPI
+# ml4t-engineer 在 PyPI 上只有预发布版本
 prerelease = "if-necessary-or-explicit"
 
-# Force protobuf >= 5.0 for Python 3.14 compatibility.
-# protobuf 4.x has a C extension metaclass bug on Python 3.14.
-# opentelemetry-proto 1.27.0 pins protobuf<5; override until it upgrades.
+# 强制使用 protobuf >= 5.0，以兼容 Python 3.14。protobuf 4.x 的 C extension metaclass
+# 在 Python 3.14 上存在 bug。opentelemetry-proto 1.27.0 固定 protobuf<5；在其升级前
+# 使用此覆盖值。
 override-dependencies = [
     "protobuf>=5.0",
 ]
@@ -251,42 +250,40 @@ dev = [
 include = ["utils", "data", "case_studies"]
 namespaces = false
 
-# Auto-loaded at interpreter startup to put numbered chapter dirs on sys.path
-# (see sitecustomize.py). Shipped as a top-level module so both the editable
-# install (local) and a wheel install resolve it.
+# 解释器启动时自动加载，将编号章节目录加入 sys.path，详见 sitecustomize.py。
+# 作为顶层模块发布，使本地 editable install 与 wheel install 都能解析。
 [tool.setuptools]
 py-modules = ["sitecustomize"]
 
 [tool.ruff]
 line-length = 100
-# Vendored upstream code (MIT-licensed PatchTST reference) — don't lint/modify.
+# Vendored 上游代码，即 MIT 许可的 PatchTST 参考实现，不做 lint 或修改。
 extend-exclude = ["**/_reference/**"]
-# Keep at py312 even though requires-python is >=3.14. With
-# target-version = "py314", ruff/pyupgrade rewrites `except (A, B):`
-# to PEP 758's unparenthesized `except A | B:` form. Until our minimum
-# runtime support and reader tooling catches up to py314, we pin py312
-# so ruff preserves the parenthesized tuple-catch form.
+# 尽管 requires-python 为 >=3.14，仍将 target version 保持在 py312。若设置为 py314，
+# ruff/pyupgrade 会把 `except (A, B):` 改写为 PEP 758 的无括号
+# `except A | B:`。在最低运行时支持和读者工具链完全跟进 py314 前，固定 py312，
+# 使 ruff 保留带括号的 tuple catch 形式。
 target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 ignore = [
-    "E501",  # Line length handled by formatter
-    "E402",  # Module level import not at top - OK for notebooks
-    "F401",  # Imported but unused - OK for conditional imports in notebooks
-    "F811",  # Redefinition of unused variable - OK in notebook cells
-    "B006",  # Mutable argument defaults - common pattern in notebooks
-    "B007",  # Loop variable not used - intentional in some cases
-    "B018",  # Useless expression - intentional in notebooks to display output
-    "B905",  # zip without strict= - bare zip reads cleaner in teaching code
-    "F822",  # Undefined in __all__ - forward declarations
-    "E741",  # Ambiguous variable names (l, I, O) - common in math/ML code
-    "F841",  # Local variable assigned but never used - common in exploratory notebooks
-    "SIM102", # Use single if statement - readability preference
-    "SIM105", # contextlib.suppress over try/except/pass - explicit form clearer
-    "SIM108", # Use ternary operator - readability preference
-    "SIM113", # Use enumerate - readability preference
-    "SIM118", # Use `key in dict` - both forms acceptable
+    "E501",  # 行长度由 formatter 处理
+    "E402",  # 模块级 import 不在顶部；notebook 允许
+    "F401",  # import 后未使用；notebook 中的条件导入允许
+    "F811",  # 重复定义未使用变量；notebook cell 允许
+    "B006",  # 可变参数默认值；notebook 中常见
+    "B007",  # loop 变量未使用；部分场景有意如此
+    "B018",  # 无效表达式；notebook 用于显示输出
+    "B905",  # zip 未设置 strict=；教学代码中裸 zip 更易读
+    "F822",  # __all__ 中未定义；用于前置声明
+    "E741",  # 变量名 l、I、O 可能含糊；数学和机器学习代码中常见
+    "F841",  # 局部变量赋值后未使用；探索性 notebook 中常见
+    "SIM102", # 合并 if；此处优先可读性
+    "SIM105", # 用 contextlib.suppress 替代 try/except/pass；显式形式更清楚
+    "SIM108", # 使用三元表达式；此处优先可读性
+    "SIM113", # 使用 enumerate；此处优先可读性
+    "SIM118", # 使用 `key in dict`；两种形式均可接受
 ]
 
 [tool.jupytext]

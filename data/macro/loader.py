@@ -1,4 +1,4 @@
-"""FRED macroeconomic data loader."""
+"""FRED 宏观经济数据加载器。"""
 
 from pathlib import Path
 
@@ -13,15 +13,15 @@ def load_macro(
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> pl.DataFrame:
-    """Load FRED macro data including treasury yields and economic indicators.
+    """加载 FRED 宏观数据，包括美国国债收益率与经济指标。
 
-    Args:
-        series: Optional list of series to include (column names, e.g., ["DGS10", "FEDFUNDS"])
-        start_date: Optional start date (YYYY-MM-DD format)
-        end_date: Optional end date (YYYY-MM-DD format)
+    参数：
+        series: 可选序列字段列表，例如 ``["DGS10", "FEDFUNDS"]``。
+        start_date: 可选起始日期，格式为 YYYY-MM-DD。
+        end_date: 可选结束日期，格式为 YYYY-MM-DD。
 
-    Returns:
-        DataFrame with columns: date, series columns (wide format)
+    返回：
+        wide format DataFrame，包含 date 及各序列字段。
     """
     path = ML4T_DATA_PATH / "macro" / "fred_macro.parquet"
     if not path.exists():
@@ -35,19 +35,19 @@ def load_macro(
 
     df = pl.read_parquet(path)
 
-    # Normalize to canonical schema
+    # 统一为标准 schema
     if "date" in df.columns and "timestamp" not in df.columns:
         df = df.rename({"date": "timestamp"})
     if df["timestamp"].dtype != pl.Date:
         df = df.with_columns(pl.col("timestamp").cast(pl.Date))
 
-    # Apply filters
+    # 应用筛选条件
     if start_date:
         df = df.filter(pl.col("timestamp") >= pl.lit(start_date).str.to_date())
     if end_date:
         df = df.filter(pl.col("timestamp") <= pl.lit(end_date).str.to_date())
 
-    # Select specific series if requested
+    # 按需选择指定序列
     if series:
         cols = ["timestamp"] + [s for s in series if s in df.columns]
         df = df.select(cols)
@@ -56,14 +56,14 @@ def load_macro(
 
 
 def load_macro_metadata() -> pl.DataFrame:
-    """Load the FRED macro series metadata (series name, source, frequency, group, description).
+    """加载 FRED 宏观序列元数据，包括名称、来源、频率、分组与说明。
 
-    Companion to `load_macro()`. Useful when a notebook needs to describe or
-    group the series columns returned by the main loader.
+    该函数配合 ``load_macro()`` 使用，适合 notebook 说明主 loader 返回的序列字段
+    或按类别分组。
 
-    Returns:
-        DataFrame with columns: series, source_id, native_frequency, group,
-        description, kind, formula.
+    返回：
+        包含 series、source_id、native_frequency、group、description、kind、
+        formula 的 DataFrame。
     """
     path = ML4T_DATA_PATH / "macro" / "fred_macro_metadata.parquet"
     if not path.exists():

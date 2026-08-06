@@ -14,27 +14,26 @@
 # ---
 
 # %% [markdown]
-# # Kalman Filters for Financial Feature Extraction
+# # 用 Kalman Filter 提取金融特征
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# This notebook demonstrates the Kalman filter as a production feature
-# extractor: level estimation, trend detection, innovation (surprise)
-# signals, and dynamic hedge ratio estimation.
+# 本 notebook 将 Kalman Filter 用作生产级特征提取器，涵盖水平估计、趋势识别、
+# 新息（意外）信号和动态对冲比率估计。
 #
-# **Learning Objectives**:
-# - Implement the local linear trend Kalman filter from scratch
-# - Extract four production features: level, slope, innovation, uncertainty
-# - Estimate time-varying hedge ratios for pairs trading
-# - Compare Kalman features with EMA and rolling OLS baselines
-# - Understand MLE-based noise covariance estimation
+# **学习目标**：
+# - 从零实现局部线性趋势 Kalman Filter
+# - 提取四类生产特征：水平、斜率、新息和不确定性
+# - 为配对交易估计时变对冲比率
+# - 将 Kalman 特征与 EMA、滚动 OLS 基准进行比较
+# - 理解基于 MLE 的噪声协方差估计
 #
-# **Book Reference**: Chapter 9, Section 9.2 (Signal Transforms: State, Frequency, Scale, and Path Features)
+# **教材对应章节**：第 9 章第 9.2 节（信号变换：状态、频率、尺度与路径特征）
 #
-# **Prerequisites**: Basic linear algebra (matrix multiplication, inversion).
+# **前置知识**：基础线性代数，包括矩阵乘法与求逆。
 
 # %%
-"""Kalman Filters — state-space feature extraction for trading systems."""
+"""Kalman Filter：为交易系统提取状态空间特征。"""
 
 import warnings
 from typing import Any
@@ -50,12 +49,12 @@ from scipy.stats import linregress
 from data import load_etfs
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产环境默认值；CI 通过 Papermill 注入覆盖参数
 START_DATE = "2018-01-01"
 END_DATE = "2023-12-31"
 
 # %% [markdown]
-# ## Load Data
+# ## 加载数据
 
 # %%
 etfs = load_etfs()
@@ -72,22 +71,22 @@ timestamps = spy_filtered["timestamp"].to_list()
 print(f"SPY: {len(prices):,} observations ({timestamps[0]} to {timestamps[-1]})")
 
 # %% [markdown]
-# ## Local Linear Trend Model
+# ## 局部线性趋势模型
 #
-# The state-space formulation:
+# 状态空间表示如下：
 #
-# **State**: $\mathbf{x}_t = [\text{level}_t, \text{slope}_t]^\top$
+# **状态**：$\mathbf{x}_t = [\text{level}_t, \text{slope}_t]^\top$
 #
-# **Transition**: $\mathbf{x}_t = \mathbf{F} \mathbf{x}_{t-1} + \mathbf{w}_t$
-# where $\mathbf{F} = \begin{bmatrix} 1 & 1 \\ 0 & 1 \end{bmatrix}$
+# **转移方程**：$\mathbf{x}_t = \mathbf{F} \mathbf{x}_{t-1} + \mathbf{w}_t$，
+# 其中 $\mathbf{F} = \begin{bmatrix} 1 & 1 \\ 0 & 1 \end{bmatrix}$
 #
-# **Observation**: $y_t = \mathbf{H} \mathbf{x}_t + v_t$
-# where $\mathbf{H} = [1, 0]$
+# **观测方程**：$y_t = \mathbf{H} \mathbf{x}_t + v_t$，
+# 其中 $\mathbf{H} = [1, 0]$
 #
-# The **predict-update** cycle:
-# 1. **Predict**: project state and covariance forward
-# 2. **Innovation**: compute prediction error $y_t - \hat{y}_t$
-# 3. **Update**: adjust state using Kalman gain $\mathbf{K}$
+# **预测—更新**循环：
+# 1. **预测**：向前推演状态及其协方差
+# 2. **新息**：计算预测误差 $y_t - \hat{y}_t$
+# 3. **更新**：使用 Kalman 增益 $\mathbf{K}$ 修正状态
 
 
 # %%
@@ -97,23 +96,23 @@ def kalman_local_linear(
     level_noise: float = 0.01,
     slope_noise: float = 0.001,
 ) -> dict[str, Any]:
-    """Local linear trend Kalman filter with full feature outputs.
+    """运行局部线性趋势 Kalman Filter，并输出完整特征。
 
-    State: [level, slope]
-    Observation: price = level + noise
+    状态：[水平, 斜率]
+    观测：价格 = 水平 + 噪声
 
-    Returns dict with level, slope, innovation, uncertainty, log_likelihood.
+    返回包含水平、斜率、新息、不确定性和对数似然的字典。
     """
     n = len(prices)
 
-    # State transition: level_t = level_{t-1} + slope_{t-1}, slope_t = slope_{t-1}
+    # 状态转移：level_t = level_{t-1} + slope_{t-1}，slope_t = slope_{t-1}
     F = np.array([[1.0, 1.0], [0.0, 1.0]])
     H = np.array([[1.0, 0.0]])
 
     Q = np.array([[level_noise, 0.0], [0.0, slope_noise]])
     R = np.array([[observation_noise]])
 
-    # Initialize
+    # 初始化
     x = np.array([prices[0], 0.0])
     P = np.eye(2) * 10.0
 
@@ -124,21 +123,21 @@ def kalman_local_linear(
     log_likelihood = 0.0
 
     for t in range(n):
-        # Predict
+        # 预测
         x_pred = F @ x
         P_pred = F @ P @ F.T + Q
 
-        # Innovation
+        # 新息
         y = prices[t] - H @ x_pred
         S = H @ P_pred @ H.T + R
 
-        # Log-likelihood contribution
+        # 当前观测对对数似然的贡献
         log_likelihood += -0.5 * (np.log(2 * np.pi * S[0, 0]) + y[0] ** 2 / S[0, 0])
 
-        # Kalman gain
+        # Kalman 增益
         K = P_pred @ H.T @ np.linalg.inv(S)
 
-        # Update
+        # 更新
         x = x_pred + K @ y
         P = (np.eye(2) - K @ H) @ P_pred
 
@@ -160,7 +159,7 @@ kf = kalman_local_linear(prices, observation_noise=1.0, level_noise=0.01, slope_
 print(f"Log-likelihood: {kf['log_likelihood']:.2f}")
 
 # %% [markdown]
-# ### Visualize Kalman Features
+# ### Kalman 特征可视化
 
 # %%
 fig, axes = plt.subplots(4, 1, figsize=(14, 12), sharex=True)
@@ -193,16 +192,16 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# ### MLE Noise Covariance Estimation
+# ### 用 MLE 估计噪声协方差
 #
-# The noise parameters $(R, Q)$ control the filter's responsiveness.
-# Instead of guessing, optimize them via maximum likelihood.
+# 噪声参数 $(R, Q)$ 决定滤波器对新观测的响应速度。这里不凭经验指定参数，
+# 而是通过最大似然估计进行优化。
 
 
 # %%
 def neg_log_likelihood(params: np.ndarray, prices: np.ndarray) -> float:
-    """Negative log-likelihood for Kalman filter parameter optimization."""
-    obs_noise = np.exp(params[0])  # Ensure positive
+    """计算 Kalman Filter 参数优化所需的负对数似然。"""
+    obs_noise = np.exp(params[0])  # 确保参数为正
     level_noise = np.exp(params[1])
     slope_noise = np.exp(params[2])
 
@@ -210,8 +209,8 @@ def neg_log_likelihood(params: np.ndarray, prices: np.ndarray) -> float:
     return -result["log_likelihood"]
 
 
-# Optimize
-x0 = np.log([1.0, 0.01, 0.001])  # Initial log-params
+# 优化
+x0 = np.log([1.0, 0.01, 0.001])  # 对数参数初值
 opt = minimize(
     neg_log_likelihood, x0, args=(prices,), method="Nelder-Mead", options={"maxiter": 500}
 )
@@ -223,23 +222,21 @@ print(f"Level noise (Q_level): {opt_params[1]:.6f}")
 print(f"Slope noise (Q_slope): {opt_params[2]:.6f}")
 print(f"Optimized log-lik: {-opt.fun:.2f} (vs default: {kf['log_likelihood']:.2f})")
 
-# Re-run with optimized parameters
+# 使用优化后的参数重新运行
 kf_opt = kalman_local_linear(prices, *opt_params)
 
 # %% [markdown]
-# MLE finds that level noise ($Q_\text{level}$) dominates observation noise ($R$),
-# so the filter tracks prices closely rather than smoothing aggressively. The
-# unconstrained Nelder-Mead optimizer also drives slope noise ($Q_\text{slope}$)
-# to its numerical floor — a known degenerate corner: with no observation
-# carrying explicit slope information, the likelihood is flat as $Q_\text{slope}$
-# approaches zero. The walk-forward refit further down floors slope noise via
-# `L-BFGS-B` bounds to avoid this artifact in production use.
+# MLE 结果表明，水平噪声（$Q_\text{level}$）高于观测噪声（$R$），因此滤波器会
+# 紧随价格变化，而不是进行强平滑。无约束的 Nelder-Mead 优化器还会将斜率噪声
+# （$Q_\text{slope}$）推至数值下限。这是一个已知的退化边界：观测中没有明确的
+# 斜率信息时，$Q_\text{slope}$ 趋近于零的过程中，似然曲面近似平坦。后文的
+# 滚动前推重估使用 `L-BFGS-B` 边界为斜率噪声设置下限，以免生产环境受到该数值
+# 现象影响。
 
 # %% [markdown]
-# ## Compare with EMA and Rolling OLS
+# ## 与 EMA 和滚动 OLS 比较
 #
-# Kalman filtering adapts its effective gain to the signal-to-noise ratio,
-# unlike fixed-window methods.
+# 与固定窗口方法不同，Kalman Filter 会根据信噪比调整实际增益。
 
 # %%
 window = 20
@@ -251,7 +248,7 @@ ema[0] = prices[0]
 for t in range(1, len(prices)):
     ema[t] = alpha * prices[t] + (1 - alpha) * ema[t - 1]
 
-# Rolling OLS slope
+# 滚动 OLS 斜率
 roll_slopes = np.full(len(prices), np.nan)
 for t in range(window, len(prices)):
     x = np.arange(window)
@@ -259,7 +256,7 @@ for t in range(window, len(prices)):
     slope, _, _, _, _ = linregress(x, y)
     roll_slopes[t] = slope
 
-# Compare smoothing
+# 比较平滑效果
 fig, axes = plt.subplots(2, 1, figsize=(14, 8), sharex=True)
 
 ax = axes[0]
@@ -270,7 +267,7 @@ ax.set_title("Price Smoothing: Kalman vs EMA")
 ax.set_ylabel("Price")
 ax.legend()
 
-# Compare slopes
+# 比较斜率
 kf_slope_z = kf_opt["slope"] / np.nanstd(kf_opt["slope"])
 roll_slope_z = roll_slopes / np.nanstd(roll_slopes[~np.isnan(roll_slopes)])
 
@@ -286,9 +283,9 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# ### Information Coefficient Comparison
+# ### 信息系数比较
 #
-# Which trend estimate has better predictive value for future returns?
+# 哪一种趋势估计对未来收益率具有更高的预测价值？
 
 # %%
 fwd_ret_5d = np.full(len(prices), np.nan)
@@ -308,28 +305,25 @@ for name, feat in features.items():
         print(f"  {name:<20s}: IC = {ic:+.4f}")
 
 # %% [markdown]
-# All three features show negative IC, indicating that positive trend estimates
-# predict negative forward returns over the next 5 days — consistent with
-# short-term mean reversion in SPY. The Kalman slope's IC (-0.16) is roughly
-# 5× the magnitude of the 20-day rolling OLS slope (-0.02), so the Kalman
-# trend produces a stronger contrarian signal at the 5-day horizon than the
-# fixed-window alternative. The innovation feature also carries a small
-# negative IC, which is what we expect from a surprise-style mean-reversion
-# input: a positive prediction error precedes negative subsequent returns.
+# 三项特征的 IC 均为负，说明正向趋势估计对应未来 5 日的负收益，这与 SPY 的短期
+# 均值回归特征一致。Kalman 斜率的 IC（-0.16）绝对值约为 20 日滚动 OLS 斜率
+# （-0.02）的 5 倍，因此在 5 日预测期内，Kalman 趋势给出的反转信号强于固定窗口
+# 方法。新息特征也呈现较小的负 IC，符合意外型均值回归输入的预期：正预测误差之后，
+# 后续收益率倾向于为负。
 
 # %% [markdown]
-# ## Dynamic Hedge Ratio Estimation
+# ## 动态对冲比率估计
 #
-# For pairs trading: estimate time-varying $\beta$ in $y_t = \alpha_t + \beta_t x_t + \varepsilon_t$
-# using a Kalman filter with random-walk state evolution.
+# 对于配对交易，使用状态按随机游走演化的 Kalman Filter，估计
+# $y_t = \alpha_t + \beta_t x_t + \varepsilon_t$ 中的时变 $\beta$。
 
 
 # %%
 def kalman_hedge_ratio(x: np.ndarray, y: np.ndarray, delta: float = 1e-3) -> dict:
-    """Estimate time-varying hedge ratio using Kalman filter.
+    """使用 Kalman Filter 估计时变对冲比率。
 
-    Model: y_t = beta_t * x_t + alpha_t + noise
-    State: [beta, alpha] follow a random walk.
+    模型：y_t = beta_t * x_t + alpha_t + noise
+    状态：[beta, alpha] 服从随机游走。
     """
     n = len(x)
     F = np.eye(2)
@@ -372,10 +366,9 @@ def kalman_hedge_ratio(x: np.ndarray, y: np.ndarray, delta: float = 1e-3) -> dic
 
 
 # %% [markdown]
-# ### SPY vs QQQ Hedge Ratio
+# ### SPY 与 QQQ 的对冲比率
 #
-# Apply the dynamic hedge ratio to the SPY-QQQ pair and compare with
-# a 60-day rolling OLS estimate.
+# 对 SPY-QQQ 组合估计动态对冲比率，并与 60 日滚动 OLS 估计比较。
 
 # %%
 qqq = etfs.filter(pl.col("symbol") == "QQQ").sort("timestamp")
@@ -389,7 +382,7 @@ pair_dates = paired["timestamp"].to_list()
 
 hedge = kalman_hedge_ratio(qqq_px, spy_px, delta=1e-3)
 
-# Rolling OLS for comparison
+# 计算滚动 OLS 作为对照
 roll_beta = np.full(len(spy_px), np.nan)
 for t in range(60, len(spy_px)):
     slope, _, _, _, _ = linregress(qqq_px[t - 60 : t], spy_px[t - 60 : t])
@@ -414,7 +407,7 @@ ax.set_ylabel("β")
 ax.legend()
 
 ax = axes[1]
-# Spread = SPY - β * QQQ - α
+# 价差 = SPY - β * QQQ - α
 spread = spy_px - hedge["beta"] * qqq_px - hedge["alpha"]
 ax.plot(pair_dates, spread, linewidth=0.8, color="green")
 ax.axhline(0, color="black", linestyle="--", linewidth=0.5)
@@ -435,29 +428,26 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# The Kalman hedge ratio adapts continuously, while the rolling OLS estimate
-# is delayed by its 60-day lookback window. The spread (SPY minus
-# $\hat{\beta} \cdot$ QQQ minus $\hat{\alpha}$) oscillates around zero with
-# occasional excursions beyond $\pm 2\sigma$, creating potential mean-reversion
-# trading signals. Uncertainty is highest early in the sample (prior to
-# convergence) and decreases as the filter accumulates observations.
+# Kalman 对冲比率会连续调整，而滚动 OLS 估计受 60 日回看窗口影响，响应相对滞后。
+# 价差（SPY 减去 $\hat{\beta} \cdot$ QQQ，再减去 $\hat{\alpha}$）围绕零轴波动，
+# 偶尔越过 $\pm 2\sigma$，形成潜在的均值回归交易信号。样本早期尚未收敛时，
+# 不确定性最高；随着滤波器积累更多观测，不确定性逐步下降。
 
 # %% [markdown]
-# ### Walk-Forward Parameter Refitting
+# ### 滚动前推参数重估
 #
-# In production, refit the noise covariance periodically rather than using
-# fixed parameters. This adapts to changing market dynamics.
+# 生产环境不应长期使用固定参数，而应定期重估噪声协方差，以适应市场动态的变化。
 
 # %%
-REFIT_WINDOW = 504  # ~2 years
-REFIT_STEP = 63  # Quarterly refit
+REFIT_WINDOW = 504  # 约 2 年
+REFIT_STEP = 63  # 每季度重估一次
 
-# Use L-BFGS-B with bounds to prevent degenerate solutions
+# 使用带边界的 L-BFGS-B，防止出现退化解
 LOG_PARAM_BOUNDS = [
     (-5, 5),
     (-5, 5),
     (-15, 5),
-]  # Floor on first two prevents near-zero noise; third allows tiny slope noise
+]  # 前两项设置下限以避免噪声接近零；第三项允许很小的斜率噪声
 
 refit_results = []
 
@@ -509,36 +499,29 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# **Finding**: The smoothing ratio $R / Q_\text{level}$ varies substantially across
-# windows. When $R / Q_\text{level}$ is high, the filter smooths more aggressively
-# (trusting the state model over observations); when low, it tracks prices closely.
-# Walk-forward refitting captures these regime-dependent dynamics that fixed
-# parameters would miss.
+# **结论**：平滑比率 $R / Q_\text{level}$ 在不同窗口之间变化明显。该比率较高时，
+# 滤波器更信任状态模型而非观测，因此平滑力度更强；比率较低时，滤波结果会更紧密地
+# 跟随价格。滚动前推重估能够捕捉这种依赖市场状态的动态，而固定参数无法反映这些变化。
 
 # %% [markdown]
-# ## Feature Catalog: Kalman Filter
+# ## Kalman Filter 特征目录
 #
-# | Feature | Description | Use Case |
-# |---------|-------------|----------|
-# | `kalman_level` | Smoothed price estimate | Price trend |
-# | `kalman_trend` | Slope (trend direction) | Momentum signal |
-# | `kalman_innovation` | Prediction surprise | Mean reversion |
-# | `kalman_uncertainty` | State variance | Position sizing |
-# | `hedge_ratio` | Time-varying β | Pairs trading |
+# | 特征 | 含义 | 用途 |
+# |------|------|------|
+# | `kalman_level` | 平滑后的价格估计 | 价格趋势 |
+# | `kalman_trend` | 斜率，即趋势方向 | 动量信号 |
+# | `kalman_innovation` | 预测意外 | 均值回归 |
+# | `kalman_uncertainty` | 状态方差 | 头寸规模控制 |
+# | `hedge_ratio` | 时变 β | 配对交易 |
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# 1. **Four production features**: level, slope, innovation, uncertainty —
-#    all causal and suitable for live trading
-# 2. **MLE estimation** of noise parameters avoids manual tuning and
-#    adapts to the signal-to-noise ratio
-# 3. **Kalman slope vs rolling OLS**: Kalman adapts faster to regime changes
-#    because it doesn't use a fixed window
-# 4. **Dynamic hedge ratios** capture time-varying relationships that static
-#    OLS misses — essential for pairs trading
-# 5. **Walk-forward refitting** adapts noise parameters to changing market
-#    conditions (quarterly is a reasonable cadence)
+# 1. **四类生产特征**：水平、斜率、新息与不确定性，均为因果特征，可用于实盘交易
+# 2. **噪声参数的 MLE 估计**：无需手工调参，并能适应信噪比变化
+# 3. **Kalman 斜率与滚动 OLS**：Kalman 不依赖固定窗口，因此能更快适应状态变化
+# 4. **动态对冲比率**：能够捕捉静态 OLS 忽略的时变关系，是配对交易的重要输入
+# 5. **滚动前推重估**：使噪声参数适应市场环境变化；按季度重估是可行的频率
 #
-# **Next**: See `05_spectral_features` for FFT and wavelet-based features,
-# and `06_path_signatures` for sequence-level features.
+# **下一步**：`05_spectral_features` 介绍基于 FFT 和小波的特征，
+# `06_path_signatures` 介绍序列层面的特征。

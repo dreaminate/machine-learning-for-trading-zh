@@ -1,12 +1,12 @@
 # ---
 # jupyter:
 #   jupytext:
-#     cell_metadata_filter: -all
+#     cell_metadata_filter: tags,-all
 #     text_representation:
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
-#       jupytext_version: 1.19.1
+#       jupytext_version: 1.19.3
 #   kernelspec:
 #     display_name: Python 3 (ipykernel)
 #     language: python
@@ -14,56 +14,53 @@
 # ---
 
 # %% [markdown]
-# # NASDAQ-100 Minute Bars - Exploratory Data Analysis
+# # NASDAQ-100 分钟 bar：探索性分析
 #
-# **Chapter 3: Market Microstructure**
+# **第 3 章：市场微观结构**
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
+# ## 目的
 #
-# This notebook provides a comprehensive exploration of the AlgoSeek TAQ minute bar dataset.
-# Unlike simple OHLCV data, TAQ bars contain 61 pre-computed columns that capture the
-# full microstructure of each trading minute: quote dynamics, trade execution, aggressor
-# behavior, and liquidity conditions.
+# 本 notebook 对 AlgoSeek TAQ 分钟 bar 数据集进行全面探索。与简单 OHLCV 数据不同，
+# TAQ bar 包含 61 个预计算字段，覆盖每个交易分钟的完整微观结构：报价动态、成交执行、
+# 主动方行为和流动性状态。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# After completing this notebook, you will be able to:
-# - Load and validate TAQ minute bars using the canonical loader
-# - Understand the schema: quote-derived vs trade-derived columns
-# - Interpret null patterns (bars with no trades are normal, not errors)
-# - Analyze trade bucket fields to measure aggressor behavior
-# - Interpret pressure and tick direction indicators
-# - Distinguish exchange volume from off-exchange (FINRA) activity
-# - Connect spread dynamics to liquidity conditions
+# 完成本 notebook 后，你将能够：
+# - 使用 canonical loader 加载并验证 TAQ 分钟 bar；
+# - 理解 schema 中报价派生列与成交派生列的区别；
+# - 解释空值模式：没有成交的 bar 属于正常情况，不是错误；
+# - 分析 trade bucket 字段以衡量主动方行为；
+# - 解释 pressure 与 tick direction 指标；
+# - 区分交易所成交量与场外 FINRA 活动；
+# - 将价差动态与流动性状态联系起来。
 #
-# ## Dataset Overview
+# ## 数据集概览
 #
-# | Attribute | Value |
+# | 属性 | 取值 |
 # |-----------|-------|
-# | **Source** | AlgoSeek TAQ Minute Bars |
-# | **Coverage** | NASDAQ-100 constituents |
-# | **Period** | 2020-2021 |
-# | **Frequency** | 1-minute bars (continuous, 04:00-20:00 ET) |
-# | **Columns** | 61 pre-computed microstructure fields |
+# | **来源** | AlgoSeek TAQ Minute Bars |
+# | **覆盖范围** | NASDAQ-100 成分股 |
+# | **期间** | 2020–2021 |
+# | **频率** | 1 分钟 bar，连续覆盖美东时间 04:00–20:00 |
+# | **字段** | 61 个预计算微观结构字段 |
 #
-# ## Book reference
+# ## 对应章节
 #
-# Section §3.2, *The Anatomy of Modern Market Data Feeds* — AlgoSeek
-# minute-bars bullet (61 pre-computed microstructure columns serving as
-# input for Chapter 7 feature engineering).
+# 第 §3.2 节“现代市场数据 feed 的结构”中关于 AlgoSeek minute bar 的说明：61 个
+# 预计算微观结构字段，作为第 7 章特征工程的输入。
 #
-# ## Prerequisites
+# ## 前置条件
 #
-# - AlgoSeek TAQ minute bars under
-#   `data/equities/nasdaq100/minute_bars/year=YYYY/month=MM.parquet` (Hive
-#   partitioned). Loaded via `load_nasdaq100_bars`.
-# - Companion: `11_algoseek_taq_eda` for the underlying tick-level stream
-#   these bars summarize.
+# - AlgoSeek TAQ 分钟 bar 位于
+#   `data/equities/nasdaq100/minute_bars/year=YYYY/month=MM.parquet`，采用 Hive 分区，
+#   通过 `load_nasdaq100_bars` 加载；
+# - 配套内容：`11_algoseek_taq_eda` 探索这些 bar 所汇总的底层逐笔数据流。
 
 # %%
-"""NASDAQ-100 Minute Bars EDA — exploring AlgoSeek TAQ minute bar microstructure fields."""
+"""NASDAQ-100 分钟 bar EDA：探索 AlgoSeek TAQ 分钟 bar 的微观结构字段。"""
 
 from __future__ import annotations
 
@@ -77,29 +74,28 @@ import polars as pl
 from data import load_nasdaq100_bars
 from utils.data_quality import check_ohlc_invariants, describe_coverage, null_rate, per_asset_stats
 
-# Polars display configuration
+# Polars 显示配置
 
 # %% tags=["parameters"]
-# Always limit data to avoid OOM (full NASDAQ-100 is ~50M rows)
+# 始终限制标的数量，避免加载完整 NASDAQ-100 数据时内存不足。
 MAX_SYMBOLS = 10
 END_DATE = "2020-12-31"
 
 # %%
-# Select top N tickers by market cap
+# 从预设的大市值标的列表中选取前 N 个。
 _ALL_TICKERS = ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "GOOG", "AVGO", "COST"]
 SAMPLE_TICKERS = _ALL_TICKERS[:MAX_SYMBOLS]
 
 print(f"Tickers: {len(SAMPLE_TICKERS)}")
 
 # %% [markdown]
-# ## 1. Load and Inspect
+# ## 1. 加载并检查数据
 #
-# The NASDAQ-100 minute bars are stored in Hive-partitioned Parquet files:
-# `equities/nasdaq100/minute_bars/year={YYYY}/month={MM}.parquet`
+# NASDAQ-100 分钟 bar 使用 Hive 分区 Parquet：
+# `equities/nasdaq100/minute_bars/year={YYYY}/month={MM}.parquet`。
 
 # %%
-# Load data with all microstructure columns
-# Limit to 2020 to avoid OOM (full 2020-2021 x 100 symbols is ~50M rows)
+# 加载全部微观结构字段，并将日期限制在 2020 年以控制内存占用。
 df = load_nasdaq100_bars(
     symbols=SAMPLE_TICKERS,
     start_date="2020-01-01",
@@ -113,34 +109,33 @@ print(f"Symbols: {df['symbol'].n_unique()}")
 print(f"Memory: {df.estimated_size('mb'):.1f} MB")
 
 # %% [markdown]
-# ### Schema Overview
+# ### Schema 概览
 #
-# TAQ minute bars contain 61 columns organized into distinct families based on
-# the underlying market mechanism they measure.
+# TAQ 分钟 bar 包含 61 个字段，并按照其衡量的底层市场机制分为不同字段族。
 
 # %%
-# Full schema
+# 完整 schema
 print("\n=== Schema (All 61 Columns) ===")
 for i, (col, dtype) in enumerate(df.schema.items()):
     print(f"  {i + 1:2d}. {col}: {dtype}")
 
 # %% [markdown]
-# ### Column Families
+# ### 字段族
 #
-# The 61 columns can be grouped into 7 families based on what they measure:
+# 61 个字段可根据衡量对象分为 7 类：
 #
-# | Family | Columns | What They Measure |
+# | 字段族 | 代表字段 | 含义 |
 # |--------|---------|-------------------|
-# | **Identifiers** | date, symbol, time, timestamp | Row keys |
-# | **Quote OHLC** | open/high/low/close_bid/ask_price/size/time | NBBO dynamics |
-# | **Trade OHLC** | first/high/low/last_trade_price/size/time | Actual executions |
-# | **Spread** | min_spread, max_spread | Bid-ask spread range |
-# | **Volume** | volume, finra_volume, total_trades | Exchange vs off-exchange |
-# | **Trade Buckets** | trade_at_bid/mid/ask, trade_at_cross | Aggressor direction |
-# | **Pressure** | trade_to_mid_vol_weight, uptick/downtick_volume | Directional intensity |
+# | **标识字段** | date、symbol、time、timestamp | 行键 |
+# | **Quote OHLC** | open/high/low/close bid/ask price、size、time | NBBO 动态 |
+# | **Trade OHLC** | first/high/low/last trade price、size、time | 实际成交 |
+# | **Spread** | min_spread、max_spread | bar 内买卖价差区间 |
+# | **Volume** | volume、finra_volume、total_trades | 场内与场外成交活动 |
+# | **Trade Buckets** | trade_at_bid/mid/ask、trade_at_cross | 主动方方向 |
+# | **Pressure** | trade_to_mid_vol_weight、uptick/downtick_volume | 方向强度 |
 
 # %%
-# Column families — quote OHLC
+# 字段族：Quote OHLC
 COLUMN_FAMILIES = {
     "Identifiers": ["timestamp", "symbol", "time", "timestamp", "year", "month"],
     "Quote OHLC (Prices)": [
@@ -174,7 +169,7 @@ COLUMN_FAMILIES = {
 }
 
 # %%
-# Column families — trade OHLC
+# Trade OHLC、价差和成交量字段族。
 COLUMN_FAMILIES.update(
     {
         "Trade OHLC": [
@@ -197,7 +192,7 @@ COLUMN_FAMILIES.update(
 )
 
 # %%
-# Column families — order flow and pressure indicators
+# 成交流、tick direction 和 pressure 字段族。
 COLUMN_FAMILIES.update(
     {
         "Trade Buckets": [
@@ -234,14 +229,13 @@ for family, cols in COLUMN_FAMILIES.items():
     print(f"  {family}: {len(available)}/{len(cols)} columns")
 
 # %% [markdown]
-# ## 2. Coverage Summary
+# ## 2. 覆盖范围
 #
-# TAQ minute bars are **continuous**: a row exists for every minute from 04:00 ET
-# to 20:00 ET, even when no trades occur. This is different from tick data where
-# rows only exist when events happen.
+# TAQ 分钟 bar 是**连续的**：美东时间 04:00–20:00 的每分钟都有一行，即使没有成交。
+# 这与逐笔数据不同，后者只在事件发生时产生记录。
 
 # %%
-# Overall coverage
+# 汇总整体覆盖范围。
 cov = describe_coverage(df, time_col="timestamp", asset_col="symbol")
 print("=== Coverage ===")
 print(f"  Total rows: {cov['rows']:,}")
@@ -250,7 +244,7 @@ print(f"  Time range: {cov['time_min']} to {cov['time_max']}")
 print(f"  Unique timestamps: {cov['unique_times']:,}")
 
 # %%
-# Per-symbol statistics
+# 按标的汇总覆盖和成交量统计。
 symbol_stats = per_asset_stats(
     df,
     time_col="timestamp",
@@ -263,8 +257,8 @@ print("\nPer-Symbol Statistics:")
 print(symbol_stats)
 
 # %%
-# Trading hours breakdown
-# TAQ bars cover extended hours: 04:00-09:30 (pre), 09:30-16:00 (RTH), 16:00-20:00 (post)
+# 按小时统计 bar 数量与成交量。数据覆盖盘前 04:00–09:30、RTH 09:30–16:00
+# 和盘后 16:00–20:00。
 df_hours = df.with_columns(pl.col("timestamp").dt.hour().alias("hour"))
 
 hours_dist = (
@@ -277,20 +271,20 @@ print("\n=== Bars by Hour (Sample) ===")
 print(hours_dist.filter(pl.col("hour").is_in([4, 9, 10, 12, 15, 16, 19])))
 
 # %% [markdown]
-# ## 3. Null Patterns: Semantic, Not Errors
+# ## 3. 空值模式：具有业务含义，并非错误
 #
-# TAQ minute bars have two types of columns with different null semantics:
+# 报价字段和成交字段具有不同的空值语义：
 #
-# | Column Type | When Null | Meaning |
+# | 字段类型 | 何时为空 | 含义 |
 # |-------------|-----------|---------|
-# | **Quote fields** | Rarely | No quote activity (very rare) |
-# | **Trade fields** | Frequently | No trades in this minute bar |
+# | **Quote 字段** | 很少 | 没有报价活动，非常罕见 |
+# | **Trade 字段** | 较常见 | 当分钟没有对应成交 |
 #
-# Null trade fields are NOT missing data - they correctly indicate "no trading
-# activity in this minute." This is common in extended hours and for illiquid names.
+# Trade 字段为空**不代表数据缺失**，而是正确表示“这一分钟没有交易活动”。
+# 这种情况在延长交易时段和流动性较低的股票中很常见。
 
 # %%
-# Null rates by column family
+# 分字段族检查空值率。
 quote_cols = ["open_bid_price", "close_ask_price", "min_spread", "max_spread"]
 trade_cols = ["first_trade_price", "last_trade_price", "vwap", "trade_to_mid_vol_weight"]
 
@@ -307,7 +301,7 @@ for row in trade_nulls.iter_rows(named=True):
 print("\nNote: Trade field nulls indicate bars with no trades (normal, not errors)")
 
 # %%
-# Null rates by trading session
+# 按交易 session 统计空值率
 df_sessions = df.with_columns(
     pl.when(pl.col("timestamp").dt.hour() < 9)
     .then(pl.lit("Pre-market"))
@@ -335,12 +329,12 @@ for row in session_nulls.iter_rows(named=True):
     print(f"  {row['session']}: {row['null_rate'] * 100:.1f}% null ({row['bars']:,} bars)")
 
 # %% [markdown]
-# ## 4. Data Quality: OHLC Invariants
+# ## 4. 数据质量：OHLC 不变量
 #
-# Trade OHLC must satisfy invariants: High ≥ Low, High ≥ Open/Close, Low ≤ Open/Close.
+# 有成交的 bar 应满足：High ≥ Low、High ≥ Open/Close、Low ≤ Open/Close。
 
 # %%
-# OHLC invariants (trade prices)
+# 检查成交价 OHLC 不变量。
 invariants = check_ohlc_invariants(
     df,
     open_col="first_trade_price",
@@ -356,21 +350,21 @@ for row in invariants.iter_rows(named=True):
     print(f"  {status} {row['check']}: {row['valid_pct']:.2f}%")
 
 # %% [markdown]
-# ## 5. Quote OHLC: NBBO Dynamics
+# ## 5. Quote OHLC：NBBO 状态
 #
-# Quote fields capture the National Best Bid and Offer (NBBO) at key moments:
+# Quote 字段记录 bar 内关键时点的 National Best Bid and Offer（NBBO）：
 #
-# | Field Pattern | Meaning |
+# | 字段模式 | 含义 |
 # |--------------|---------|
-# | `open_bid/ask_price` | NBBO at bar start (carried forward if no change) |
-# | `high_bid/ask_price` | Highest bid/ask during the bar |
-# | `low_bid/ask_price` | Lowest bid/ask during the bar |
-# | `close_bid/ask_price` | NBBO at bar end |
+# | `open_bid/ask_price` | bar 开始时的 NBBO；若无更新则以前值延续 |
+# | `high_bid/ask_price` | bar 内最高 bid/ask |
+# | `low_bid/ask_price` | bar 内最低 bid/ask |
+# | `close_bid/ask_price` | bar 结束时的 NBBO |
 #
-# Quote fields are **never null** because NBBO is always defined (carried forward).
+# Quote 字段**不会为空**，因为 NBBO 始终有定义；没有更新时会沿用上一值。
 
 # %%
-# Quote price statistics
+# 汇总开盘报价和报价规模。
 quote_stats = df.select(
     [
         pl.col("open_bid_price").mean().alias("avg_bid"),
@@ -385,7 +379,7 @@ print("=== Quote Statistics ===")
 print(quote_stats)
 
 # %%
-# Compute midpoint and spread in basis points
+# 计算中间价和以基点计量的价差
 df = df.with_columns(
     ((pl.col("open_bid_price") + pl.col("open_ask_price")) / 2).alias("mid_price"),
 )
@@ -408,21 +402,21 @@ print(
 )
 
 # %% [markdown]
-# ## 6. Trade OHLC: Actual Executions
+# ## 6. Trade OHLC：实际成交
 #
-# Trade fields capture actual executed trades, which may differ from quotes:
+# Trade 字段来自实际成交，可能与同一 bar 的报价路径不同：
 #
-# | Field | Meaning |
+# | 字段 | 含义 |
 # |-------|---------|
-# | `first_trade_price/size/time` | First trade of the minute |
-# | `high_trade_price/size/time` | Trade at highest price |
-# | `low_trade_price/size/time` | Trade at lowest price |
-# | `last_trade_price/size/time` | Final trade of the minute |
+# | `first_trade_price/size/time` | 当分钟首笔成交 |
+# | `high_trade_price/size/time` | 当分钟最高价成交及其规模、时间 |
+# | `low_trade_price/size/time` | 当分钟最低价成交及其规模、时间 |
+# | `last_trade_price/size/time` | 当分钟末笔成交 |
 #
-# Trade fields are **null when no trades occur** in the bar (common in extended hours).
+# 当 bar 内没有成交时，Trade 字段为空；延长交易时段中这一情况较常见。
 
 # %%
-# Trade statistics (excluding nulls)
+# 只在有成交的 bar 上汇总成交字段。
 trade_stats = df.filter(pl.col("last_trade_price").is_not_null()).select(
     [
         pl.col("first_trade_price").mean().alias("avg_open"),
@@ -438,7 +432,7 @@ print("=== Trade Statistics (Bars With Trades) ===")
 print(trade_stats)
 
 # %%
-# Compare trade price to midpoint
+# 比较成交价与中间价
 df = df.with_columns(
     pl.when(pl.col("last_trade_price").is_not_null() & (pl.col("mid_price") > 0))
     .then((pl.col("last_trade_price") - pl.col("mid_price")) / pl.col("mid_price") * 10_000)
@@ -458,37 +452,35 @@ print(
 )
 
 # %% [markdown]
-# ## 7. Trade Buckets: Aggressor Direction
+# ## 7. Trade Bucket：主动方方向
 #
-# Trade buckets classify each trade by execution price relative to NBBO at trade time:
+# AlgoSeek 根据每笔成交价相对成交时点 NBBO 的位置汇总成交量：
 #
-# | Bucket | Location | Signal |
-# |--------|----------|--------|
-# | `trade_at_bid` | At or below best bid | **Seller aggressor** (hitting bid) |
-# | `trade_at_bid_mid` | Between bid and mid | Seller with price improvement |
-# | `trade_at_mid` | At midpoint | Neutral / matched |
-# | `trade_at_mid_ask` | Between mid and ask | Buyer with price improvement |
-# | `trade_at_ask` | At or above best ask | **Buyer aggressor** (lifting offer) |
-# | `trade_at_cross` | Crossed/locked market | Exclude from imbalance (anomaly) |
+# | Bucket | 成交位置 | 信号 |
+# |--------|----------|------|
+# | `trade_at_bid` | 最优买价或更低 | **卖方主动**，击穿 bid |
+# | `trade_at_bid_mid` | bid 与 mid 之间 | 卖方获得价格改善 |
+# | `trade_at_mid` | 中间价 | 中性或撮合成交 |
+# | `trade_at_mid_ask` | mid 与 ask 之间 | 买方获得价格改善 |
+# | `trade_at_ask` | 最优卖价或更高 | **买方主动**，抬高 offer |
+# | `trade_at_cross` | crossed/locked 市场 | 异常，计算不平衡时排除 |
 #
-# ### Why This Matters
+# ### 这一点为何重要
 #
-# The **aggressor** is the party crossing the spread to trade immediately. Tracking
-# aggressor flow reveals **informed vs uninformed order flow patterns**:
+# **主动方**是为了立即成交而跨越价差的一方。跟踪主动方资金流可以揭示**知情与非知情
+# 订单流模式**：
 #
-# - **High trade_at_ask**: Buyers are aggressive → bullish pressure
-# - **High trade_at_bid**: Sellers are aggressive → bearish pressure
+# - **较高的 trade_at_ask**：买方更主动，形成看涨压力；
+# - **较高的 trade_at_bid**：卖方更主动，形成看跌压力。
 #
-# > **Price Improvement**: When a seller executes between bid and mid, they received
-# > more than the bid price. When a buyer executes between mid and ask, they paid
-# > less than the ask. This often indicates off-exchange matching or hidden liquidity.
+# > **价格改善**：卖方在 bid 与 mid 之间成交时，获得的价格高于 bid；买方在 mid 与 ask
+# > 之间成交时，支付的价格低于 ask。这通常表示场外撮合或隐藏流动性。
 #
-# The `trade_at_cross` bucket corresponds to locked/crossed markets where bid ≥ ask.
-# These are excluded from imbalance calculations because aggressor direction is
-# undefined.
+# `trade_at_cross` 对应 bid ≥ ask 的 locked/crossed 市场。由于主动方方向不明确，
+# 计算不平衡时排除这类成交。
 
 # %%
-# Trade bucket statistics
+# 汇总各 trade bucket 的成交量。
 bucket_cols = [
     "trade_at_bid",
     "trade_at_bid_mid",
@@ -510,7 +502,7 @@ if available_buckets:
         print(f"  {col}: {vol:,} shares ({pct:.1f}%)")
 
 # %%
-# Compute Order Flow Imbalance (OFI)
+# 计算 Order Flow Imbalance（OFI）
 if all(
     c in df.columns
     for c in ["trade_at_bid", "trade_at_bid_mid", "trade_at_ask", "trade_at_mid_ask"]
@@ -542,45 +534,44 @@ if all(
     )
 
 # %% [markdown]
-# ### Trading Hypotheses: OFI Momentum and Reversal
+# ### 交易假设：OFI 动量与反转
 #
-# **Momentum Hypothesis**: Persistent aggressor imbalance predicts short-term price direction.
+# **动量假设**：持续的主动方不平衡可以预测短期价格方向。
 #
-# | Signal | Condition | Expected Outcome |
-# |--------|-----------|------------------|
-# | Strong Buy Pressure | OFI > 0.3 for multiple bars | Price increase |
-# | Strong Sell Pressure | OFI < -0.3 for multiple bars | Price decrease |
+# | 信号 | 条件 | 预期结果 |
+# |------|------|----------|
+# | 强买入压力 | OFI 连续多个 bar > 0.3 | 价格上涨 |
+# | 强卖出压力 | OFI 连续多个 bar < -0.3 | 价格下跌 |
 #
-# **Reversal Hypothesis**: Extreme OFI leads to short-term mean reversion.
+# **反转假设**：极端 OFI 会引起短期均值回归。
 #
-# | Signal | Condition | Expected Outcome |
-# |--------|-----------|------------------|
-# | Extreme Buying | OFI > 0.7 (exhaustion) | Potential reversal down |
-# | Extreme Selling | OFI < -0.7 (capitulation) | Potential reversal up |
+# | 信号 | 条件 | 预期结果 |
+# |------|------|----------|
+# | 极端买入 | OFI > 0.7，买盘耗尽 | 可能向下反转 |
+# | 极端卖出 | OFI < -0.7，恐慌抛售 | 可能向上反转 |
 #
-# These form the basis for the **order flow reversal strategy** developed in later chapters.
+# 这些假设构成后续章节所开发的**订单流反转策略**的基础。
 
 # %% [markdown]
-# ## 8. Tick Direction: Trade-Level Momentum
+# ## 8. Tick Direction：逐笔成交价方向
 #
-# Tick direction tracks price movement at each trade:
+# Tick direction 比较每笔成交价与上一笔成交价：
 #
-# | Field | Meaning |
+# | 字段 | 含义 |
 # |-------|---------|
-# | `uptick_volume` | Volume at prices > previous trade |
-# | `downtick_volume` | Volume at prices < previous trade |
-# | `repeat_uptick_volume` | Volume at same price after uptick |
-# | `repeat_downtick_volume` | Volume at same price after downtick |
-# | `unknown_tick_volume` | First trade of day (no prior reference) |
+# | `uptick_volume` | 成交价高于上一笔成交价的成交量 |
+# | `downtick_volume` | 成交价低于上一笔成交价的成交量 |
+# | `repeat_uptick_volume` | 价格不变且最近一次非零变动向上的成交量 |
+# | `repeat_downtick_volume` | 价格不变且最近一次非零变动向下的成交量 |
+# | `unknown_tick_volume` | 当日首笔成交，缺少此前参照 |
 #
-# ### Why This Matters
+# ### 这一点为何重要
 #
-# Tick direction captures **price momentum at the trade level**. Unlike simple returns,
-# this shows the actual trade-by-trade direction of price movement. An uptick ratio
-# persistently above 0.5 indicates buying momentum; below 0.5 indicates selling momentum.
+# Tick direction 在逐笔成交层面刻画**价格动量**。与简单收益率不同，它反映价格逐笔变化的
+# 实际方向。uptick ratio 持续高于 0.5 表示买入动量，低于 0.5 表示卖出动量。
 #
-# This differs from OFI in that it measures **sequential price changes** rather than
-# **aggressor direction**. Both are useful but capture different aspects of order flow.
+# 这与 OFI 不同：tick direction 衡量**连续价格变化**，OFI 衡量**主动方方向**。
+# 两者都很有用，但捕捉订单流的不同侧面。
 
 # %%
 tick_cols = ["uptick_volume", "downtick_volume", "repeat_uptick_volume", "repeat_downtick_volume"]
@@ -626,26 +617,25 @@ if all(c in df.columns for c in tick_cols):
     )
 
 # %% [markdown]
-# ## 9. Pressure Indicators: Directional Intensity
+# ## 9. Pressure 指标：方向强度
 #
-# Pressure fields measure how far trades execute from the midpoint:
+# Pressure 字段衡量成交价偏离中间价的程度：
 #
-# | Field | Formula | Range |
-# |-------|---------|-------|
-# | `trade_to_mid_vol_weight` | Σ(trade_price - mid) × volume / Σ volume | Dollars |
-# | `trade_to_mid_vol_weight_rel` | Same, normalized by spread | Unitless |
+# | 字段 | 公式 | 范围 |
+# |------|------|------|
+# | `trade_to_mid_vol_weight` | Σ(trade_price - mid) × volume / Σ volume | 美元 |
+# | `trade_to_mid_vol_weight_rel` | 同上，再按 spread 归一化 | 无量纲 |
 #
-# ### Why This Matters
+# ### 这一点为何重要
 #
-# - **Positive pressure**: Trades executing above midpoint → buying pressure
-# - **Negative pressure**: Trades executing below midpoint → selling pressure
+# - **正 pressure**：成交价高于中间价，表示买入压力；
+# - **负 pressure**：成交价低于中间价，表示卖出压力。
 #
-# The **relative** version normalizes by spread, making it comparable across stocks
-# with different price levels and liquidity. A relative pressure of 0.5 means trades
-# are on average executing halfway between the midpoint and the ask (consistent buying).
+# **相对值**按价差归一化，因此可在价格水平和流动性不同的股票之间比较。相对 pressure
+# 为 0.5 表示成交价平均位于中间价与 ask 的中点，符合持续买入的情形。
 #
-# Unlike OFI which counts shares by bucket, pressure measures the **magnitude** of
-# price impact - how aggressively traders are pushing prices away from fair value.
+# OFI 按 bucket 统计股份数，而 pressure 衡量价格冲击的**幅度**，即交易者将价格推离
+# fair value 的激进程度。
 
 # %%
 pressure_cols = ["trade_to_mid_vol_weight", "trade_to_mid_vol_weight_rel"]
@@ -662,30 +652,29 @@ if all(c in df.columns for c in pressure_cols):
     )
 
 # %% [markdown]
-# ## 10. Volume: Exchange vs Off-Exchange (FINRA)
+# ## 10. 成交量：公开交易所与 FINRA/TRF
 #
-# Volume is split between lit exchanges and off-exchange venues:
+# 数据分别记录公开交易所成交量和向 FINRA/TRF 报告的场外成交量：
 #
-# | Field | Source | Description |
+# | 字段 | 来源 | 说明 |
 # |-------|--------|-------------|
-# | `volume` | Lit exchanges | NYSE, NASDAQ, BATS, etc. |
-# | `finra_volume` | Off-exchange | Dark pools, internalizers, OTC |
-# | `total_trades` | All | Number of trades in the bar |
+# | `volume` | 公开交易所 | NYSE、NASDAQ、Cboe 等 |
+# | `finra_volume` | 场外报告 | dark pool、broker-dealer internalization、OTC 等 |
+# | `total_trades` | 全部 | bar 内成交笔数 |
 #
-# **Total Volume = volume + finra_volume**
+# **总成交量 = volume + finra_volume**
 #
-# > **Data Contract**: FINRA Trade Reporting Facility (TRF) collects reports of
-# > off-exchange trades (dark pools, internalizers, OTC). These trades are included
-# > in the consolidated tape but execute away from lit exchanges.
+# > **数据契约**：FINRA Trade Reporting Facility（TRF）收集场外成交报告，包括
+# > dark pool、internalizer 和 OTC。这些成交进入 consolidated tape，但不在公开交易所成交。
 #
-# ### Why This Matters
+# ### 这一点为何重要
 #
-# - **High FINRA share (>40%)**: Institutional activity, larger trades seeking anonymity
-# - **Low FINRA share (<20%)**: Retail-dominated, smaller trades
-# - **FINRA spikes**: May indicate large block trades seeking minimal market impact
+# - **FINRA 占比较高（>40%）**：机构活动、寻求匿名性的大额交易；
+# - **FINRA 占比较低（<20%）**：零售主导、较小规模的交易；
+# - **FINRA 成交量激增**：可能表示寻求降低市场冲击的大宗交易。
 #
-# This can be used for **regime filtering** in trading strategies - some signals
-# work better in institutional vs retail regimes.
+# 该指标可以用于交易策略的 **regime 筛选**：某些信号在机构或零售主导的 regime 中
+# 表现更好。
 
 # %%
 if "finra_volume" in df.columns:
@@ -709,7 +698,7 @@ if "finra_volume" in df.columns:
         )
     )
 
-    # FINRA share by hour (intraday pattern)
+    # 按小时统计 FINRA 占比，观察日内模式
     df_rth = df.filter((pl.col("timestamp").dt.hour() >= 10) & (pl.col("timestamp").dt.hour() < 16))
 
     hourly_finra = (
@@ -724,21 +713,21 @@ if "finra_volume" in df.columns:
         print(f"  {row['hour']:02d}:00: {row['avg_finra_share'] * 100:.1f}%")
 
 # %% [markdown]
-# ## 11. Spread: Liquidity Conditions
+# ## 11. Spread：流动性状态
 #
-# Spread fields capture bid-ask spread dynamics:
+# Spread 字段记录 bar 内 NBBO 价差范围：
 #
-# | Field | Meaning | Note |
+# | 字段 | 含义 | 说明 |
 # |-------|---------|------|
-# | `min_spread` | Minimum spread during bar | **0 = locked/crossed market** |
-# | `max_spread` | Maximum spread during bar | Widening indicates stress |
+# | `min_spread` | bar 内最小价差 | **0 表示 locked/crossed 市场** |
+# | `max_spread` | bar 内最大价差 | 扩大表示市场压力 |
 #
-# **min_spread = 0 is an anomaly indicator**, not "free liquidity." It signals
-# market stress where bid ≥ ask (locked or crossed market).
+# **min_spread = 0 是异常指标**，不是“免费流动性”。它表示 bid ≥ ask 的 locked 或
+# crossed 市场，反映市场压力。
 
 # %%
 if "min_spread" in df.columns:
-    # Spread statistics
+    # 价差统计量
     print("=== Spread Statistics ===")
     print(
         df.select(
@@ -748,7 +737,7 @@ if "min_spread" in df.columns:
         )
     )
 
-    # Spread by hour
+    # 按小时统计价差
     hourly_spread = (
         df_rth.with_columns(pl.col("timestamp").dt.hour().alias("hour"))
         .group_by("hour")
@@ -767,14 +756,14 @@ if "min_spread" in df.columns:
         )
 
 # %% [markdown]
-# ## 12. VWAP and Time-Weighted Prices
+# ## 12. VWAP 与时间加权报价
 #
-# | Field | Meaning |
+# | 字段 | 含义 |
 # |-------|---------|
-# | `vwap` | Volume-weighted average price (exchange trades) |
-# | `finra_vwap` | VWAP of off-exchange trades |
-# | `time_weight_bid` | Time-weighted average bid |
-# | `time_weight_ask` | Time-weighted average ask |
+# | `vwap` | 公开交易所成交的成交量加权均价 |
+# | `finra_vwap` | FINRA/TRF 报告成交的 VWAP |
+# | `time_weight_bid` | bar 内 NBBO bid 的时间加权均价 |
+# | `time_weight_ask` | bar 内 NBBO ask 的时间加权均价 |
 
 # %%
 vwap_cols = ["vwap", "finra_vwap", "time_weight_bid", "time_weight_ask"]
@@ -797,10 +786,10 @@ else:
     print("=== VWAP columns not present in this dataset ===")
 
 # %% [markdown]
-# ## 13. Visualizations: Single Day Deep Dive
+# ## 13. 可视化：单日深入分析
 
 # %%
-# Pick highest-volume symbol and day
+# 选择成交量最高的 symbol 和交易日
 vol_col = "total_volume" if "total_volume" in df.columns else "volume"
 
 top_symbol = (
@@ -830,12 +819,12 @@ df_day = (
 print(f"=== Deep Dive: {top_symbol} on {top_day} ({df_day.height:,} bars) ===")
 
 # %%
-# Multi-panel microstructure dashboard
+# 多面板微观结构 dashboard
 fig, axes = plt.subplots(nrows=5, ncols=1, figsize=(14, 12), sharex=True)
 
 ts = df_day["timestamp"].to_numpy()
 
-# Panel 1: Price
+# 面板 1：价格
 if "last_trade_price" in df_day.columns:
     axes[0].plot(ts, df_day["last_trade_price"].to_numpy(), label="Last Trade", linewidth=1)
 if "mid_price" in df_day.columns:
@@ -844,12 +833,12 @@ axes[0].set_ylabel("Price ($)")
 axes[0].legend(loc="upper left")
 axes[0].set_title(f"{top_symbol} - {top_day} - Microstructure Dashboard")
 
-# Panel 2: Spread
+# 面板 2：价差
 if "spread_bps" in df_day.columns:
     axes[1].fill_between(ts, df_day["spread_bps"].to_numpy(), color="orange", alpha=0.5)
     axes[1].set_ylabel("Spread (bps)")
 
-# Panel 3: Volume
+# 面板 3：成交量
 if "volume" in df_day.columns and "finra_volume" in df_day.columns:
     axes[2].bar(ts, df_day["volume"].to_numpy(), width=0.0005, label="Exchange", color="steelblue")
     axes[2].bar(
@@ -865,7 +854,7 @@ if "volume" in df_day.columns and "finra_volume" in df_day.columns:
     axes[2].set_yscale("log")
     axes[2].legend(loc="upper right")
 
-# Panel 4: OFI
+# 面板 4：OFI
 if "order_flow_imbalance" in df_day.columns:
     ofi = df_day["order_flow_imbalance"].to_numpy()
     colors = ["green" if x > 0 else "red" for x in ofi]
@@ -874,7 +863,7 @@ if "order_flow_imbalance" in df_day.columns:
     axes[3].axhline(y=0, color="gray", linestyle="--", alpha=0.5)
     axes[3].set_ylim(-1, 1)
 
-# Panel 5: Uptick ratio
+# 面板 5：Uptick ratio
 if "uptick_ratio" in df_day.columns:
     axes[4].plot(ts, df_day["uptick_ratio"].to_numpy(), color="green", alpha=0.7)
     axes[4].set_ylabel("Uptick Ratio")
@@ -885,19 +874,19 @@ if "uptick_ratio" in df_day.columns:
 plt.tight_layout()
 plt.show()
 
-# Clean up large arrays to free memory
+# 清理大型数组，释放内存
 del ts, fig, axes
 import gc
 
 gc.collect()
 
 # %% [markdown]
-# ## 14. Intraday Patterns
+# ## 14. 日内模式
 #
-# Key microstructure metrics show distinct patterns across the trading day.
+# 关键微观结构指标在一个交易日内呈现不同的模式。
 
 # %%
-# Compute hourly averages for RTH (9:30-16:00)
+# 计算 RTH 09:30–16:00 的小时均值
 df_rth_hours = (
     df.filter((pl.col("timestamp").dt.hour() >= 10) & (pl.col("timestamp").dt.hour() < 16))
     .with_columns(pl.col("timestamp").dt.hour().alias("hour"))
@@ -920,21 +909,21 @@ fig, axes = plt.subplots(2, 2, figsize=(14, 8))
 
 hours = df_rth_hours["hour"].to_numpy()
 
-# Spread pattern
+# 价差模式
 axes[0, 0].plot(hours, df_rth_hours["avg_spread"].to_numpy(), marker="o", color="orange")
 axes[0, 0].set_xlabel("Hour (ET)")
 axes[0, 0].set_ylabel("Spread (bps)")
 axes[0, 0].set_title("Average Spread by Hour")
 axes[0, 0].grid(True, alpha=0.3)
 
-# Volume pattern
+# 成交量模式
 axes[0, 1].bar(hours, df_rth_hours["total_volume"].to_numpy() / 1e9, color="steelblue")
 axes[0, 1].set_xlabel("Hour (ET)")
 axes[0, 1].set_ylabel("Volume (Billions)")
 axes[0, 1].set_title("Total Volume by Hour")
 axes[0, 1].grid(True, alpha=0.3)
 
-# FINRA share pattern
+# FINRA 占比模式
 if "finra_share" in df.columns:
     axes[1, 0].plot(
         hours, df_rth_hours["avg_finra_share"].to_numpy() * 100, marker="o", color="purple"
@@ -944,7 +933,7 @@ if "finra_share" in df.columns:
     axes[1, 0].set_title("Off-Exchange Activity by Hour")
     axes[1, 0].grid(True, alpha=0.3)
 
-# OFI volatility pattern
+# OFI 波动模式
 if "order_flow_imbalance" in df.columns:
     axes[1, 1].plot(hours, df_rth_hours["ofi_volatility"].to_numpy(), marker="o", color="green")
     axes[1, 1].set_xlabel("Hour (ET)")
@@ -957,107 +946,106 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# ## 15. Trading Mechanism Menu: Connecting Fields to Strategies
+# ## 15. 交易机制菜单：将字段与策略联系起来
 #
-# The microstructure fields in TAQ minute bars connect to specific trading mechanisms:
+# TAQ 分钟 bar 中的微观结构字段对应特定交易机制：
 #
-# ### Intraday Momentum / Trend Persistence
+# ### 日内动量 / 趋势持续
 #
-# **Features**: `order_flow_imbalance`, `uptick_ratio`, `trade_to_mid_vol_weight`
+# **特征**：`order_flow_imbalance`、`uptick_ratio`、`trade_to_mid_vol_weight`
 #
-# | Signal | Condition | Strategy |
-# |--------|-----------|----------|
-# | OFI > 0.3 for 5+ bars | Persistent buying | Follow momentum |
-# | Uptick ratio > 0.6 | Price trending up | Hold long positions |
-# | Positive pressure consistent | Aggressive buying | Continuation expected |
+# | 信号 | 条件 | 策略 |
+# |------|------|------|
+# | OFI 连续 5 个以上 bar > 0.3 | 持续买入 | 跟随动量 |
+# | Uptick ratio > 0.6 | 价格上行 | 保持多头仓位 |
+# | 正 pressure 持续 | 主动买入 | 预期价格延续 |
 #
-# ### Liquidity Shock / Spread Widening
+# ### 流动性冲击 / 价差扩大
 #
-# **Features**: `spread_bps`, `nbbo_quote_count`, `min_spread`
+# **特征**：`spread_bps`、`nbbo_quote_count`、`min_spread`
 #
-# | Signal | Condition | Strategy |
-# |--------|-----------|----------|
-# | Spread > 2× rolling mean | Liquidity withdrawal | Reduce position size |
-# | min_spread = 0 | Locked/crossed market | Fast market, pause trading |
-# | Quote count drop | Market makers stepping back | Increase execution urgency |
+# | 信号 | 条件 | 策略 |
+# |------|------|------|
+# | Spread > 滚动均值的 2 倍 | 流动性撤出 | 减小仓位规模 |
+# | min_spread = 0 | Locked/crossed 市场 | 快速市场，暂停交易 |
+# | Quote count 下降 | 做市商退出 | 提高执行紧迫度 |
 #
-# ### Hidden Liquidity / Institutional Regime
+# ### 隐藏流动性 / 机构 regime
 #
-# **Features**: `finra_share`, `finra_volume`
+# **特征**：`finra_share`、`finra_volume`
 #
-# | Signal | Condition | Strategy |
-# |--------|-----------|----------|
-# | FINRA share > 40% | Institutional activity | Larger moves possible |
-# | FINRA spike vs previous bars | Block trade | Watch for continuation |
-# | FINRA share < 20% | Retail-dominated | Mean reversion may work |
+# | 信号 | 条件 | 策略 |
+# |------|------|------|
+# | FINRA share > 40% | 机构活动 | 可能出现更大波动 |
+# | FINRA 较前几个 bar 激增 | 大宗交易 | 观察价格是否延续 |
+# | FINRA share < 20% | 零售主导 | 均值回归可能有效 |
 #
-# ### Mean Reversion / Exhaustion
+# ### 均值回归 / 买卖盘耗尽
 #
-# **Features**: `order_flow_imbalance` (extreme values)
+# **特征**：`order_flow_imbalance` 的极端值
 #
-# | Signal | Condition | Strategy |
-# |--------|-----------|----------|
-# | OFI > 0.7 | Extreme buying (exhaustion) | Fade the move |
-# | OFI < -0.7 | Extreme selling (capitulation) | Buy the dip |
+# | 信号 | 条件 | 策略 |
+# |------|------|------|
+# | OFI > 0.7 | 极端买入，买盘耗尽 | 反向操作 |
+# | OFI < -0.7 | 极端卖出，恐慌抛售 | 逢低买入 |
 #
-# > These mechanisms form the foundation for the **order flow reversal strategy**
-# > developed in Chapters 7-12, which transforms these raw fields into predictive
-# > alpha factors.
+# > 这些机制构成第 7–12 章所开发的**订单流反转策略**的基础。后续章节会将这些原始字段
+# > 转换为预测性 alpha factor。
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 核心要点
 #
-# ### Dataset Structure
+# ### 数据结构
 #
-# 1. **61 columns** organized into 7 families: identifiers, quote OHLC, trade OHLC,
-#    spread, volume, trade buckets, and pressure indicators
-# 2. **Continuous bars**: Rows exist for every minute 04:00-20:00 ET, even without trades
-# 3. **Null semantics**: Trade fields null = no trades (normal), quote fields never null
+# 1. **61 个字段**分为 7 类：标识字段、Quote OHLC、Trade OHLC、spread、volume、
+#    trade bucket 和 pressure 指标；
+# 2. **连续 bar**：美东时间 04:00–20:00 每分钟都有一行，即使没有成交；
+# 3. **空值语义**：Trade 字段为空表示没有成交，属于正常情况；Quote 字段不会为空。
 #
-# ### Quote vs Trade Fields
+# ### Quote 与 Trade 字段
 #
-# | Aspect | Quote Fields | Trade Fields |
+# | 维度 | Quote 字段 | Trade 字段 |
 # |--------|--------------|--------------|
-# | Source | NBBO updates | Actual executions |
-# | Null when | Never (carried forward) | No trades in bar |
-# | Examples | open_bid_price, close_ask_price | first_trade_price, vwap |
+# | 来源 | NBBO 状态及更新 | 实际成交 |
+# | 何时为空 | 不会，为空时以前值延续 | bar 内没有成交 |
+# | 示例 | open_bid_price、close_ask_price | first_trade_price、vwap |
 #
-# ### TAQ Field Families and Trading Mechanisms
+# ### TAQ 字段族与交易机制
 #
-# | Family | Key Fields | Trading Mechanism |
+# | 字段族 | 关键字段 | 交易机制 |
 # |--------|------------|-------------------|
-# | **Trade Buckets** | trade_at_bid/ask | Aggressor direction → OFI |
-# | **Tick Direction** | uptick/downtick_volume | Trade-level momentum |
-# | **Pressure** | trade_to_mid_vol_weight | Directional intensity |
-# | **FINRA** | finra_volume | Institutional activity |
-# | **Spread** | min/max_spread | Liquidity conditions |
+# | **Trade Buckets** | trade_at_bid/ask | 主动方方向 → OFI |
+# | **Tick Direction** | uptick/downtick_volume | 逐笔成交动量 |
+# | **Pressure** | trade_to_mid_vol_weight | 方向强度 |
+# | **FINRA** | finra_volume | 机构活动 |
+# | **Spread** | min/max_spread | 流动性状态 |
 #
-# ### Key Microstructure Insights
+# ### 关键微观结构结论
 #
-# 1. **Order Flow Imbalance** (OFI): Measures aggressor direction (-1 to +1)
-#    - Persistent OFI predicts short-term momentum
-#    - Extreme OFI (>0.7 or <-0.7) signals potential reversal
-# 2. **FINRA Share**: ~45% of volume is off-exchange (institutional activity)
-# 3. **Spread Dynamics**: Wider at open/close, tightest midday
-# 4. **Locked Markets**: min_spread=0 indicates stress (rare but important)
+# 1. **Order Flow Imbalance（OFI）**：衡量主动方方向，取值范围为 -1 至 +1；
+#    - 持续 OFI 可以预测短期动量；
+#    - 极端 OFI（>0.7 或 <-0.7）表示可能发生反转。
+# 2. **FINRA 占比**：约 45% 的成交量来自场外，反映机构活动；
+# 3. **价差动态**：开盘和收盘时较宽，午间最窄；
+# 4. **Locked 市场**：`min_spread=0` 表示市场压力，罕见但重要。
 #
-# ### Why AlgoSeek TAQ is Valuable
+# ### AlgoSeek TAQ 的价值
 #
-# - **Pre-computed from tick data**: Saves significant processing time
-# - **Rich semantics**: Goes beyond OHLCV with aggressor, pressure, FINRA fields
-# - **ML-ready**: Fields can be used directly as features or as building blocks
+# - **由逐笔数据预先计算**：节省大量处理时间；
+# - **语义丰富**：在 OHLCV 之外提供主动方、pressure 和 FINRA 字段；
+# - **适用于机器学习**：字段可以直接作为特征，也可以作为特征构造的基础。
 #
-# ### Chapter 3 vs Chapter 8 Scope
+# ### 第 3 章与第 8 章的范围
 #
-# | This Notebook (Ch3) | Chapter 8 Notebooks |
+# | 本 Notebook（第 3 章） | 第 8 章 Notebook |
 # |---------------------|---------------------|
-# | Understand field meanings | Engineer predictive alpha factors |
-# | Data quality and semantics | Kyle's Lambda, Amihud, VPIN |
-# | Trading mechanisms explained | Feature selection and orthogonalization |
+# | 理解字段含义 | 构造预测性 alpha factor |
+# | 数据质量与语义 | Kyle's Lambda、Amihud、VPIN |
+# | 解释交易机制 | 特征选择与正交化 |
 #
-# ### Next Steps
+# ### 后续内容
 #
-# - **Ch3 `11_algoseek_taq_eda`**: TAQ tick-level data exploration
-# - **Ch8 `microstructure_features.py`**: Engineer alpha factors (Kyle's Lambda, VPIN)
-# - **Ch9**: Evaluate feature predictive power
-# - **Ch12**: Build ML models using microstructure features
+# - **第 3 章 `11_algoseek_taq_eda`**：探索 TAQ 逐笔数据；
+# - **第 8 章 `microstructure_features.py`**：构造 Kyle's Lambda、VPIN 等 alpha factor；
+# - **第 9 章**：评估特征预测能力；
+# - **第 12 章**：使用微观结构特征构建机器学习模型。

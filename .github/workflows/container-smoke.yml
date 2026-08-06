@@ -1,22 +1,20 @@
-# ML4T 3rd Edition — Container first-contact smoke (Phase 2b)
+# ML4T 第 3 版容器首次使用 smoke（Phase 2b）
 #
-# Runs the reader's ACTUAL first command through docker compose, in the reader's
-# real image, and proves the free-data download can write to /data. This is the
-# only layer that catches compose/mount/env regressions like #361 (the `/data`
-# read-only mount) — a unit test can't, because it never composes the container.
+# 在读者实际使用的镜像中，通过 Docker Compose 运行读者的真实首条命令，并验证免费数据
+# 下载可以写入 /data。这是唯一能够捕获 #361 一类 Compose、mount 或 env 回归的层，
+# 例如 `/data` 被只读挂载；单元测试不会启动完整容器，因此无法发现该问题。
 #
-# Cost control: the ml4t image is ~12 GB, so per-PR we run this ONLY when the
-# compose/env surface changes (docker-compose.yml, envs/**). The download-script
-# *logic* is covered deterministically by the native `test-unit` job on every PR
-# (tests/test_download_helpers.py et al.) and the static mount contract by
-# tests/test_compose_mounts.py — neither needs the image. The weekly run exercises
-# the full path regardless and files an issue if the reader's first contact breaks.
+# 成本控制：ml4t 镜像约 12 GB，因此每个 PR 只在 Compose/env surface 发生变化时运行，
+# 即 docker-compose.yml 或 envs/**。下载脚本逻辑由每个 PR 的宿主机 `test-unit` job
+# 确定性覆盖，例如 tests/test_download_helpers.py；静态挂载契约由
+# tests/test_compose_mounts.py 覆盖，两者都不需要镜像。每周流程无条件测试完整路径；
+# 若读者首次使用流程中断，则创建 issue。
 
 name: Container Smoke
 
 on:
   schedule:
-    - cron: '0 6 * * 1'   # Monday 06:00 UTC
+    - cron: '0 6 * * 1'   # UTC 周一 06:00
   pull_request:
     branches: [main]
     paths:
@@ -40,28 +38,26 @@ jobs:
       - name: First-contact download in the composed container
         id: smoke
         env:
-          # Point the compose data mount at a workspace dir we own, so we can
-          # assert the downloaded files actually land on the host side of the
-          # bind mount (proves the mount is writable AND correctly wired).
+          # 将 Compose 数据挂载指向当前 workspace 可控目录，以验证下载文件确实落在 bind
+          # mount 的宿主机一侧，从而同时证明挂载可写且接线正确。
           ML4T_DATA_PATH: ${{ github.workspace }}/_smoke_data
         run: |
           set -o pipefail
           mkdir -p "$ML4T_DATA_PATH"
 
-          # The reader's real first command, scoped to a single symbol so the
-          # pull is tiny. --user root mirrors the documented in-container
-          # download invocation and still fails hard on a read-only mount (even
-          # root cannot write to a `:ro` bind), so this catches the #361 class.
+          # 读者的真实首条命令。限制为一个 symbol，使拉取量保持很小。--user root 与文档中的
+          # 容器内下载命令一致；即使 root 也无法写入 `:ro` bind，因此只读挂载仍会明确失败，
+          # 可以捕获 #361 类问题。
           docker compose run --rm --user root ml4t \
             python data/etfs/market/download.py --symbol SPY 2>&1 | tee smoke.log
 
           echo "----- assertions -----"
-          # 1. No read-only-mount failure (the #361 signature).
+          # 1. 不出现只读挂载失败，即 #361 特征。
           if grep -qi "Read-only file system" smoke.log; then
             echo "FAIL: container hit a read-only /data mount (#361 regression)"
             exit 1
           fi
-          # 2. The download actually populated the host side of the /data mount.
+          # 2. 下载确实写入 /data 挂载的宿主机一侧。
           out="$ML4T_DATA_PATH/etfs/market/etf_universe.parquet"
           if [ ! -f "$out" ]; then
             echo "FAIL: expected $out on the host mount, but it is missing"

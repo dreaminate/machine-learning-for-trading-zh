@@ -1,21 +1,20 @@
-"""Shared causal inference utilities for Ch15 notebooks and case study DML.
+"""供第 15 章 notebook 和案例 DML 共用的因果推断工具。
 
-Provides:
-- block_permute(): Block permutation preserving autocorrelation
-- manual_dml_timeseries(): Walk-forward DML with embargo
-- run_dml_analysis(): Full DML pipeline (naive + DML + refutation)
+提供以下接口：
+- block_permute()：保留自相关结构的分块置换
+- manual_dml_timeseries()：带 embargo 的 walk-forward DML
+- run_dml_analysis()：完整 DML 流水线（naive + DML + refutation）
 
-Used by teaching notebooks (02-04, 07) and case study 09_causal_dml.py.
+供教学 notebook（02 至 04、07）和案例 09_causal_dml.py 使用。
 """
 
 from __future__ import annotations
 
 import os
 
-# Pin OpenMP threading before sklearn imports — HistGradientBoostingRegressor
-# uses OMP-parallel histogram construction whose floating-point reduction order
-# is non-deterministic across threads. With OMP_NUM_THREADS=1 the placebo loop
-# is bit-reproducible across runs at the same seed/spec/data.
+# 在导入 sklearn 前固定 OpenMP 线程数。HistGradientBoostingRegressor 使用 OMP
+# 并行构建直方图，浮点归约顺序会随线程而变化，因而结果不完全确定。设置
+# OMP_NUM_THREADS=1 后，在相同 seed、spec 和数据下，placebo 循环可实现位级复现
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 import time
@@ -32,19 +31,19 @@ from utils.modeling import RANDOM_SEED, seed_everything
 
 
 def embargo_from_buffer(label_buffer: str) -> int:
-    """Convert a label buffer string to an integer embargo period count.
+    """将 label buffer 字符串转换为整数 embargo 期数。
 
-    Supports all pandas duration units (D, H/h, M, T/min).
-    Returns the number of observation periods to skip between train and test.
+    支持 pandas 的时间长度单位 D、H/h、M、T/min。返回训练集与测试集之间
+    需要跳过的观测期数。
 
-    Bar-frequency assumptions baked into the conversion:
-    - D: one period per `value` days (e.g. "5D" → 5)
-    - H/h: the buffer is interpreted as the bar cadence; the result is the
-      number of `value`-hour bars in one trading day (24 // value), so "8H"
-      → 3 bars (a one-day embargo on 8-hour bars)
-    - M: `value` months × 21 trading days
-    - T/min: the buffer is the cadence; the result is the bars in 15 minutes
-      (`value` // 15), assuming 15-minute base bars
+    转换内置以下 bar 频率假设：
+    - D：每 `value` 天计一期，例如 "5D" 对应 5
+    - H/h：将 buffer 解释为 bar 间隔，结果为一个交易日内 `value` 小时 bar 的
+      数量（24 // value）；因此 "8H" 对应 3 根 bar，即在 8 小时 bar 上留出一天
+      embargo
+    - M：`value` 个月 × 21 个交易日
+    - T/min：将 buffer 解释为 bar 间隔；假设基础数据为 15 分钟 bar，结果为
+      15 分钟内的 bar 数（`value` // 15）
     """
     import re
 
@@ -65,24 +64,24 @@ def embargo_from_buffer(label_buffer: str) -> int:
 def block_permute(
     arr: np.ndarray, block_size: int, rng: np.random.Generator | None = None
 ) -> np.ndarray:
-    """Permute array in blocks to preserve autocorrelation structure.
+    """按块置换数组，以保留自相关结构。
 
-    Essential for refutation tests on time series data. Random permutation
-    destroys autocorrelation, making placebo tests too easy to pass.
+    该处理适用于时间序列 refutation test。完全随机置换会破坏自相关结构，
+    使 placebo test 过于容易通过。
 
-    Parameters
-    ----------
+    参数
+    ----
     arr : array-like
-        Array to permute.
+        待置换数组。
     block_size : int
-        Size of blocks to preserve.
+        需要保留的块大小。
     rng : np.random.Generator, optional
-        Random number generator for reproducibility.
+        随机数生成器，用于保证可复现性。
 
-    Returns
-    -------
+    返回
+    ----
     np.ndarray
-        Block-permuted array.
+        完成分块置换的数组。
     """
     arr = np.asarray(arr)
     n = len(arr)
@@ -100,7 +99,7 @@ def block_permute(
         start = idx * block_size
         result.append(arr[start : start + block_size])
 
-    # Handle remainder
+    # 处理不足一个完整块的尾部样本
     remainder_start = n_blocks * block_size
     if remainder_start < n:
         result.append(arr[remainder_start:])
@@ -119,44 +118,45 @@ def manual_dml_timeseries(
     return_residuals: bool = False,
     hac_maxlags: int | None = None,
 ) -> dict:
-    """Walk-forward DML with embargo for temporal data.
+    """对时序数据执行带 embargo 的 walk-forward DML。
 
-    Follows Chernozhukov et al. (2017) and de Prado (2018):
-    1. Split data into K temporal folds (not random)
-    2. For each fold, train on earlier data, predict on later
-    3. Embargo gap between train and test prevents autocorrelation leakage
-    4. HAC standard errors account for residual autocorrelation
+    依据 Chernozhukov 等（2017）和 de Prado（2018）：
+    1. 按时间将数据划分为 K 个 fold，而非随机划分
+    2. 每个 fold 使用较早数据训练，对较晚数据预测
+    3. 在训练集与测试集之间设置 embargo，防止自相关造成泄漏
+    4. 使用 HAC 标准误处理残差自相关
 
-    Parameters
-    ----------
+    参数
+    ----
     Y : array
-        Outcome variable.
+        结果变量。
     T : array
-        Treatment variable.
+        处理变量。
     X : array
-        Confounder matrix.
+        混杂变量矩阵。
     n_folds : int
-        Number of temporal folds.
+        时序 fold 数量。
     embargo : int
-        Gap periods between train and test sets.
+        训练集与测试集之间的间隔期数。
     model_y, model_t : sklearn estimator, optional
-        Nuisance models for E[Y|X] and E[T|X].
+        分别估计 E[Y|X] 和 E[T|X] 的 nuisance model。
     return_residuals : bool
-        If True, include residual arrays in result dict.
+        为 True 时，在结果字典中包含残差数组。
     hac_maxlags : int or None
-        HAC (Newey-West) bandwidth. If None, uses cube-root rule: max(1, int(n**(1/3))).
+        HAC（Newey-West）带宽。为 None 时使用立方根规则：
+        max(1, int(n**(1/3)))。
 
-    Returns
-    -------
+    返回
+    ----
     dict
-        Keys: theta, se_iid, se_hac, t_stat_iid, t_stat_hac, p_value_hac,
-        n_obs, hac_maxlags. If return_residuals: also Y_res, T_res.
+        包含 theta、se_iid、se_hac、t_stat_iid、t_stat_hac、p_value_hac、
+        n_obs、hac_maxlags。return_residuals=True 时另含 Y_res、T_res。
     """
     seed_everything(RANDOM_SEED)
 
     n = len(Y)
 
-    # Initialize residual arrays
+    # 初始化残差数组
     Y_res = np.full(n, np.nan)
     T_res = np.full(n, np.nan)
 
@@ -176,7 +176,7 @@ def manual_dml_timeseries(
         if len(train_idx) < 50 or len(test_idx) < 10:
             continue
 
-        # Fit nuisance models on training data (clone to avoid mutation)
+        # 在训练数据上拟合 nuisance model；通过 clone 避免修改原模型
         from sklearn.base import clone
 
         _default_y = HistGradientBoostingRegressor(max_iter=50, max_depth=3, random_state=42)
@@ -190,7 +190,7 @@ def manual_dml_timeseries(
         Y_res[test_idx] = Y[test_idx] - my.predict(X[test_idx])
         T_res[test_idx] = T[test_idx] - mt.predict(X[test_idx])
 
-    # Drop observations without residuals
+    # 删除没有残差的观测
     valid = ~np.isnan(Y_res) & ~np.isnan(T_res)
     Y_v = Y_res[valid]
     T_v = T_res[valid]
@@ -212,9 +212,9 @@ def manual_dml_timeseries(
             empty["T_res"] = T_res
         return empty
 
-    # Final stage: Y_res = alpha + theta * T_res + epsilon
-    # Must include intercept: cross-fitting residuals may have non-zero mean
-    # when training data varies across folds (expanding window).
+    # 最终阶段：Y_res = alpha + theta * T_res + epsilon
+    # 必须包含截距项。采用 expanding window 时，各 fold 训练数据不同，
+    # cross-fitting 残差的均值可能不为零
     if hac_maxlags is None:
         hac_maxlags = max(1, int(n_valid ** (1 / 3)))
 
@@ -222,17 +222,17 @@ def manual_dml_timeseries(
     ols_iid = OLS(Y_v, T_const).fit()
     theta = ols_iid.params[1]
 
-    # HC0 standard error
+    # HC0 标准误
     se_iid = np.sqrt(ols_iid.cov_HC0[1, 1])
 
-    # HAC (Newey-West) standard error with frequency-adaptive bandwidth
+    # 使用随频率调整带宽的 HAC（Newey-West）标准误
     se_hac = se_iid
     try:
         ols_hac = OLS(Y_v, T_const).fit(cov_type="HAC", cov_kwds={"maxlags": hac_maxlags})
         cov = ols_hac.cov_params()
         se_hac = np.sqrt(cov.iloc[1, 1] if hasattr(cov, "iloc") else cov[1, 1])
     except Exception:
-        pass  # Fall back to HC0 standard errors on numerical failure
+        pass  # 数值计算失败时回退到 HC0 标准误
 
     t_stat_hac = theta / se_hac if se_hac > 0 else np.nan
     p_value_hac = (
@@ -263,12 +263,11 @@ REFUTATION_ALPHA = 0.05
 
 
 def classify_refutation(empirical_p: float) -> str:
-    """Binary pass/fail of the block-permutation refutation test at 5 %.
+    """按 5% 阈值给出分块置换 refutation test 的二元通过或失败结果。
 
-    Returns "Passes" if the empirical placebo p-value is below 5 %
-    (the observed effect cannot be reproduced by permutation in
-    most placebo runs); "Fails" otherwise. Always read the raw
-    `empirical_p` alongside the label.
+    经验 placebo p-value 低于 5% 时返回 "Passes"，表示大多数 placebo 运行
+    无法通过置换复现观测效应；否则返回 "Fails"。解读标签时必须同时查看原始
+    `empirical_p`。
     """
     return "Passes" if empirical_p < REFUTATION_ALPHA else "Fails"
 
@@ -285,40 +284,40 @@ def run_dml_analysis(
     seed: int = 42,
     hac_maxlags: int | None = None,
 ) -> dict:
-    """Full DML analysis pipeline: naive OLS, DML, and refutation tests.
+    """执行完整 DML 分析流水线：naive OLS、DML 和 refutation test。
 
-    Parameters
-    ----------
+    参数
+    ----
     df : pd.DataFrame
-        Analysis dataset sorted by time.
+        已按时间排序的分析数据集。
     treatment_col : str
-        Treatment variable column name.
+        处理变量列名。
     outcome_col : str
-        Outcome variable column name.
+        结果变量列名。
     confounder_cols : list[str]
-        Confounder column names.
+        混杂变量列名。
     n_folds : int
-        Number of walk-forward CV folds.
+        walk-forward CV 的 fold 数量。
     embargo : int
-        Gap periods between train and test.
+        训练集与测试集之间的间隔期数。
     n_placebo : int
-        Number of block permutation replications.
+        分块置换重复次数。
     block_size : int
-        Block size for permutation test.
+        置换检验的块大小。
     seed : int
-        Random seed.
+        随机种子。
     hac_maxlags : int or None
-        HAC bandwidth. If None, uses cube-root rule.
+        HAC 带宽。为 None 时使用立方根规则。
 
-    Returns
-    -------
+    返回
+    ----
     dict
-        Comprehensive results with keys: naive_effect, dml_result,
+        完整结果，包含 naive_effect、dml_result、
         confounding_bias, confounding_bias_pct, refutation (z_score,
         empirical_p, placebo_mean, placebo_std, placebo_effects,
         refutation_class), p_value_hac, hac_maxlags, and n_obs.
     """
-    # Input validation
+    # 输入校验
     n = len(df)
     min_rows = (n_folds + 1) * 50 + n_folds * embargo
     if n < min_rows:
@@ -339,12 +338,12 @@ def run_dml_analysis(
     Y = df[outcome_col].values
     X = df[confounder_cols].values
 
-    # Naive OLS
+    # 朴素 OLS
     T_const = np.column_stack([np.ones(len(T)), T])
     naive_coef = np.linalg.lstsq(T_const, Y, rcond=None)[0]
     naive_effect = naive_coef[1]
 
-    # DML estimate
+    # DML 估计
     dml = manual_dml_timeseries(
         Y,
         T,
@@ -355,12 +354,12 @@ def run_dml_analysis(
         hac_maxlags=hac_maxlags,
     )
 
-    # Confounding bias
+    # 混杂偏差
     dml_effect = dml["theta"]
     bias = naive_effect - dml_effect
     bias_pct = bias / abs(dml_effect) * 100 if dml_effect != 0 else 0.0
 
-    # Block permutation refutation
+    # 分块置换 refutation test
     placebo_effects = []
     for _ in range(n_placebo):
         T_perm = block_permute(T, block_size, rng=rng)
@@ -407,7 +406,7 @@ def run_dml_analysis(
 
 
 def format_dml_summary(results: dict) -> str:
-    """Format DML analysis results for display."""
+    """将 DML 分析结果整理为便于展示的文本。"""
     dml = results["dml_result"]
     p_hac = results.get("p_value_hac", dml.get("p_value_hac", np.nan))
     hac_lags = results.get("hac_maxlags", dml.get("hac_maxlags", "?"))
@@ -445,7 +444,7 @@ def format_dml_summary(results: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Registry integration
+# Registry 接入
 # ---------------------------------------------------------------------------
 
 
@@ -464,21 +463,17 @@ def register_causal_run(
     started_at: str | None = None,
     elapsed_s: float | None = None,
 ) -> str:
-    """Register a causal DML run in the dedicated `causal_runs` table.
+    """将因果 DML 运行登记到专用的 `causal_runs` 表。
 
-    Causal DML estimates a treatment effect rather than a cross-sectional
-    score, so it lives in its own table — distinct from `training_runs`,
-    `prediction_sets`, and `prediction_metrics` which serve predictive
-    families. The `predictions` argument (per-row residuals + ATE) is
-    accepted for backward compatibility but no longer persisted: it has
-    no downstream readers, and re-running the case study notebook is the
-    canonical way to regenerate diagnostics.
+    因果 DML 估计的是处理效应，而不是截面分数，因此使用独立数据表，与服务于
+    预测模型族的 `training_runs`、`prediction_sets`、`prediction_metrics`
+    分开。为保持向后兼容，函数仍接受 `predictions` 参数，即逐行残差与 ATE，
+    但不再持久化：下游没有读取方，需要诊断结果时应重新运行案例 notebook。
     """
     import json
 
-    # Alias the registration helper to avoid shadowing this wrapper's own name —
-    # a future refactor that hoists this import to module level would otherwise
-    # turn the call below into infinite recursion.
+    # 为登记辅助函数设置别名，避免与当前包装函数同名。若未来重构将该导入提升
+    # 到模块级而不设别名，下方调用会形成无限递归
     from case_studies.utils.registry.registration import (
         register_causal_run as _register_causal_run,
     )
@@ -504,9 +499,8 @@ def register_causal_run(
     )
     causal_hash = training_hash_from_spec(spec)
 
-    # Preserve NULLs for unknown p-values rather than silently coercing them
-    # to 1.0 — a HAC p-value that underflows to exactly 0.0 is a strongly
-    # significant result, and ``or 1.0`` would flip its meaning.
+    # 未知 p-value 保留为 NULL，不静默转成 1.0。HAC p-value 下溢为精确的 0.0
+    # 表示结果高度显著，使用 ``or 1.0`` 会完全颠倒其含义
     p_value_hac = results.get("p_value_hac")
     refutation_p = ref.get("empirical_p")
 

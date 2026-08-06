@@ -1,31 +1,29 @@
-"""Custom exceptions for ML4T data infrastructure.
+"""ML4T 数据基础设施的自定义异常。
 
-Provides clear, actionable error messages when data is missing or unavailable.
-All exceptions point readers to the appropriate documentation.
+数据缺失或不可用时提供清晰错误信息，并将读者引导到对应文档。
 """
 
 from pathlib import Path
 
 
 class DataNotFoundError(FileNotFoundError):
-    """Raised when a required dataset is not found.
+    """找不到必需数据集时抛出。
 
-    Provides clear instructions for obtaining the missing data.
+    异常信息包含获取缺失数据的明确步骤。
 
-    Args:
-        dataset_name: Human-readable name of the dataset (e.g., "ETF Universe")
-        path: Path where the data was expected
-        download_script: Name of the download script (e.g., "yfinance_etfs.py")
-        requires_api_key: Name of required API key if applicable
-        instructions: Custom multi-line instructions (overrides download_script template)
-        download_url: Hosted-download URL (e.g., AlgoSeek S3 bucket)
-        derivation_notebook: Path/stem of a notebook that derives this dataset,
-            for derived datasets where readers may want to follow the computation
-        readme: Repo-relative path to the dataset's local README with full
-            download instructions (e.g., "data/equities/fundamentals/README.md").
-            Falls back to "data/README.md" when not set.
+    参数：
+        dataset_name: 便于阅读的数据集名称，例如 ``"ETF Universe"``。
+        path: 预期数据路径。
+        download_script: 下载脚本名称，例如 ``"yfinance_etfs.py"``。
+        requires_api_key: 如适用，所需 API key 的名称。
+        instructions: 自定义多行说明，会覆盖 download_script 模板。
+        download_url: 托管下载 URL，例如 AlgoSeek S3 bucket。
+        derivation_notebook: 派生该数据集的 notebook 路径或 stem，供读者跟随计算。
+        readme: 包含完整下载说明的数据集本地 README 仓库相对路径，例如
+            ``"data/equities/fundamentals/README.md"``；未设置时回退到
+            ``"data/README.md"``。
 
-    Example:
+    示例：
         >>> raise DataNotFoundError(
         ...     dataset_name="ETF Universe",
         ...     path=Path("/data/etfs/market/etf_universe.parquet"),
@@ -116,15 +114,14 @@ class DataNotFoundError(FileNotFoundError):
 
 
 class DownloadError(RuntimeError):
-    """Raised when a data download fails.
+    """数据下载失败时抛出。
 
-    Used by download scripts to provide clear failure messages instead of
-    silently succeeding with empty or incomplete data.
+    下载脚本使用该异常给出明确失败信息，避免以空数据或不完整数据静默成功。
 
-    Args:
-        dataset_name: Human-readable name of the dataset
-        reason: Explanation of why the download failed
-        suggestion: Optional suggestion for resolving the issue
+    参数：
+        dataset_name: 便于阅读的数据集名称。
+        reason: 下载失败原因。
+        suggestion: 可选解决建议。
     """
 
     def __init__(
@@ -170,14 +167,14 @@ class DownloadError(RuntimeError):
 
 
 class MissingDependencyError(ImportError):
-    """Raised when a required dependency is not installed.
+    """未安装必需依赖时抛出。
 
-    Provides clear installation instructions.
+    异常信息包含明确安装步骤。
 
-    Args:
-        package: Name of the missing package
-        install_command: Command to install the package
-        purpose: What the package is needed for
+    参数：
+        package: 缺失 package 名称。
+        install_command: 安装命令。
+        purpose: 该 package 的用途。
     """
 
     def __init__(

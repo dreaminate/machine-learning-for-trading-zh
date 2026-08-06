@@ -1,13 +1,12 @@
-"""Phase 4 — coverage ratchet: every free dataset keeps a live drift smoke.
+"""阶段 4：coverage ratchet，确保每个免费数据集都有在线漂移冒烟测试。
 
-Phase 1 keeps ``download_all.py``'s registry in lock-step with the on-disk
-scripts. Phase 3 adds a live external drift smoke per free source. This test
-welds the two together so coverage can't rot as later beats ship more datasets:
-a newly shipped free dataset must appear in the free-tier list (Phase 1) *and*
-carry a drift test (Phase 3), or CI fails on the PR that adds it.
+阶段 1 保证 ``download_all.py`` 的 registry 与磁盘脚本同步，阶段 3 为每个免费数据源
+增加在线外部漂移测试。本文件把两者连接起来，防止后续新增数据集时覆盖率退化：新发布
+的免费数据集必须同时进入免费层清单（阶段 1）并提供漂移测试（阶段 3），否则新增它的
+PR 会在 CI 中失败。
 
-Deterministic and network-free — it only introspects test modules and the
-download registry, so it runs in the fast per-PR ``test-unit`` job.
+测试确定且不访问网络，只检查测试模块和下载 registry，因此可在每个 PR 的快速
+``test-unit`` job 中运行。
 """
 
 from __future__ import annotations
@@ -15,9 +14,8 @@ from __future__ import annotations
 import tests.test_external_drift as drift
 from tests.test_download_scripts_registry import DATA_DIR, FREE_TIER_SCRIPTS
 
-# Maps each free-tier download script (the Phase 1 SSOT) to the drift-source key
-# it must be smoke-tested under in tests/test_external_drift.py. Keep this in
-# lock-step with FREE_TIER_SCRIPTS — the tests below fail loudly if it drifts.
+# 将每个免费层下载脚本（阶段 1 的 SSOT）映射到 ``tests/test_external_drift.py`` 中
+# 对应的漂移源键。该映射必须与 FREE_TIER_SCRIPTS 同步；发生偏离时下方测试会明确失败。
 FREE_SCRIPT_TO_DRIFT_SOURCE = {
     "etfs/market/download.py": "etf",
     "crypto/market/download.py": "crypto",
@@ -38,11 +36,10 @@ def _drift_test_names() -> set[str]:
 
 
 def test_every_free_script_is_mapped_to_a_drift_source():
-    """A new free dataset can't ship without declaring its drift source.
+    """新增免费数据集必须声明对应漂移源后才能发布。
 
-    When a later beat adds a free dataset to FREE_TIER_SCRIPTS, this fails until
-    the author maps it here (which in turn forces a DRIFT_SOURCES entry and a
-    drift test via the checks below).
+    后续向 ``FREE_TIER_SCRIPTS`` 添加免费数据集时，本测试会持续失败，直到在此完成
+    映射；下方检查还会进一步要求 ``DRIFT_SOURCES`` 条目和漂移测试。
     """
     mapped = set(FREE_SCRIPT_TO_DRIFT_SOURCE)
     free = set(FREE_TIER_SCRIPTS)
@@ -59,13 +56,13 @@ def test_every_free_script_is_mapped_to_a_drift_source():
 
 
 def test_mapped_scripts_exist_on_disk():
-    """Every mapped free script resolves to a real file (catches a rename)."""
+    """每个已映射的免费脚本都必须对应真实文件，用于捕获重命名。"""
     missing = [rel for rel in FREE_SCRIPT_TO_DRIFT_SOURCE if not (DATA_DIR / rel).is_file()]
     assert not missing, f"mapped free-tier scripts missing on disk: {missing}"
 
 
 def test_drift_sources_match_mapping():
-    """``DRIFT_SOURCES`` and the free-script mapping are bidirectionally consistent."""
+    """``DRIFT_SOURCES`` 与免费脚本映射必须双向一致。"""
     declared = set(drift.DRIFT_SOURCES)
     mapped = set(FREE_SCRIPT_TO_DRIFT_SOURCE.values())
     assert declared == mapped, (
@@ -75,7 +72,7 @@ def test_drift_sources_match_mapping():
 
 
 def test_every_drift_source_has_a_test():
-    """Each declared drift source is backed by a ``test_<source>*`` function."""
+    """每个已声明漂移源都必须有对应的 ``test_<source>*`` 函数。"""
     names = _drift_test_names()
     for source in drift.DRIFT_SOURCES:
         assert any(n.startswith(f"test_{source}") for n in names), (

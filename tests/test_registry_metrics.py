@@ -1,28 +1,21 @@
-"""Tests for case_studies/utils/registry/metrics.py — prediction metric aggregation.
+"""测试 case_studies/utils/registry/metrics.py 的预测指标聚合。
 
-The critical contract this pins is the *classification IC rule*: when
-``task_type='classification'``, IC is computed against the continuous
-return column named by ``eval_col``, never against the binary label.
-Computing IC against the binary label degenerates to ``2·(AUC − 0.5)``
-and is not a valid Spearman rank correlation against returns — the April
-classification IC backfill was needed precisely because this was wrong.
+核心契约是分类任务的 IC 规则：``task_type='classification'`` 时，IC 必须针对
+``eval_col`` 指定的连续收益列计算，绝不能针对二元 label。对二元 label 计算 IC 会退化为
+``2·(AUC − 0.5)``，并不是预测分数与收益之间有效的 Spearman 秩相关；此前分类 IC 回填
+正是为修复这一问题。
 
-These tests lock in:
+测试固定以下行为：
 
-- Regression path: IC is cross-sectional rank correlation of y_score
-  vs y_true (continuous); RMSE / MAE are computed on valid pairs.
-- Classification path: IC uses ``eval_col`` (continuous return), and
-  AUC / log_loss / accuracy use the binary ``y_true_col``.
-- Classification IC on y_score + y_ret equals the regression IC on the
-  same y_score + y_ret — i.e., the classification branch does not
-  silently fall back to using the binary label for IC.
-- Missing ``eval_col`` (or a column that isn't on the DataFrame) raises
-  loudly rather than silently collapsing to AUC-disguised-as-IC.
-- Headline aggregation: ``ic_mean`` = mean across folds, ``ic_t`` =
-  Newey-West-free pooled t, ``pct_positive`` = fraction of folds with
-  IC > 0, ``n_folds`` = count, ``task_type`` = 'classification' for classification.
+- 回归路径：IC 为 y_score 与连续 y_true 的横截面秩相关；RMSE、MAE 基于有效配对计算；
+- 分类路径：IC 使用连续收益 ``eval_col``，AUC、log_loss、accuracy 使用二元 ``y_true_col``；
+- 同一 y_score 与 y_ret 上，分类 IC 应等于回归 IC，证明分类分支未静默回退到二元 label；
+- 缺少 ``eval_col`` 或字段不在 DataFrame 时必须明确报错，不能静默退化成伪装为 IC 的 AUC；
+- 汇总口径：``ic_mean`` 为 fold 均值，``ic_t`` 为未做 Newey-West 调整的 pooled t，
+  ``pct_positive`` 为 IC > 0 的 fold 占比，``n_folds`` 为 fold 数，分类任务的
+  ``task_type`` 为 'classification'。
 
-All fixtures are hermetic — no real data, no setup.yaml.
+全部 fixture 完全隔离，不使用真实数据或 setup.yaml。
 """
 
 from __future__ import annotations
@@ -36,13 +29,13 @@ import pytest
 from case_studies.utils.registry.metrics import compute_prediction_fold_metrics
 
 # -----------------------------------------------------------------------------
-# Fixtures
+# 测试夹具
 # -----------------------------------------------------------------------------
 
 
 @pytest.fixture(scope="module")
 def regression_predictions() -> pl.DataFrame:
-    """2 folds × 10 dates × 10 entities with y_score ≈ y_true (high IC)."""
+    """2 个 fold × 10 个日期 × 10 个实体，y_score 约等于 y_true，因此 IC 较高。"""
     rng = np.random.default_rng(0)
     rows = []
     for fold in (0, 1):
@@ -64,13 +57,12 @@ def regression_predictions() -> pl.DataFrame:
 
 @pytest.fixture(scope="module")
 def classification_predictions(regression_predictions) -> pl.DataFrame:
-    """Classification variant: y_true is the sign of the continuous return.
+    """分类变体：y_true 为连续收益的符号。
 
-    - ``y_ret`` preserves the continuous return (the eval_col target)
-    - ``y_true`` is the binary label (1 if return > 0)
-    - ``y_score`` is a probability-style score from a logistic squash of
-      the original continuous score, so it is still monotone in the
-      continuous return
+    - ``y_ret`` 保留连续收益，作为 ``eval_col`` 目标；
+    - ``y_true`` 是二元标签，收益大于 0 时取 1；
+    - ``y_score`` 由原始连续分数经 logistic 压缩得到，形式上类似概率，且仍与
+      连续收益保持单调关系。
     """
     return regression_predictions.rename({"y_score": "y_score_cont"}).with_columns(
         y_ret=pl.col("y_true"),
@@ -80,7 +72,7 @@ def classification_predictions(regression_predictions) -> pl.DataFrame:
 
 
 # -----------------------------------------------------------------------------
-# Regression path
+# 回归路径
 # -----------------------------------------------------------------------------
 
 
@@ -92,9 +84,9 @@ def test_regression_computes_rmse_mae_and_ic(regression_predictions) -> None:
     for fm in folds.values():
         assert "rmse" in fm and "mae" in fm
         assert "ic" in fm
-        # y_score ≈ 0.8 * y_true so IC should be high
+        # y_score ≈ 0.8 * y_true，因此 IC 应较高
         assert fm["ic"] > 0.5
-        # RMSE / MAE on standard normals with 0.2σ noise should be tiny-ish
+        # 标准正态变量仅叠加 0.2σ 噪声，因此 RMSE 与 MAE 应较小
         assert fm["rmse"] >= 0
         assert fm["mae"] >= 0
 
@@ -137,12 +129,12 @@ def test_regression_n_folds_matches_unique_fold_ids(regression_predictions) -> N
 
 
 # -----------------------------------------------------------------------------
-# Classification path — the load-bearing contract
+# 分类路径：核心契约
 # -----------------------------------------------------------------------------
 
 
 def test_classification_without_eval_col_raises_value_error(classification_predictions) -> None:
-    """The defensive check that saved us from re-introducing the IC-on-binary bug."""
+    """验证防御性检查，避免再次引入针对二元 label 计算 IC 的错误。"""
     with pytest.raises(ValueError, match="eval_col"):
         compute_prediction_fold_metrics(
             classification_predictions, task_type="classification", class_values=[0, 1]
@@ -162,23 +154,20 @@ def test_classification_missing_eval_col_raises_key_error(classification_predict
 def test_classification_ic_is_computed_vs_continuous_return(
     regression_predictions, classification_predictions
 ) -> None:
-    """The classification IC on (y_score_cont, y_ret) must equal the regression
-    IC on the same (y_score, y_true) — proving classification did not silently
-    fall back to IC-vs-binary.
+    """分类路径在 ``(y_score_cont, y_ret)`` 上的 IC 必须等于回归路径对同一组
+    连续 ``(y_score, y_true)`` 计算的 IC，以证明分类分支没有静默回退到二元标签。
 
-    We compare against a regression run on the ORIGINAL continuous pair, to
-    establish what the IC should be. Then we compare the classification IC
-    on (y_score_cont, y_ret) against that reference. Classification's IC
-    uses the CONTINUOUS score column via ``y_score_col`` override.
+    首先对原始连续变量运行回归路径，建立 IC 基准；随后把分类路径在
+    ``(y_score_cont, y_ret)`` 上的 IC 与其比较。分类路径通过 ``y_score_col``
+    参数显式使用连续 score 列。
     """
-    # Reference: regression on the continuous ground truth
+    # 基准：对连续真实值运行回归路径
     ref_headline, _ = compute_prediction_fold_metrics(
         regression_predictions, task_type="regression"
     )
 
-    # Classification run — pass the continuous score column as ``y_score_col``
-    # and point ``eval_col`` at the continuous return. That pairing should
-    # reproduce the regression IC exactly.
+    # 分类路径：将连续 score 列传给 ``y_score_col``，并让 ``eval_col`` 指向连续收益；
+    # 这组配对应精确复现回归 IC。
     cls_headline, _ = compute_prediction_fold_metrics(
         classification_predictions,
         task_type="classification",
@@ -192,11 +181,10 @@ def test_classification_ic_is_computed_vs_continuous_return(
 
 
 def test_classification_ic_differs_from_ic_on_binary_label(classification_predictions) -> None:
-    """Sanity: IC on continuous return is materially different from what you'd
-    get if you wrongly computed IC on the binary label.
+    """基本检查：连续收益上的 IC 应与错误地对二元标签计算所得 IC 存在实质差异。
 
-    We simulate the wrong behavior by aliasing y_true as eval_col and check
-    that IC differs from the correct run.
+    测试把 ``y_true`` 以别名作为 ``eval_col``，模拟错误行为，再确认其 IC 与正确结果
+    不同。
     """
     correct, _ = compute_prediction_fold_metrics(
         classification_predictions,
@@ -206,7 +194,7 @@ def test_classification_ic_differs_from_ic_on_binary_label(classification_predic
         class_values=[0, 1],
     )
 
-    # Build a frame where eval_col points at the BINARY label (simulating the bug).
+    # 构造 eval_col 指向二元标签的数据表，以模拟历史缺陷
     wrong_df = classification_predictions.with_columns(y_ret_bin=pl.col("y_true"))
     wrong, _ = compute_prediction_fold_metrics(
         wrong_df,
@@ -216,8 +204,8 @@ def test_classification_ic_differs_from_ic_on_binary_label(classification_predic
         class_values=[0, 1],
     )
 
-    # The two IC values MUST differ materially — if they matched, IC-on-binary
-    # would be indistinguishable from IC-on-continuous, defeating the rule.
+    # 两个 IC 必须存在实质差异；若结果相同，就无法区分二元标签 IC 与连续收益 IC，
+    # 也就失去了这条契约的意义。
     assert abs(correct["ic_mean"] - wrong["ic_mean"]) > 0.05
 
 
@@ -247,9 +235,9 @@ def test_classification_headline_task_type_is_one(classification_predictions) ->
 
 
 def test_classification_auc_is_computed_on_binary_label(classification_predictions) -> None:
-    """AUC / accuracy / log_loss go against the binary y_true, not the continuous
-    eval_col. A classification score that is perfectly monotone in the binary
-    label should yield AUC=1.0 (well above the chance baseline of 0.5).
+    """AUC、accuracy 与 log_loss 应针对二元 ``y_true``，而非连续 ``eval_col``。
+
+    与二元标签完全单调的分类分数应得到接近 1.0 的 AUC，显著高于 0.5 的随机基准。
     """
     headline, _ = compute_prediction_fold_metrics(
         classification_predictions,
@@ -258,17 +246,17 @@ def test_classification_auc_is_computed_on_binary_label(classification_predictio
         eval_col="y_ret",
         class_values=[0, 1],
     )
-    # Strongly monotone score ⇒ high AUC (not 0.5)
+    # 强单调 score 应产生较高 AUC，而不是 0.5
     assert headline["auc_roc"] > 0.9
 
 
 # -----------------------------------------------------------------------------
-# Edge cases
+# 边界情况
 # -----------------------------------------------------------------------------
 
 
 def test_single_fold_returns_zero_ic_std_and_zero_t(regression_predictions) -> None:
-    """With only one fold, cross-fold stddev is undefined; the function reports 0."""
+    """只有一个 fold 时跨 fold 标准差无定义，函数应报告 0。"""
     fold0_only = regression_predictions.filter(pl.col("fold_id") == 0)
     headline, _ = compute_prediction_fold_metrics(fold0_only, task_type="regression")
     assert headline["n_folds"] == 1
@@ -277,7 +265,7 @@ def test_single_fold_returns_zero_ic_std_and_zero_t(regression_predictions) -> N
 
 
 def test_accepts_pandas_dataframe(regression_predictions) -> None:
-    """pd.DataFrame input is converted to polars internally."""
+    """pd.DataFrame 输入应在内部转换为 Polars。"""
     import pandas as pd
 
     pdf = regression_predictions.to_pandas()
@@ -288,10 +276,9 @@ def test_accepts_pandas_dataframe(regression_predictions) -> None:
 
 
 def test_deterministic_across_calls(regression_predictions) -> None:
-    """Repeated calls produce numerically equivalent output.
+    """重复调用应产生数值等价的输出。
 
-    BLAS threading can introduce <1e-13 jitter in rank-correlation summations,
-    so we use approximate equality rather than bit-exact.
+    BLAS 线程可能在秩相关求和中引入小于 1e-13 的抖动，因此使用近似相等而非逐位相等。
     """
     a_head, a_folds = compute_prediction_fold_metrics(
         regression_predictions, task_type="regression"

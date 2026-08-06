@@ -1,4 +1,4 @@
-"""Supervised autoencoder on dated cross-sections."""
+"""面向带日期截面数据的 Supervised Autoencoder。"""
 
 from __future__ import annotations
 
@@ -33,9 +33,9 @@ def run_sae_fold(
     task_type: TaskType = "regression",
     log_fn=print,
 ) -> tuple[dict[int, np.ndarray], dict[str, Any]]:
-    """Train the SAE and emit predictions on the requested checkpoint grid."""
-    # `n_factors` is part of the runner-API contract for parity with PCA/IPCA/CAE/SDF
-    # but the SAE has no n_factors knob — `bottleneck_dim` plays that role.
+    """训练 SAE，并输出指定检查点网格上的预测。"""
+    # `n_factors` 属于运行器 API 约定，用于与 PCA/IPCA/CAE/SDF 保持一致；
+    # SAE 没有 n_factors 参数，对应作用由 `bottleneck_dim` 承担
     del log_fn, n_factors
     return run_sae_fold_with_library(
         chars_train,

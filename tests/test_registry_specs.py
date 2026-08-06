@@ -1,11 +1,10 @@
-"""Tests for case_studies/utils/registry/specs.py.
+"""测试 ``case_studies/utils/registry/specs.py``。
 
-Hashing determinism is load-bearing: the registry is a content-addressed
-store, so any perturbation to hash computation (key ordering, separator
-choice, seed handling) silently duplicates runs and corrupts lineage.
+hash 确定性是核心契约：registry 是内容寻址存储，hash 计算的任何变化（键排序、
+分隔符选择、seed 处理）都会静默生成重复运行，并破坏 lineage。
 
-These tests pin the exact byte-for-byte hash output so a reformat of
-canonical_json or compute_hash cannot change the addresses of existing runs.
+本文件逐字节固定 hash 输出，确保重排 ``canonical_json`` 或 ``compute_hash`` 的实现
+不会改变已有运行的地址。
 """
 
 from __future__ import annotations
@@ -27,7 +26,7 @@ from case_studies.utils.registry.specs import (
 )
 
 # -----------------------------------------------------------------------------
-# canonical_json — deterministic serialization
+# canonical_json：确定性序列化
 # -----------------------------------------------------------------------------
 
 
@@ -43,8 +42,7 @@ def test_canonical_json_uses_compact_separators() -> None:
 
 
 def test_canonical_json_stringifies_unserializable_via_default() -> None:
-    """Path/Enum/datetime-like fields fall through `default=str` so a spec
-    never fails serialization."""
+    """Path、Enum 和 datetime 类字段通过 ``default=str`` 转为字符串，避免 spec 序列化失败。"""
     from pathlib import Path
 
     out = canonical_json({"path": Path("/tmp/x.parquet")})
@@ -59,13 +57,13 @@ def test_canonical_json_is_deterministic_across_nested_structures() -> None:
     first = canonical_json(spec)
     second = canonical_json(spec)
     assert first == second
-    # Keys are sorted at every level
+    # 每一层的键都按顺序排列
     assert first.index('"a":') < first.index('"b":')
     assert first.index('"y":') < first.index('"z":')
 
 
 # -----------------------------------------------------------------------------
-# compute_hash — sha256 truncation invariant
+# compute_hash：sha256 截断不变量
 # -----------------------------------------------------------------------------
 
 
@@ -125,19 +123,19 @@ def test_training_hash_differs_when_label_changes() -> None:
 
 
 def test_training_hash_invariant_under_key_order() -> None:
-    """Client code may build the spec dict in arbitrary order; hash must be stable."""
+    """调用方可能以任意顺序构造 spec 字典，但 hash 必须稳定。"""
     spec_a = {"family": "gbm", "label": "fwd_ret_21d", "seed": 42}
     spec_b = {"seed": 42, "label": "fwd_ret_21d", "family": "gbm"}
     assert training_hash_from_spec(spec_a) == training_hash_from_spec(spec_b)
 
 
 # -----------------------------------------------------------------------------
-# Spec validation
+# Spec 校验
 # -----------------------------------------------------------------------------
 
 
 def test_validate_spec_missing_seed_injects_default(caplog) -> None:
-    """Missing-seed-only case: warn and inject DEFAULT_SEED."""
+    """仅缺少 seed 时，记录警告并注入 ``DEFAULT_SEED``。"""
     with caplog.at_level("WARNING"):
         enriched = _validate_spec({"family": "gbm", "label": "fwd_ret_5d"})
 
@@ -146,15 +144,15 @@ def test_validate_spec_missing_seed_injects_default(caplog) -> None:
 
 
 def test_validate_spec_missing_multiple_fields_raises() -> None:
-    """Anything beyond a missing seed is a hard error."""
+    """除单独缺少 seed 外，缺少任何必填字段都属于硬错误。"""
     with pytest.raises(ValueError, match="missing required fields"):
-        _validate_spec({"family": "gbm"})  # missing label + seed
+        _validate_spec({"family": "gbm"})  # 同时缺少 label 和 seed
 
 
 def test_validate_spec_does_not_mutate_original() -> None:
     original = {"family": "gbm", "label": "x"}
     enriched = _validate_spec(original)
-    assert "seed" not in original  # original untouched
+    assert "seed" not in original  # 原字典保持不变
     assert enriched["seed"] == DEFAULT_SEED
 
 
@@ -165,13 +163,13 @@ def test_validate_spec_does_not_mutate_original() -> None:
 
 def test_prediction_hash_combines_training_hash_checkpoint_split() -> None:
     h = prediction_hash_from_parts("abc123", 100, "val")
-    # Reconstruct exact content and compare to the public API
+    # 重建精确内容并与公共 API 的结果比较
     assert h == compute_hash("abc123|100|val")
 
 
 def test_prediction_hash_none_checkpoint_becomes_final() -> None:
     h_none = prediction_hash_from_parts("abc", None, "val")
-    h_final_str = prediction_hash_from_parts("abc", None, "val")  # Same call
+    h_final_str = prediction_hash_from_parts("abc", None, "val")  # 相同调用
     assert h_none == compute_hash("abc|final|val")
     assert h_none == h_final_str
 
@@ -212,14 +210,16 @@ def test_backtest_hash_invariant_under_strategy_key_order() -> None:
 
 
 # -----------------------------------------------------------------------------
-# Regression pin — the exact hash for a canonical spec
+# 回归固定值：规范 spec 的精确 hash
 # -----------------------------------------------------------------------------
 
 
 def test_training_hash_regression_pin_for_canonical_spec() -> None:
-    """Pin the exact hash of a minimal valid spec. Changing this value
-    invalidates every existing registry entry — so any change should be an
-    explicit migration, not an accidental refactor."""
+    """固定最小有效 spec 的精确 hash。
+
+    改变该值会使所有已有 registry 记录失效，因此任何变化都必须通过显式迁移完成，
+    不能由无意的重构引入。
+    """
     spec = {"family": "linear", "label": "fwd_ret_21d", "seed": 42}
     content = json.dumps(spec, sort_keys=True, separators=(",", ":"), default=str)
     expected = hashlib.sha256(content.encode()).hexdigest()[:12]

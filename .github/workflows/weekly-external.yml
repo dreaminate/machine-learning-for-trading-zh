@@ -1,27 +1,24 @@
-# ML4T 3rd Edition — Weekly External Workflow (Tier 2)
+# ML4T 第 3 版每周外部依赖流程（Tier 2）
 #
-# Runs notebooks tagged `tier: weekly` in tests/overrides.yaml — these have
-# external dependencies (IB Gateway, OKX, chromadb, real LLM APIs, real HTTP)
-# that aren't available in the per-commit Tier 1 workflow.
+# 运行 tests/overrides.yaml 中标记为 `tier: weekly` 的 notebook。这些任务依赖 IB Gateway、
+# OKX、chromadb、真实 LLM API 或真实 HTTP，而每次 commit 的 Tier 1 流程不提供这些依赖。
 #
-# Routing: ML4T_TEST_TIER=weekly env var → conftest tier-skip allows weekly NBs
-# to run (per-commit run skips them automatically with the inverse rule).
+# 路由：环境变量 ML4T_TEST_TIER=weekly 使 conftest tier-skip 允许每周 notebook 运行；
+# 每次 commit 的流程通过相反规则自动跳过它们。
 #
-# Today most still skip via existing `skip: true` because the underlying
-# infrastructure (IB Gateway, OKX, etc.) isn't provisioned yet. The job's
-# purpose is to exercise the routing/flake-retry/issue-opening plumbing so
-# that when fixtures land (Steps 4-9 of the test-infra coverage plan) the
-# weekly job auto-picks them up with no workflow change.
+# 目前大多数任务仍通过既有 `skip: true` 跳过，因为 IB Gateway、OKX 等底层基础设施尚未
+# 配置。该 job 用于验证路由、flake retry 和 issue 创建流程；当 fixture 按测试基础设施
+# 覆盖计划第 4–9 步落地后，每周 job 会自动纳入，无需修改 workflow。
 #
-# Failure handling: any failing NB opens a `weekly-flake` issue (idempotent
-# by NB id in title); pytest-rerunfailures retries flaky NBs per-NB based on
-# `reruns: N` in overrides.yaml.
+# 失败处理：任何失败的 notebook 都会创建 `weekly-flake` issue，以标题中的 notebook ID
+# 保证幂等；pytest-rerunfailures 根据 overrides.yaml 中每个 notebook 的 `reruns: N`
+# 重试不稳定任务。
 
 name: Weekly External
 
 on:
   schedule:
-    - cron: '0 6 * * 1'   # Monday 06:00 UTC
+    - cron: '0 6 * * 1'   # UTC 周一 06:00
   workflow_dispatch:
     inputs:
       test_filter:
@@ -72,21 +69,20 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
           TEST_FILTER_INPUT: ${{ github.event.inputs.test_filter }}
-          # NO-SPEND POLICY: only FREE providers are wired here. Billed APIs
-          # (OpenAI, OKX authenticated, Databento) are intentionally NOT passed,
-          # so any notebook needing them skips rather than incurs a charge.
+          # 零支出策略：这里只接入免费 provider。有意不传入 OpenAI、OKX authenticated、
+          # Databento 等计费 API，因此依赖它们的 notebook 会跳过，而不会产生费用。
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
           EDGAR_IDENTITY: ${{ secrets.EDGAR_IDENTITY }}
         run: |
           set +e
-          # Build -k as an array so a multi-word filter (e.g. "foo or bar")
-          # stays a single pytest argument instead of being word-split.
+          # 将 -k 构造成数组，使 "foo or bar" 等多词 filter 保持为一个 pytest 参数，
+          # 避免按空格拆分。
           FILTER_ARGS=()
           if [ -n "${TEST_FILTER_INPUT:-}" ]; then
             FILTER_ARGS=(-k "${TEST_FILTER_INPUT}")
           fi
-          # Public repo: chapter notebooks only. Case-study pipeline tests need
-          # gated results/registries that aren't shipped, so they're excluded.
+          # 公开仓库只运行章节 notebook。案例研究 pipeline 测试依赖未发布的 gated
+          # result/registry，因此排除。
           python -m pytest tests/test_chapter_notebooks.py \
             -v --tb=short -m weekly "${FILTER_ARGS[@]}" \
             --junitxml=junit-weekly.xml
@@ -174,14 +170,13 @@ jobs:
           exit 1
 
   # ---------------------------------------------------------------------------
-  # Phase 3 — live external drift smoke.
-  #
-  # One tiny REAL pull per free data source (tests/test_external_drift.py, marked
-  # `drift`). Catches upstream provider/schema drift: when a source moves,
-  # renames a file, or changes its payload shape, the matching test fails and we
-  # file a deduped issue. No billed APIs — key-gated sources (FRED, OANDA) skip
-  # when their free key is absent; geo-restricted sources (Kalshi/Polymarket)
-  # skip when blocked. Flake-tolerant via pytest-rerunfailures when available.
+  # Phase 3：实时外部 drift smoke
+#
+  # 每个免费数据源执行一次小规模真实拉取，测试位于 tests/test_external_drift.py 并标记为
+  # `drift`。用于捕获上游 provider/schema drift：数据源迁移、文件改名或 payload shape
+  # 变化时，对应测试失败并创建去重 issue。不使用计费 API；需要免费 key 的 FRED、OANDA
+  # 在缺少 key 时跳过；受地域限制的 Kalshi/Polymarket 在被阻止时跳过。若可用，则通过
+  # pytest-rerunfailures 容忍偶发失败。
   # ---------------------------------------------------------------------------
   weekly-drift:
     name: weekly-drift
@@ -202,17 +197,16 @@ jobs:
         id: pytest_drift
         env:
           PYTHONPATH: ${{ github.workspace }}
-          # NO-SPEND POLICY: only FREE keys. Billed APIs stay unset → their
-          # drift tests skip rather than charge.
+          # 零支出策略：只使用免费 key。计费 API 保持未设置，其 drift 测试会跳过而不收费。
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
           EDGAR_IDENTITY: ${{ secrets.EDGAR_IDENTITY }}
         run: |
           set +e
-          # utils.config requires a .env file to exist; create a minimal one and
-          # point the data path at the repo's own data/ dir (no test-data here).
+          # utils.config 要求 .env 文件存在，因此创建最小文件，并将数据路径指向仓库自身的
+          # data/ 目录；此处没有 test-data。
           printf 'ML4T_PATH=%s\nML4T_DATA_PATH=%s/data\n' \
             "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE" > .env
-          # Flake tolerance only if pytest-rerunfailures is installed in the image.
+          # 仅在镜像已安装 pytest-rerunfailures 时启用偶发失败容忍。
           RERUN_ARGS=""
           if python -c "import pytest_rerunfailures" 2>/dev/null; then
             RERUN_ARGS="--reruns 2 --reruns-delay 30"

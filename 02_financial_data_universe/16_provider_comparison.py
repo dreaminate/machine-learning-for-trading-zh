@@ -13,37 +13,33 @@
 # ---
 
 # %% [markdown]
-# # Provider Comparison: Multi-Source Data Acquisition
+# # 数据供应商比较：多源数据获取
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
-# Demonstrate the `ml4t.data.providers` unified `fetch_ohlcv()` interface
-# across YahooFinance, WikiPrices and FRED, then build a fallback strategy
-# and a price-level provider-comparison report. The notebook seeds the
-# ETF rotation universe used by the ETFs case study downstream.
+# ## 研究目的
+# 展示 `ml4t.data.providers` 对 YahooFinance、WikiPrices 和 FRED 提供的统一
+# `fetch_ohlcv()` 接口，并构造 fallback 策略与价格水平供应商比较报告。本 notebook
+# 同时建立后续 ETF 案例使用的轮动股票池。
 #
-# ## Learning Objectives
-# - Fetch OHLCV from multiple providers with one call signature.
-# - Build a priority-ordered fallback fetcher for production resilience.
-# - Quantify provider disagreement (row counts, price-difference stats)
-#   so multi-source stitching is auditable.
-# - Use FRED (vintage-aware) to pull macro series for risk overlays.
+# ## 学习目标
+# - 使用同一调用签名从多个供应商获取 OHLCV。
+# - 构造按优先级排序的 fallback 读取器，提高生产流程韧性。
+# - 量化供应商分歧，包括行数与价格差异统计，使多源拼接可审计。
+# - 使用支持 vintage 的 FRED 获取风险 overlay 所需宏观序列。
 #
-# ## Book reference
-# Chapter 2, §2.3 (multi-source stitching). The ETF universe materialised
-# here feeds the `case_studies/etfs/` pipeline.
+# ## 对应章节
+# 第 2 章 §2.3 多源拼接。这里生成的 ETF 股票池供 `case_studies/etfs/` 流程使用。
 #
-# ## Prerequisites
-# - Network access for live YahooFinance + FRED calls (the notebook is a
-#   provider-acquisition demo — these are the only places in the
-#   publication pass where live API calls are intentional).
-# - WikiPrices parquet under `ML4T_DATA_PATH/equities/market/us_equities/us_equities.parquet`
-#   for the historical leg.
-# - `FRED_API_KEY` set (free signup) for §8.
+# ## 前置条件
+# - 能够联网调用 YahooFinance 与 FRED。本 notebook 用于演示数据获取，这是出版运行流程中
+#   少数有意执行实时 API 调用的位置。
+# - 历史数据位于
+#   `ML4T_DATA_PATH/equities/market/us_equities/us_equities.parquet`。
+# - 第 8 节需要已设置免费申请的 `FRED_API_KEY`。
 
 # %%
-"""Provider Comparison — Multi-source data acquisition with ml4t-data providers."""
+"""数据供应商比较：使用 ml4t-data provider 获取多源数据。"""
 
 import os
 from dataclasses import dataclass
@@ -63,32 +59,31 @@ if not HAS_FRED:
         "https://fred.stlouisfed.org/docs/api/api_key.html and export it."
     )
 
-# Reproducibility: a fixed as-of date keeps outputs stable between book
-# editions. Bump when the book is revised.
+# 为保证可复现性，固定 as-of 日期，使不同图书版本之间输出稳定；修订图书时再更新。
 AS_OF_DATE = "2025-01-15"
 
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产环境默认值；CI 中由 Papermill 注入覆盖值
 
 # %% [markdown]
 # ---
 #
-# ## Section 1: Understanding the Provider Architecture
+# ## 第 1 节：理解 Provider 架构
 #
-# ml4t-data provides a **unified interface** for fetching data from multiple sources. All providers inherit from `BaseProvider` and implement the same `fetch_ohlcv()` method.
+# `ml4t-data` 为多源数据获取提供**统一接口**。所有 provider 都继承 `BaseProvider`，
+# 并实现相同的 `fetch_ohlcv()` 方法。
 #
-# ### Key Benefits:
-# 1. **Consistency**: Same API regardless of data source
-# 2. **Validation**: Automatic OHLC invariant checks
-# 3. **Polars Output**: 10-100x faster than pandas alternatives
-# 4. **Rate Limiting**: Built-in throttling to avoid API bans
-# 5. **Circuit Breaker**: Automatic failure detection and recovery
+# ### 主要优点
+# 1. **一致性**：不同数据源使用同一 API；
+# 2. **验证**：自动检查 OHLC 不变量；
+# 3. **Polars 输出**：相比 pandas 替代方案可快 10 至 100 倍；
+# 4. **限流**：内置节流，降低 API 封禁风险；
+# 5. **熔断器**：自动检测失败并恢复。
 
 # %%
-# The ml4t-data provider landscape
-# Note: This notebook demonstrates Yahoo, WikiPrices, and FRED. Other providers
-# are available but require API keys and are covered in asset-class-specific notebooks.
+# `ml4t-data` provider 概览。本 notebook 演示 Yahoo、WikiPrices 与 FRED；其他 provider
+# 需要 API key，将在对应资产类别 notebook 中介绍。
 providers_info = pl.DataFrame(
     {
         "provider": [
@@ -127,15 +122,15 @@ providers_info
 # %% [markdown]
 # ---
 #
-# ## Section 2: Fetching Data with Yahoo Finance
+# ## 第 2 节：使用 Yahoo Finance 获取数据
 #
-# Yahoo Finance is the easiest starting point - no API key required. Let's fetch our ETF universe for the momentum strategy.
+# Yahoo Finance 无需 API key，是最容易上手的数据源。这里读取动量策略使用的 ETF 股票池。
 
 # %%
-# Define our ETF universe for the rotation strategy
+# 定义轮动策略的 ETF 股票池
 ETF_UNIVERSE = ["SPY", "QQQ", "IWM", "EFA", "EEM", "TLT", "GLD"]
 
-# Date range: 5 years of daily data (relative to AS_OF_DATE for reproducibility)
+# 日期范围：以 `AS_OF_DATE` 为终点取五年日频数据，保证可复现
 end_date = AS_OF_DATE
 start_date = (datetime.strptime(AS_OF_DATE, "%Y-%m-%d") - timedelta(days=5 * 365)).strftime(
     "%Y-%m-%d"
@@ -145,10 +140,10 @@ print(f"Fetching data from {start_date} to {end_date}")
 print(f"ETF Universe: {ETF_UNIVERSE}")
 
 # %%
-# Create Yahoo Finance provider
+# 创建 Yahoo Finance provider
 yahoo = YahooFinanceProvider()
 
-# Fetch SPY as our primary example
+# 以 SPY 为主要示例
 spy_data = yahoo.fetch_ohlcv("SPY", start_date, end_date)
 
 print(f"Fetched {len(spy_data)} rows of SPY data")
@@ -157,13 +152,13 @@ print("\nSample data:")
 print(spy_data.head())
 
 # %%
-# Examine the schema - ml4t-data provides consistent column names
+# 检查 schema；`ml4t-data` 为不同 provider 提供一致列名
 print("Schema (consistent across all providers):")
 for name, dtype in spy_data.schema.items():
     print(f"  {name}: {dtype}")
 
 # %%
-# Fetch the full ETF universe — fail loudly on missing tickers
+# 读取完整 ETF 股票池；任何代码缺失都明确报错
 etf_data = {symbol: yahoo.fetch_ohlcv(symbol, start_date, end_date) for symbol in ETF_UNIVERSE}
 print(
     f"Fetched {len(etf_data)}/{len(ETF_UNIVERSE)} ETFs · "
@@ -171,7 +166,7 @@ print(
 )
 
 # %%
-# Combine into a single DataFrame with symbol column
+# 合并为带 `symbol` 列的单一 DataFrame
 combined_dfs = []
 for symbol, df in etf_data.items():
     combined_dfs.append(df.with_columns(pl.lit(symbol).alias("symbol")))
@@ -192,23 +187,23 @@ etf_universe_df = pl.concat(combined_dfs).sort(["symbol", "timestamp"])
 # %% [markdown]
 # ---
 #
-# ## Section 3: Historical Data with WikiPrices
+# ## 第 3 节：使用 WikiPrices 获取历史数据
 #
-# For long-term backtests (30+ years), Yahoo Finance has limitations. WikiPrices provides
-# long-horizon U.S. equity history (including many delisted names) from roughly 1962 to 2018.
+# Yahoo Finance 对 30 年以上长期回测存在局限。WikiPrices 提供约 1962—2018 年的美国股票
+# 长历史，其中包含许多退市股票。
 #
-# **Key Advantage**: Includes delisted companies, but you still need explicit survivorship
-# checks and delisting return handling (see `08_survivorship_bias_detection`).
+# **主要优点**：包含退市公司，但仍需显式检查生存者偏差并处理退市收益，见
+# `08_survivorship_bias_detection`。
 
 # %%
 from utils import ML4T_DATA_PATH
 
 WIKI_PATHS = [
-    # Primary: canonical layout under ML4T_DATA_PATH
+    # 首选：`ML4T_DATA_PATH` 下的标准目录结构
     ML4T_DATA_PATH / "equities" / "market" / "us_equities" / "us_equities.parquet",
-    # Docker mount (same nested layout)
+    # Docker 挂载，目录层级相同
     Path("/data/equities/market/us_equities/us_equities.parquet"),
-    # Test fixture (CI subset)
+    # 测试 fixture，即 CI 子集
     Path("/app/tests/fixtures/data/equities/market/us_equities/us_equities.parquet"),
     Path("tests/fixtures/data/equities/market/us_equities/us_equities.parquet"),
 ]
@@ -218,15 +213,15 @@ wiki_path_used = None
 wiki_load_errors = []
 
 # %% [markdown]
-# ### WikiPrices Schema Adapter
+# ### WikiPrices Schema 适配器
 #
-# When WikiPrices data has been canonicalized to `symbol`/`timestamp` columns,
-# this adapter provides the same `fetch_ohlcv()` interface as the library provider.
+# 当 WikiPrices 已标准化为 `symbol` / `timestamp` 列时，该适配器提供与库中 provider
+# 相同的 `fetch_ohlcv()` 接口。
 
 
 # %%
 class CanonicalWikiPricesAdapter:
-    """Adapter for canonicalized local Wiki Prices parquet."""
+    """标准化本地 Wiki Prices Parquet 的适配器。"""
 
     def __init__(self, parquet_path: Path):
         self.parquet_path = Path(parquet_path)
@@ -271,14 +266,14 @@ class CanonicalWikiPricesAdapter:
         )
 
     def close(self) -> None:
-        """Mirror provider lifecycle API."""
+        """与 provider 生命周期 API 保持一致。"""
         return None
 
 
 # %% [markdown]
-# ### Load WikiPrices Provider
+# ### 读取 WikiPrices Provider
 #
-# Try multiple paths to find WikiPrices data (local install, Docker, CI fixtures).
+# 依次尝试本地安装、Docker 和 CI fixture 路径，以定位 WikiPrices 数据。
 
 # %%
 for wiki_path in WIKI_PATHS:
@@ -289,11 +284,11 @@ for wiki_path in WIKI_PATHS:
             wiki_path_used = wiki_path
             break
         except Exception as e:
-            # File exists but failed to load - this is a real error, not silent skip
+            # 文件存在但读取失败属于真实错误，不能静默跳过
             wiki_load_errors.append((wiki_path, str(e)))
             print(f"  ERROR loading {wiki_path}: {e}")
 
-# If we found files but couldn't load any of them, that's a bug - fail loudly
+# 如果找到了文件却全部读取失败，说明实现存在问题，应明确报错
 if wiki is None and wiki_load_errors:
     error_msg = "WikiPrices files found but failed to load:\n"
     for path, err in wiki_load_errors:
@@ -309,8 +304,8 @@ if wiki is None:
 
 print(f"WikiPrices loaded from: {wiki_path_used}")
 
-# Fetch long-term AAPL history; the canonical local schema may need the
-# adapter wrapper if the file uses asset/date instead of symbol/timestamp.
+# 读取 AAPL 长期历史。若本地标准 schema 使用 asset/date 而非 symbol/timestamp，
+# 需要适配器封装。
 try:
     aapl_historical = wiki.fetch_ohlcv("AAPL", "1990-01-01", "2018-03-27")
 except Exception as e:
@@ -327,28 +322,28 @@ print(
 aapl_historical.head()
 
 # %%
-# WikiPrices includes delisted companies — critical for avoiding survivorship bias.
+# WikiPrices 包含退市公司，这是避免生存者偏差的关键条件。
 available_symbols = wiki.list_available_symbols()
 print(f"WikiPrices contains {len(available_symbols):,} symbols; sample: {available_symbols[:10]}")
 
 # %% [markdown]
 # ---
 #
-# ## Section 4: Multi-Provider Fallback Strategy
+# ## 第 4 节：多 Provider Fallback 策略
 #
-# For production systems, we need a robust strategy that handles:
-# 1. API failures
-# 2. Rate limits
-# 3. Data gaps
-# 4. Historical coverage
+# 生产系统需要能够处理以下情况的稳健策略：
+# 1. API 失败；
+# 2. 速率限制；
+# 3. 数据缺口；
+# 4. 历史覆盖不足。
 #
-# The **fallback pattern** tries providers in order until one succeeds.
+# **Fallback 模式**按优先级尝试 provider，直到某个 provider 成功返回数据。
 
 
 # %%
 @dataclass
 class FetchResult:
-    """Result of a multi-provider fetch attempt."""
+    """多 provider 读取尝试的结果。"""
 
     success: bool
     data: pl.DataFrame | None
@@ -358,9 +353,9 @@ class FetchResult:
 
 
 # %% [markdown]
-# ### Fallback Fetch
+# ### Fallback 读取
 #
-# Try multiple providers in priority order; return the first successful result.
+# 按优先级尝试多个 provider，返回第一个成功结果。
 
 
 # %%
@@ -372,23 +367,23 @@ def fetch_with_fallback(
     provider_names: list[str],
 ) -> FetchResult:
     """
-    Fetch data trying multiple providers in order.
+    按顺序尝试多个 provider 读取数据。
 
-    Parameters
+    参数
     ----------
     symbol : str
-        Ticker symbol
+        证券代码
     start, end : str
-        Date range (YYYY-MM-DD)
+        日期范围，格式为 YYYY-MM-DD
     providers : list
-        Provider instances to try
+        待尝试的 provider 实例
     provider_names : list[str]
-        Names for logging
+        用于日志记录的名称
 
-    Returns
+    返回
     -------
     FetchResult
-        Result with data and metadata
+        包含数据与元数据的结果
     """
     errors = {}
     tried = []
@@ -420,7 +415,7 @@ def fetch_with_fallback(
 
 
 # %%
-# Try Yahoo first, then WikiPrices as fallback
+# 优先尝试 Yahoo，失败后使用 WikiPrices
 providers = [yahoo, wiki]
 provider_names = ["Yahoo Finance", "WikiPrices"]
 
@@ -435,13 +430,13 @@ print(
 # %% [markdown]
 # ---
 #
-# ## Section 5: Combining Historical and Recent Data
+# ## 第 5 节：合并历史与近期数据
 #
-# For 30+ year backtests, we combine:
-# 1. **WikiPrices** (1962-2018) - includes delisted names
-# 2. **Yahoo Finance** (2018-present) - current data
+# 对 30 年以上回测，合并：
+# 1. **WikiPrices**（1962—2018 年），包含退市股票；
+# 2. **Yahoo Finance**（2018 年至今），提供近期数据。
 #
-# This gives us the best of both worlds.
+# 这样可以同时利用长历史和当前覆盖。
 
 
 # %%
@@ -452,16 +447,16 @@ def build_complete_history(
     start_date: str = "1990-01-01",
     end_date: str = None,
 ) -> pl.DataFrame:
-    """Build complete OHLCV history combining WikiPrices (pre-2018) and Yahoo Finance (2018+)."""
+    """合并 2018 年前 WikiPrices 与 2018 年后 Yahoo Finance，构造完整 OHLCV 历史。"""
     if end_date is None:
         end_date = AS_OF_DATE
 
     parts = []
 
-    # WikiPrices cutoff
+    # WikiPrices 截止日期
     wiki_end = "2018-03-27"
 
-    # Part 1: Historical data from WikiPrices
+    # 第 1 部分：WikiPrices 历史数据
     if wiki_provider and start_date < wiki_end:
         try:
             historical = wiki_provider.fetch_ohlcv(symbol, start_date, wiki_end)
@@ -471,7 +466,7 @@ def build_complete_history(
         except Exception as e:
             print(f"  WikiPrices: {e}")
 
-    # Part 2: Recent data from Yahoo Finance
+    # 第 2 部分：Yahoo Finance 近期数据
     yahoo_start = "2018-03-28" if start_date < wiki_end else start_date
     try:
         recent = yahoo_provider.fetch_ohlcv(symbol, yahoo_start, end_date)
@@ -484,24 +479,24 @@ def build_complete_history(
     if not parts:
         raise ValueError(f"No data found for {symbol}")
 
-    # Standardize columns and types before concatenation
-    # Both providers should have: timestamp, open, high, low, close, volume
+    # 合并前统一字段与类型；两个 provider 都应包含
+    # timestamp、open、high、low、close、volume
     standard_cols = ["timestamp", "open", "high", "low", "close", "volume"]
     standardized = []
     for df in parts:
-        # Select only standard columns (ensure all have same schema)
+        # 只选择标准列，确保 schema 一致
         df_std = df.select(standard_cols)
-        # Normalize types: timestamp to us precision, numerics to Float64
+        # 统一类型：timestamp 使用微秒精度，数值列使用 Float64
         df_std = df_std.with_columns(
             pl.col("timestamp").cast(pl.Datetime("us")),
             pl.col("open", "high", "low", "close").cast(pl.Float64),
             pl.col("volume").cast(
                 pl.Float64
-            ),  # Volume can be Int64 or Float64 depending on provider
+            ),  # 不同 provider 的 Volume 可能是 Int64 或 Float64
         )
         standardized.append(df_std)
 
-    # Combine and deduplicate
+    # 合并并去重
     combined = pl.concat(standardized).sort("timestamp").unique("timestamp")
     print(f"  Combined: {len(combined)} rows total")
 
@@ -509,7 +504,7 @@ def build_complete_history(
 
 
 # %%
-# Build complete AAPL history (1990-now)
+# 构造 1990 年至今的完整 AAPL 历史
 aapl_complete = build_complete_history("AAPL", yahoo, wiki, "1990-01-01")
 print(
     f"Combined: {len(aapl_complete):,} rows · "
@@ -520,19 +515,18 @@ print(
 # %% [markdown]
 # ---
 #
-# ## Section 6: Provider Data Comparison
+# ## 第 6 节：Provider 数据比较
 #
-# Yahoo Finance and WikiPrices both expose a close price, but they apply different
-# adjustment conventions and cover different date ranges, so the two series can
-# diverge sharply. This section demonstrates how to:
+# Yahoo Finance 与 WikiPrices 都提供收盘价，但复权约定和覆盖日期不同，两条序列可能出现
+# 大幅偏离。比较流程包括：
 #
-# 1. Align data from multiple providers by date
-# 2. Quantify differences (row counts, price discrepancies)
-# 3. Identify systematic vs random variations
-# 4. Diagnose the causes (splits, dividends, timing)
+# 1. 按日期对齐多个 provider 的数据；
+# 2. 量化行数与价格差异；
+# 3. 区分系统性差异与随机差异；
+# 4. 诊断拆股、分红与时间处理等原因。
 #
-# **Why this matters**: Multi-source strategies must understand when providers disagree.
-# Small discrepancies compound over backtests; large ones signal data errors.
+# **重要性**：多源策略必须知道 provider 在何处不一致。小差异会在回测中累积，大差异则可能
+# 表示数据错误。
 
 
 # %%
@@ -546,12 +540,12 @@ def compare_providers_detailed(
     name_b: str = "Provider B",
 ) -> dict:
     """
-    Detailed comparison of two data providers for a symbol.
+    详细比较两个 provider 对同一证券提供的数据。
 
-    Returns dict with:
-    - summary: high-level stats
-    - aligned: row-by-row comparison DataFrame
-    - discrepancies: rows where providers disagree significantly
+    返回字典包括：
+    - `summary`：汇总统计；
+    - `aligned`：逐行对照 DataFrame；
+    - `discrepancies`：provider 存在显著分歧的行。
     """
     try:
         data_a = provider_a.fetch_ohlcv(symbol, start, end)
@@ -559,18 +553,18 @@ def compare_providers_detailed(
     except Exception as e:
         return {"error": str(e), "summary": None, "aligned": None, "discrepancies": None}
 
-    # Normalize timestamps to date for joining (providers may have different time components)
+    # 将时间戳统一为日期后关联；不同 provider 的时间部分可能不同
     data_a = data_a.with_columns(pl.col("timestamp").dt.date().alias("timestamp"))
     data_b = data_b.with_columns(pl.col("timestamp").dt.date().alias("timestamp"))
 
-    # Inner join on date to get overlapping rows
+    # 按日期 inner join，取得重叠记录
     aligned = data_a.select(["timestamp", "open", "high", "low", "close", "volume"]).join(
         data_b.select(["timestamp", "open", "high", "low", "close", "volume"]),
         on="timestamp",
         suffix="_b",
     )
 
-    # Calculate differences
+    # 计算差异
     aligned = aligned.with_columns(
         [
             ((pl.col("close") - pl.col("close_b")) / pl.col("close_b") * 100).alias(
@@ -582,10 +576,10 @@ def compare_providers_detailed(
         ]
     )
 
-    # Identify significant discrepancies (>0.1% price difference)
+    # 识别显著差异，即价格差异超过 0.1%
     discrepancies = aligned.filter(pl.col("close_diff_pct").abs() > 0.1)
 
-    # Summary statistics
+    # 汇总统计量
     summary = {
         "symbol": symbol,
         "period": f"{start} to {end}",
@@ -615,7 +609,7 @@ summary_df = pl.DataFrame([summary])
 summary_df
 
 # %%
-# Show top discrepancies (if any)
+# 若存在差异，则显示最前面的记录
 disc = comparison_result["discrepancies"]
 if len(disc) > 0:
     disc.select(["timestamp", "close", "close_b", "close_diff_pct"]).head(5)
@@ -624,50 +618,47 @@ else:
 
 
 # %% [markdown]
-# ### What Real Provider Discrepancies Look Like
+# ### 真实 Provider 差异的常见形态
 #
-# When comparing Yahoo Finance to WikiPrices on historical data, common findings include:
+# 比较 Yahoo Finance 与 WikiPrices 历史数据时，常见情况包括：
 #
-# | Pattern | Typical Magnitude | Cause |
+# | 形态 | 典型幅度 | 原因 |
 # |---------|-------------------|-------|
-# | **Exact match** | <0.01% | Same underlying source |
-# | **Small drift** | 0.01-0.1% | Rounding, adjustment timing |
-# | **Step change** | 1-10% | Different split adjustment date |
-# | **Systematic offset** | Consistent % | Different dividend treatment |
+# | **精确匹配** | <0.01% | 底层来源相同 |
+# | **小幅漂移** | 0.01% 至 0.1% | 舍入、复权时点差异 |
+# | **阶跃变化** | 1% 至 10% | 拆股复权日期不同 |
+# | **系统性偏移** | 稳定百分比 | 分红处理不同 |
 #
-# **Key insight**: Raw quotes share the same exchange source, but *adjustments*
-# diverge — and that divergence can dominate the comparison. The AAPL 2017 run
-# above is a case in point: all 249 overlapping days differ by ~77% (zero exact
-# matches) because Yahoo's close retroactively reflects Apple's 2020 4:1 split,
-# while WikiPrices ends in 2018 and never applied it. Always align the adjustment
-# basis (and watch the coverage window) before diffing two providers.
+# **核心结论**：原始行情可能来自同一交易所，但*复权*处理会分叉，并主导比较结果。上方
+# AAPL 2017 年示例中，249 个重叠交易日全部相差约 77%，没有精确匹配。原因是 Yahoo
+# 收盘价向历史追溯反映了 Apple 2020 年 4:1 拆股，而 WikiPrices 在 2018 年结束，没有应用
+# 这次拆股。比较两个 provider 前，必须先统一复权口径并检查覆盖窗口。
 
 # %% [markdown]
 # ---
 #
-# ## Section 7: ETF Universe Performance
+# ## 第 7 节：ETF 股票池表现
 #
-# We visualize the 7 core ETFs defined at the start of this notebook. These represent
-# distinct asset classes for the rotation strategy:
+# 可视化开头定义的七只核心 ETF，它们代表轮动策略中的不同资产类别：
 #
-# | Symbol | Asset Class | Role in Portfolio |
+# | 代码 | 资产类别 | 组合角色 |
 # |--------|-------------|-------------------|
-# | SPY | US Large Cap | Risk-on equity |
-# | QQQ | US Tech | High-beta growth |
-# | IWM | US Small Cap | Cyclical exposure |
-# | EFA | Intl Developed | Geographic diversification |
-# | EEM | Emerging Markets | Growth/risk allocation |
-# | TLT | Long Treasury | Flight-to-quality |
-# | GLD | Gold | Inflation/crisis hedge |
+# | SPY | 美国大盘股 | Risk-on 股票敞口 |
+# | QQQ | 美国科技股 | 高 beta 成长 |
+# | IWM | 美国小盘股 | 周期性敞口 |
+# | EFA | 海外发达市场 | 地域分散 |
+# | EEM | 新兴市场 | 增长与风险配置 |
+# | TLT | 长期美国国债 | 避险资产 |
+# | GLD | 黄金 | 通胀与危机对冲 |
 #
-# A rotation strategy switches between these based on momentum signals (Chapter 7).
+# 轮动策略根据动量信号在这些资产之间切换，详见第 7 章。
 
 # %%
-# Calculate normalized prices (start = 100)
+# 计算起点为 100 的标准化价格
 fig = go.Figure()
 
 for symbol, df in etf_data.items():
-    # Normalize to 100 at start
+    # 将起点标准化为 100
     normalized = (df["close"] / df["close"][0]) * 100
 
     fig.add_trace(
@@ -688,13 +679,13 @@ fig.update_layout(
     legend=dict(orientation="h", yanchor="bottom", y=1.02),
 )
 
-# Add horizontal line at 100
+# 添加数值 100 的水平参考线
 fig.add_hline(y=100, line_dash="dash", line_color="gray", opacity=0.5)
 
 fig.show()
 
 # %%
-# Calculate performance statistics
+# 计算表现统计量
 performance_stats = []
 
 for symbol, df in etf_data.items():
@@ -703,7 +694,7 @@ for symbol, df in etf_data.items():
     total_return = (df["close"][-1] / df["close"][0] - 1) * 100
     annual_return = ((1 + total_return / 100) ** (252 / len(df)) - 1) * 100
     volatility = returns.std() * np.sqrt(252) * 100
-    sharpe = (annual_return - 2) / volatility if volatility > 0 else 0  # Assume 2% risk-free
+    sharpe = (annual_return - 2) / volatility if volatility > 0 else 0  # 假设无风险利率为 2%
 
     performance_stats.append(
         {
@@ -722,23 +713,23 @@ performance_df
 # %% [markdown]
 # ---
 #
-# ## Section 8: Economic Data with FREDProvider
+# ## 第 8 节：使用 FREDProvider 获取经济数据
 #
-# For macro regime detection and risk management, FRED (Federal Reserve Economic Data)
-# provides 800,000+ economic time series. Key series for trading include:
+# FRED（Federal Reserve Economic Data）提供 80 多万条经济时间序列，可用于宏观状态识别
+# 与风险管理。交易研究常用序列包括：
 #
-# | Series | Description | Frequency |
+# | 序列 | 含义 | 频率 |
 # |--------|-------------|-----------|
-# | VIXCLS | VIX Volatility Index | Daily |
-# | DGS10 | 10-Year Treasury Yield | Daily |
-# | T10Y2Y | Yield Curve Slope | Daily |
-# | UNRATE | Unemployment Rate | Monthly |
-# | ICSA | Initial Jobless Claims | Weekly |
+# | VIXCLS | VIX 波动率指数 | 日频 |
+# | DGS10 | 10 年期美国国债收益率 | 日频 |
+# | T10Y2Y | 收益率曲线斜率 | 日频 |
+# | UNRATE | 失业率 | 月频 |
+# | ICSA | 首次申领失业金人数 | 周频 |
 #
-# **Get free API key**: https://fred.stlouisfed.org/docs/api/api_key.html
+# **免费 API key 申请地址**：https://fred.stlouisfed.org/docs/api/api_key.html
 
 # %%
-# Pull VIX and 10Y Treasury from FRED for the same window
+# 从 FRED 读取同一窗口内的 VIX 与 10 年期美国国债收益率
 fred = FREDProvider()
 vix = fred.fetch_ohlcv("VIXCLS", "2023-01-01", "2024-01-01")
 treasury_10y = fred.fetch_ohlcv("DGS10", "2023-01-01", "2024-01-01")
@@ -754,49 +745,38 @@ print(
 vix.head()
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# Multi-source data acquisition profile for the 7-ETF rotation universe.
+# 以下结果概括了七只 ETF 轮动股票池的多源数据获取情况。
 #
-# ### Quantitative Findings
-# - **ETF universe** (5 years, 1,256 trading days/symbol): QQQ
-#   +138.5 % total return / +19.1 % annualised / Sharpe 0.66 leads;
-#   TLT −28.6 % / −6.5 % / Sharpe −0.47 trails. EEM essentially flat
-#   (+0.85 % total, Sharpe −0.08). The 5-year window covers a
-#   bond-bear / equity-bull regime — useful for the rotation case study
-#   to learn that "diversification" requires non-equity diversifiers
-#   beyond duration alone.
-# - **WikiPrices coverage**: ~3,200 historical symbols (1962-2018)
-#   including delisted names — required for any backtest that wants to
-#   avoid survivorship bias on legacy data.
-# - **Yahoo↔WikiPrices comparison (AAPL 2017)**: zero exact matches — all
-#   249 overlapping days differ by ~77% because Yahoo's auto-adjusted close
-#   reflects Apple's 2020 4:1 split while WikiPrices ends in 2018 and predates
-#   it. The helper surfaces these price-difference statistics so adjustment-basis
-#   mismatches are caught row-by-row rather than glossed.
-# - **AAPL stitched history**: WikiPrices + Yahoo joins to ~8,800 daily
-#   rows (1990-now) without duplication after the 2018-03-27 cutoff.
-# - **FRED**: VIXCLS and DGS10 fetched in the same call signature as
-#   the equity providers — the unified API generalises cleanly to
-#   macro overlays.
+# ### 定量结果
+# - **ETF 股票池**：五年内每只约 1,256 个交易日。QQQ 表现最好，总收益 +138.5%、
+#   年化收益 +19.1%、Sharpe 0.66；TLT 最差，总收益 −28.6%、年化收益 −6.5%、
+#   Sharpe −0.47。EEM 基本持平，总收益 +0.85%、Sharpe −0.08。该五年窗口处于债券熊市、
+#   股票牛市状态，有助于轮动案例理解：真正的分散不能只依赖久期，还需要其他非股票资产。
+# - **WikiPrices 覆盖**：约 3,200 个历史代码，覆盖 1962—2018 年并包含退市股票。
+#   使用历史数据避免生存者偏差时，这是必要条件。
+# - **Yahoo 与 WikiPrices 比较（AAPL 2017）**：没有精确匹配；249 个重叠日全部相差约 77%。
+#   Yahoo 自动复权收盘价反映 Apple 2020 年 4:1 拆股，而 WikiPrices 在 2018 年结束，
+#   早于该事件。辅助函数逐行暴露价格差异，避免忽略复权口径不匹配。
+# - **AAPL 拼接历史**：以 2018-03-27 为截止点合并 WikiPrices 与 Yahoo，得到约 8,800 个
+#   日频行，覆盖 1990 年至今，且没有重复记录。
+# - **FRED**：VIXCLS 与 DGS10 使用和股票 provider 相同的调用签名读取，说明统一 API
+#   可以自然扩展到宏观风险 overlay。
 #
-# ### Implications for Practitioners
-# - **One signature, many sources**: The unified `fetch_ohlcv()` makes
-#   provider swaps cheap. Treat the provider as configuration, not as
-#   bespoke per-source code.
-# - **Fallback over fail-fast** for production data acquisition: prefer
-#   the next provider over a missing day, but log the source used so
-#   the audit trail is intact.
-# - **Comparison is the contract**: never trust two providers blindly —
-#   run a row-by-row diff on overlapping windows and treat any
-#   adjustment-method mismatch as a bug, not a feature.
+# ### 实务含义
+# - **一个签名对接多个数据源**：统一 `fetch_ohlcv()` 降低了切换 provider 的成本。
+#   Provider 应作为配置，而不是为每个数据源编写一套专用代码。
+# - 生产数据获取应优先采用 **fallback，而非立即失败**：与其缺失一个交易日，不如尝试
+#   下一 provider；但必须记录实际使用的数据源，保留完整审计轨迹。
+# - **比较结果就是数据契约**：不能盲目信任两个 provider。应对重叠窗口逐行比较，
+#   任何复权方法不一致都应视为需要处理的问题，而不是可接受特性。
 #
-# **Next**: `17_complete_pipeline` consumes this universe end-to-end
-# (ingestion → quality gate → storage → query); `18_data_management`
-# adds the `DataManager`/`Universe`/`HiveStorage` layer for production.
+# **下一步**：`17_complete_pipeline` 将端到端处理该股票池，包括摄取、质量门、存储与查询；
+# `18_data_management` 将加入生产环境的 `DataManager` / `Universe` / `HiveStorage` 层。
 
 # %%
-# Close provider sessions
+# 关闭 provider 会话
 yahoo.close()
 wiki.close()
 print(f"   - Total rows: {len(etf_universe_df):,}")

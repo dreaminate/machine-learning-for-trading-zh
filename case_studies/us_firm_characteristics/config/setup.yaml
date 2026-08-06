@@ -14,34 +14,29 @@ decision:
   execution_delay: next_bar_open
   characteristic_lag: 6_months
 
-# Engine-level execution defaults. Single source of truth — Ch16-19 notebooks
-# read these via get_backtest_config(); never declare a local INITIAL_CASH
-# or share_type constant. Changing values here invalidates every existing
-# backtest_hash for this case study (cash + share_type are spec-hash inputs).
+# 执行引擎的默认配置，也是唯一可信来源。第 16–19 章 notebook 通过
+# get_backtest_config() 读取这些值，不应在本地另行声明 INITIAL_CASH 或 share_type
+# 常量。修改此处会使本案例研究现有的全部 backtest_hash 失效，因为 cash 和 share_type
+# 都属于 spec-hash 输入。
 #
-# Moment-based allocators (inverse_vol, risk_parity, hrp, mvo_ledoit_wolf)
-# are EXCLUDED for this case study. US firm characteristics is a returns-only
-# cross-sectional panel keyed by integer firm IDs (no continuous per-symbol
-# price series), so a per-symbol trailing volatility or covariance is not
-# well-defined: firms enter and exit, and 12 monthly observations cannot
-# support a covariance over a top-50 cross-section. Under that data the
-# moment allocators either degenerate to equal weight (mvo/hrp hit their
-# observation-count guards and fall back) or produce numbers from a
-# covariance estimate the data cannot justify (inverse_vol, risk_parity).
-# Only lookback-free allocators (equal_weight, score_weighted,
-# conformal_weighted) are swept and eligible for carrier selection.
-# ``allocator_lookback`` below is retained only because get_backtest_config()
-# requires the key; it is unused while no moment allocator is configured.
+# 本案例研究排除基于矩估计的 allocator，包括 inverse_vol、risk_parity、hrp 和
+# mvo_ledoit_wolf。美国公司特征数据是以整数公司 ID 为键、仅含收益的横截面面板，
+# 不提供按 symbol 连续的价格序列，因此无法严格定义单只证券的滚动波动率或协方差：
+# 公司会进入和退出样本，12 个月度观测也不足以支持 top-50 横截面的协方差估计。
+# 在这种数据条件下，矩估计 allocator 要么退化为 equal weight（mvo/hrp 触发观测数保护
+# 并回退），要么基于数据无法支持的协方差估计产生数值（inverse_vol、risk_parity）。
+# 因此，只扫描无需 lookback 的 equal_weight、score_weighted 和 conformal_weighted，
+# 并允许它们参与 carrier 选择。下方仍保留 ``allocator_lookback``，仅因为
+# get_backtest_config() 要求存在该 key；未配置矩估计 allocator 时不会使用它。
 #
-# Cash defaults to 1_000_000 rather than 100_000: monthly-cadence
-# long-short portfolios at top_k=50 carry ~$10K per leg per name at the
-# 100k tier — below realistic round-trip granularity for institutional
-# US equity. 1M keeps the spec-implied position sizes (notional per name
-# / fixed-cost ratio) in a regime the backtest engine resolves cleanly.
+# 默认资金为 1_000_000，而不是 100_000。对于月频、top_k=50 的多空组合，资金为
+# 100k 时，每只证券每一侧约为 $10K，低于美国机构股票交易的现实往返交易粒度。
+# 1M 可使配置隐含的仓位规模，即单只证券名义金额与固定成本之比，处于回测引擎能够
+# 稳定处理的范围。
 execution:
-  initial_cash: 1_000_000        # Monthly long-short top_k=50 needs $1M to size cleanly
-  share_type: integer            # US equities trade in whole shares
-  allocator_lookback: 12         # 1 year of monthly bars
+  initial_cash: 1_000_000        # 月频多空 top_k=50 需要 $1M 才能合理确定仓位
+  share_type: integer            # 美国股票按整股交易
+  allocator_lookback: 12         # 1 年月度 bar
 
 mapping:
   class: long_short_decile_rebalance
@@ -62,7 +57,7 @@ evaluation:
   val_size: 1Y
   holdout_start: '2016-01-01'
   holdout_end: '2016-12-31'
-  calendar: null  # Monthly returns; calendar-aware splitting needs daily frequency.
+  calendar: null  # 月度收益；按交易日历切分需要日频数据。
   periods_per_year: 12
 
 labels:
@@ -74,25 +69,22 @@ labels:
   variant_buffers:
     fwd_ret_1m_win: 1M
     fwd_class_1m: 1M
-  # Vectorized-backtest thinning step per label: number of schedule slots
-  # to advance per trade so holding periods don't overlap. Authored from
-  # (schedule cadence, label horizon); add an entry here for any new label.
+  # 每个 label 的向量化回测抽稀步长：每笔交易向前推进的 schedule slot 数，避免持有期重叠。
+  # 该值由 schedule cadence 和 label horizon 共同确定；新增 label 时须在此添加对应项。
   rebalance_step:
     fwd_ret_1m: 1
     fwd_ret_1m_win: 1
     fwd_class_1m: 1
-  # Continuous return that each classification label is derived from.
-  # IC for classification predictions is computed against this column;
-  # AUC/accuracy/log_loss are computed against the binary label itself.
+  # 每个分类 label 所对应的连续收益。分类预测的 IC 相对该列计算；
+  # AUC、accuracy 和 log_loss 则相对二元 label 本身计算。
   classification_eval_label:
     fwd_class_1m: fwd_ret_1m
 
 backtest:
   rebalance:
-    # Per-asset rebalance thresholds. A rebalance is skipped when the
-    # per-asset weight change is below min_weight_change AND the resulting
-    # trade notional is below min_trade_value. At top_k=50 the equal-weight
-    # per-asset weight is 1/50 = 2%, comfortably above the 0.5% threshold.
+    # 单资产再平衡阈值。当单资产权重变化低于 min_weight_change，且对应交易名义金额低于
+    # min_trade_value 时，跳过该次再平衡。top_k=50 时，等权单资产权重为 1/50=2%，
+    # 明显高于 0.5% 阈值。
     default:
       min_weight_change: 0.005
       min_trade_value: 100.0
@@ -100,26 +92,23 @@ backtest:
       min_weight_change: 0.0
       min_trade_value: 0.0
   sweep:
-    # Iteration controls per stage. ``signal: 0`` means "all predictions";
-    # downstream stages take the top-N from the upstream stage's rank-1.
-    # Notebooks read these via get_top_n_predictions(case_study, stage).
+    # 各阶段的迭代控制。``signal: 0`` 表示使用全部预测；下游阶段从上游阶段的 rank-1
+    # 结果中选取 top-N。Notebook 通过 get_top_n_predictions(case_study, stage) 读取。
     top_n_predictions:
-      signal: 0                 # all signal predictions (eq-weight baseline)
-      allocation_cheap: 0       # score_weighted — all signal preds
-      allocation_expensive: 10  # conformal_weighted — top-10 by signal Sharpe
-      cost_sensitivity: 1       # top-1 of {signal+allocation} per label
-      risk_overlay: 1           # top-1 of {signal+allocation} per label
-    # Skip MVO/HRP when allocator runtime is the bottleneck (intraday CSes).
+      signal: 0                 # 全部信号预测（等权基准）
+      allocation_cheap: 0       # score_weighted：使用全部信号预测
+      allocation_expensive: 10  # conformal_weighted：按信号 Sharpe 取前 10
+      cost_sensitivity: 1       # 每个标签取 {signal+allocation} 排名第 1 的结果
+      risk_overlay: 1           # 每个标签取 {signal+allocation} 排名第 1 的结果
+    # 当 allocator 运行时间成为瓶颈时跳过 MVO/HRP，主要用于日内案例研究。
     expensive_allocators_skip: false
-    # Allocators routed through ``allocation_expensive`` (top-10 by signal Sharpe).
-    # All others (equal_weight, score_weighted) take the cheap path.
+    # 通过 ``allocation_expensive`` 路由的 allocator，按 signal Sharpe 选取前 10 名。
+    # 其余 equal_weight 和 score_weighted 使用低成本路径。
     expensive_allocators: [conformal_weighted]
-    # Ch16 backtest is equal-weight sized within the selected set. The
-    # selection rule is one of: top-k (rank), percentile band (long-only
-    # cutoff), or quantile buckets (e.g. quintile long-short — combines
-    # with the long-short mapping). Only top_k_grid is active here;
-    # uncomment percentile_grid / quantile_grid to add other selection axes
-    # for any label.
+    # 第 16 章回测在入选集合内采用等权仓位。选择规则可为 top-k 排名、percentile band
+    # 多头阈值，或 quantile bucket，例如与多空 mapping 结合的 quintile long-short。
+    # 当前仅启用 top_k_grid；可取消 percentile_grid 或 quantile_grid 的注释，为任意
+    # label 添加其他选择维度。
     top_k_grid:
       fwd_ret_1m:     [5, 10, 20, 50]
       fwd_ret_1m_win: [5, 10, 20, 50]
@@ -128,19 +117,17 @@ backtest:
     #   fwd_ret_1m: [80, 90, 95]
     # quantile_grid:
     #   fwd_ret_1m: [5, 10]
-    # Ch17 portfolio: reuses top_k_grid above and sweeps over allocators.
-    # Only lookback-free allocators are listed — moment-based allocators
-    # (inverse_vol, risk_parity, hrp, mvo_ledoit_wolf) are excluded because
-    # this returns-only firm-characteristics panel has no per-symbol price
-    # series to estimate volatility or covariance from (see the execution
-    # block above). No max-weight cap.
+    # 第 17 章组合复用上方 top_k_grid，并扫描不同 allocator。这里只列出无需 lookback 的
+    # allocator。由于仅含收益的公司特征面板没有按 symbol 的价格序列可供估计波动率或
+    # 协方差，排除 inverse_vol、risk_parity、hrp 和 mvo_ledoit_wolf 等矩估计 allocator；
+    # 详见上方 execution 说明。不设置 max-weight 上限。
     allocators:
       - {name: equal_weight,    method: equal_weight}
       - {name: score_weighted,  method: score_weighted}
       - {name: conformal_weighted, method: conformal_weighted}
-    # Ch18 cost sensitivity (bps regime).
+    # 第 18 章成本敏感性分析，采用 bps regime。
     cost_grid_bps: [0, 1, 2, 3, 5, 7, 10, 15, 20, 30, 50]
-    # Ch19 risk overlays.
+    # 第 19 章风险 overlay。
     risk_controls:
       position:
         - {name: stop_loss_3pct,  type: stop_loss,     threshold: 0.03}

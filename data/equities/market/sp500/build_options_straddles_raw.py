@@ -1,21 +1,18 @@
-"""Build ``sp500/options_straddles_raw/`` — source chains for the
-sp500_options case study.
+"""构建 ``sp500/options_straddles_raw/``，为 sp500_options 案例研究准备源期权链。
 
-Two-pass extraction:
+采用两阶段提取：
 
-1. Identify every ``(symbol, strike, expiration)`` that passes the 30D ATM
-   candidate filter (DTE ∈ [25, 35], |delta| ∈ [0.35, 0.65], Converged IV,
-   bid ≥ 0.01, relative spread ≤ 0.30) at any point in 2017-2021. Filter
-   parameters match ``compute_straddles()`` in ``materialize_options.py`` so
-   the derived ``options_straddles_daily.parquet`` is byte-identical when
-   regenerated from this slice.
-2. Emit all daily observations for every candidate contract (both legs,
-   from first listing through expiration) — the full lifecycle needed for
-   same-contract exit prices and daily delta hedging.
+1. 找出 2017-2021 年间任一时点通过 30 日 ATM 候选筛选的全部
+   ``(symbol, strike, expiration)`` 组合。筛选条件为 DTE ∈ [25, 35]、
+   |delta| ∈ [0.35, 0.65]、IV 已收敛、bid ≥ 0.01、相对价差 ≤ 0.30。
+   参数与 ``materialize_options.py`` 中的 ``compute_straddles()`` 保持一致，
+   以便从该切片重新生成的 ``options_straddles_daily.parquet`` 与原文件逐字节一致。
+2. 输出每份候选合约从首次挂牌到到期的全部日度观测，且同时保留 call 与 put 两条腿。
+   这些完整生命周期数据用于计算同一合约的退出价格和每日 delta 对冲。
 
-Output: ``options_straddles_raw/year=YYYY.parquet`` (hive-partitioned).
+输出：``options_straddles_raw/year=YYYY.parquet``，按 Hive 目录分区。
 
-Run from repo root:
+从仓库根目录运行：
 
     uv run python data/equities/market/sp500/build_options_straddles_raw.py
 """
@@ -33,9 +30,8 @@ OUT_DIR = Path(__file__).parent / "options_straddles_raw"
 
 YEARS = [2017, 2018, 2019, 2020, 2021]
 
-# Must match compute_straddles() in materialize_options.py so the derived
-# options_straddles_daily.parquet is byte-identical when regenerated from
-# this slim set.
+# 必须与 materialize_options.py 中的 compute_straddles() 保持一致，确保从该精简
+# 数据集重新生成的 options_straddles_daily.parquet 与原文件逐字节一致。
 STRADDLE_DTE_WINDOW = (25, 35)
 STRADDLE_TARGET_DELTA = 0.50
 STRADDLE_DELTA_TOL = 0.15
@@ -44,9 +40,7 @@ STRADDLE_MAX_REL_SPREAD = 0.30
 
 
 def identify_candidate_contracts(df: pl.DataFrame) -> pl.DataFrame:
-    """Return the unique `(symbol, strike, expiration)` triples that pass
-    the ATM straddle candidate filter at any point in the year.
-    """
+    """返回年内任一时点通过 ATM 跨式候选筛选的唯一合约三元组。"""
     rel_spread = (pl.col("ask") - pl.col("bid")) / pl.col("mid_price").clip(lower_bound=0.01)
     abs_delta = pl.col("delta").abs()
 
@@ -110,16 +104,14 @@ def main() -> None:
         n_candidates = len(candidates)
         print(f"  Candidate contracts (year-local): {n_candidates:,}")
 
-        # Also include candidates identified in adjacent years whose expirations
-        # fall within this year — a contract can enter the 25-35 DTE window in
-        # one year and be held across a year boundary. Safer to process all
-        # candidates globally in one final join, so do that below.
+        # 还需纳入相邻年度识别、但在本年度到期的候选合约。一份合约可能在上一年进入
+        # 25-35 DTE 窗口，并跨年持有。下文统一汇总全部候选合约后再连接，以保留跨年样本。
         candidates.write_parquet(OUT_DIR / f"_candidates_{year}.parquet")
         del df, candidates
         gc.collect()
         print(f"  Year {year} candidate scan: {time.time() - t0:.0f}s")
 
-    # Global candidate union (so cross-year lifecycles are preserved)
+    # 汇总全局候选合约，保留跨年度的完整生命周期
     print("\nBuilding global candidate union …")
     candidate_files = [OUT_DIR / f"_candidates_{y}.parquet" for y in YEARS]
     candidate_files = [p for p in candidate_files if p.exists()]
@@ -130,8 +122,7 @@ def main() -> None:
     )
     print(f"  Total unique candidate contracts: {len(all_candidates):,}")
 
-    # Pass 2: second sweep, keeping every daily observation of any candidate
-    # contract (both legs, entry through expiration).
+    # 第二阶段：再次扫描数据，保留每份候选合约从建仓至到期的全部日度观测及两条腿
     for year in YEARS:
         pattern = f"year={year}/*.parquet"
         files = list(RAW_DIR.glob(pattern))
@@ -157,7 +148,7 @@ def main() -> None:
         del df, kept
         gc.collect()
 
-    # Clean up interim candidate files
+    # 清理中间候选文件
     for p in candidate_files:
         p.unlink()
 

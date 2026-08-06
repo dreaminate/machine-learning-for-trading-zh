@@ -1,25 +1,24 @@
 #!/usr/bin/env python3
 """
-Download IEX HIST market data for microstructure analysis.
+下载用于市场微观结构分析的 IEX HIST 市场数据。
 
-IEX provides free historical market data on a T+1 basis with 12 months rolling history.
-No API key required - data is freely available with attribution.
+IEX 按 T+1 提供免费历史市场数据，滚动覆盖最近 12 个月。无需 API key，但使用时
+必须注明来源。
 
-Available feeds:
-- TOPS: Top of Book (Best Bid/Offer) - smaller files, BBO analysis only
-- DEEP: Depth of Book - full price-level depth, required for LOB reconstruction
+可用 feed：
+- TOPS：Top of Book（Best Bid/Offer），文件较小，仅适用于 BBO 分析；
+- DEEP：Depth of Book，包含完整价位深度，重建 LOB 时必须使用。
 
-File sizes: ~5-10 GB/day for liquid trading days, ~150-500 MB for low-volume days
+文件大小：高成交量交易日约 5-10 GB，低成交量交易日约 150-500 MB。
 
-Usage:
-    python iex_hist.py --list                    # List available dates
-    python iex_hist.py --smallest                # Download smallest available file
-    python iex_hist.py --date 20241220           # Download specific date
-    python iex_hist.py --date 20241220 --deep    # Download DEEP (full depth)
+用法：
+    python iex_hist.py --list                    # 列出可用日期
+    python iex_hist.py --smallest                # 下载最小的可用文件
+    python iex_hist.py --date 20241220           # 下载指定日期
+    python iex_hist.py --date 20241220 --deep    # 下载完整深度 DEEP 数据
 
-Attribution (Required):
-    Data provided for free by IEX. By accessing or using IEX Historical Data,
-    you agree to the IEX Historical Data Terms of Use:
+来源说明（必须保留）：
+    数据由 IEX 免费提供。访问或使用 IEX Historical Data 即表示同意其使用条款：
     https://www.iexexchange.io/legal/hist-data-terms
 """
 
@@ -38,12 +37,12 @@ from utils.downloading import (
     resolve_data_dir,
 )
 
-# IEX HIST API endpoint (discovered via browser inspection)
-# Note: This undocumented endpoint may change. If it fails, download manually from:
+# IEX HIST API endpoint，通过浏览器检查发现。该 endpoint 未正式公开，可能变更；
+# 若调用失败，请从以下页面手动下载：
 # https://iextrading.com/trading/market-data/#hist-download
 HIST_API_URL = "https://iextrading.com/api/1.0/hist"
 
-# Required headers to access the API
+# 访问 API 所需 headers
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
     "Referer": "https://iextrading.com/trading/market-data/",
@@ -52,11 +51,11 @@ HEADERS = {
 
 def get_available_dates() -> dict:
     """
-    Fetch the catalog of all available HIST files.
+    获取全部可用 HIST 文件目录。
 
-    Returns
+    返回
     -------
-    dict mapping date strings to list of available feeds
+    将日期字符串映射到可用 feed 列表的字典。
     """
     response = requests.get(HIST_API_URL, headers=HEADERS, timeout=30)
     response.raise_for_status()
@@ -65,18 +64,18 @@ def get_available_dates() -> dict:
 
 def find_smallest_file(feed: str = "TOPS", max_size_mb: int = 500) -> dict | None:
     """
-    Find the smallest available file for testing.
+    查找用于测试的最小可用文件。
 
-    Parameters
+    参数
     ----------
     feed : str
-        'TOPS' or 'DEEP'
+        ``'TOPS'`` 或 ``'DEEP'``。
     max_size_mb : int
-        Maximum file size in MB
+        最大文件大小，单位为 MB。
 
-    Returns
+    返回
     -------
-    dict with date, size_mb, and link, or None if no suitable file found
+    包含 date、size_mb、link 的字典；没有合适文件时返回 None。
     """
     catalog = get_available_dates()
 
@@ -85,7 +84,7 @@ def find_smallest_file(feed: str = "TOPS", max_size_mb: int = 500) -> dict | Non
         for entry in entries:
             if entry["feed"] == feed:
                 size_mb = int(entry["size"]) / 1e6
-                if 50 < size_mb < max_size_mb:  # Skip empty/tiny files
+                if 50 < size_mb < max_size_mb:  # 跳过空文件和过小文件
                     candidates.append({"date": date, "size_mb": size_mb})
 
     if not candidates:
@@ -102,30 +101,30 @@ def download_hist_file(
     dry_run: bool = False,
 ) -> Path | None:
     """
-    Download IEX HIST pcap file for a given date.
+    下载指定日期的 IEX HIST pcap 文件。
 
-    Parameters
+    参数
     ----------
     date : str
-        Date in YYYYMMDD format
+        YYYYMMDD 格式的日期。
     feed : str
-        'DEEP' for full depth, 'TOPS' for top-of-book (smaller files)
+        ``'DEEP'`` 表示完整深度；``'TOPS'`` 表示 top-of-book，文件较小。
     data_dir : Path
-        Directory to save downloaded files
+        保存下载文件的目录。
     force : bool
-        Re-download even if file exists
+        即使文件已存在也重新下载。
     dry_run : bool
-        Show what would be downloaded without downloading
+        只显示待下载内容，不执行下载。
 
-    Returns
+    返回
     -------
-    Path to downloaded file, or None if dry_run
+    已下载文件的 Path；dry_run 时返回 None。
     """
     feed = feed.upper()
     if feed not in ["TOPS", "DEEP"]:
         raise ValueError("feed must be 'TOPS' or 'DEEP'")
 
-    # Fetch catalog to get download link
+    # 获取目录以取得下载链接
     catalog = get_available_dates()
 
     if date not in catalog:
@@ -134,7 +133,7 @@ def download_hist_file(
         print(f"Available date range: {available[0]} to {available[-1]}")
         sys.exit(1)
 
-    # Find matching feed entry
+    # 查找匹配的 feed 记录
     entries = catalog[date]
     target = next((e for e in entries if e["feed"] == feed), None)
 
@@ -143,7 +142,7 @@ def download_hist_file(
         print(f"ERROR: No {feed} feed for {date}. Available: {available}")
         sys.exit(1)
 
-    # Construct local filename
+    # 构造本地文件名
     filename = f"{date}_IEXTP1_{feed}{target['version']}.pcap.gz"
     local_path = data_dir / filename
 
@@ -160,7 +159,7 @@ def download_hist_file(
         print(f"  Destination: {local_path}")
         return None
 
-    # Download with progress
+    # 显示进度并下载
     print(f"Downloading {feed} for {date} ({size_mb:.0f} MB)...")
 
     response = requests.get(target["link"], headers=HEADERS, stream=True, timeout=300)
@@ -224,14 +223,14 @@ def main():
     print("Terms: https://www.iexexchange.io/legal/hist-data-terms")
     print()
 
-    # Determine feed type
+    # 确定 feed 类型
     feed = "DEEP" if args.deep else "TOPS"
     print(f"Feed: {feed}")
 
     if args.dry_run:
         print_dry_run_notice()
 
-    # List available dates
+    # 列出可用日期
     if args.list:
         print("\nFetching catalog...")
         catalog = get_available_dates()
@@ -241,7 +240,7 @@ def main():
         print(f"Range: {dates[0]} to {dates[-1]}")
         print()
 
-        # Show recent dates with sizes
+        # 显示近期日期及文件大小
         print("Recent files:")
         for date in dates[-10:]:
             entries = catalog[date]
@@ -251,7 +250,7 @@ def main():
 
         return
 
-    # Find smallest file
+    # 查找最小文件
     if args.smallest:
         print(f"\nFinding smallest {feed} file (max {args.max_size_mb} MB)...")
         smallest = find_smallest_file(feed, args.max_size_mb)
@@ -263,20 +262,20 @@ def main():
         print(f"Found: {smallest['date']} ({smallest['size_mb']:.0f} MB)")
         args.date = smallest["date"]
 
-    # Download specific date
+    # 下载指定日期
     if not args.date:
         print("\nERROR: Specify --date, --smallest, or --list")
         parser.print_help()
         sys.exit(1)
 
-    # Resolve data directory
+    # 解析数据目录
     data_path = resolve_data_dir(args.data_path)
     output_dir = data_path / "equities" / "market" / "microstructure" / "iex" / feed.lower()
     output_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"Output: {output_dir}")
 
-    # Download
+    # 下载
     result = download_hist_file(
         date=args.date,
         feed=feed,

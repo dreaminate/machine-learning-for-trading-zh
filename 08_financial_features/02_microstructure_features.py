@@ -14,39 +14,39 @@
 # ---
 
 # %% [markdown]
-# # Microstructure Features
+# # 市场微观结构特征
 #
-# **Chapter 8: Feature Engineering**
-# **Section Reference**: 8.2 - Price-Derived Features (Microstructure)
-# **Docker image**: `ml4t`
+# **第 8 章：特征工程**
+# **对应正文**：第 8.2 节 - 价格派生特征（市场微观结构）
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
+# ## 目的
 #
-# Microstructure features capture market dynamics invisible in daily OHLCV data.
-# They proxy for **liquidity**, **information flow**, and **execution quality**.
+# 市场微观结构特征用于捕捉日频 OHLCV 数据无法反映的市场动态，
+# 并作为**流动性**、**信息流**和**执行质量**的代理。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# 1. Compute trade-based liquidity features (Kyle λ, Amihud, Roll spread)
-# 2. Understand order flow imbalance and its predictive content
-# 3. Distinguish between **flow features** and **state features** (critical!)
-# 4. Know which features are alpha vs feasibility/cost inputs
+# 1. 计算基于交易的流动性特征，包括 Kyle λ、Amihud、Roll spread
+# 2. 理解 order flow imbalance 及其预测信息
+# 3. 区分 **flow features** 与 **state features**
+# 4. 判断哪些特征属于 alpha，哪些用于可行性或成本估计
 #
-# ## Feature Categories
+# ## 特征分类
 #
-# | Category | Features | Data Required |
+# | 类别 | 特征 | 所需数据 |
 # |----------|----------|---------------|
-# | **Liquidity** | Kyle λ, Amihud, Roll | OHLCV bars |
-# | **Order Flow** | OFI, trade intensity | Trade data |
-# | **Book State** | Spread, depth | LOB snapshots |
+# | **流动性** | Kyle λ、Amihud、Roll | OHLCV bars |
+# | **Order Flow** | OFI、trade intensity | Trade 数据 |
+# | **Order Book 状态** | Spread、depth | LOB 快照 |
 #
-# ## Data Policy
+# ## 数据使用原则
 #
-# Uses **real NASDAQ ITCH data**. The notebook raises a clear error when ITCH
-# is missing rather than substituting a synthetic toy panel.
+# 使用**真实 NASDAQ ITCH 数据**。缺少 ITCH 数据时，notebook 会明确报错，
+# 不会静默替换为合成示例面板。
 
 # %%
-"""Microstructure Features — compute trade-based liquidity and order flow features from tick data."""
+"""市场微观结构特征：根据 tick 数据计算流动性与 order flow 特征。"""
 
 from __future__ import annotations
 
@@ -69,14 +69,14 @@ set_global_seeds(SEED)
 
 
 # %% [markdown]
-# ## 1. Data Loading with Availability Check
+# ## 1. 加载数据并检查可用性
 #
-# Microstructure analysis requires high-frequency data. The loader raises
-# a clear error if ITCH is missing — no silent fallback to synthetic data.
+# 微观结构分析需要高频数据。缺少 ITCH 时 loader 会明确报错，
+# 不会静默退回合成数据。
 
 # %%
-# Load real ITCH trade data — the notebook fails loudly if the data is
-# missing rather than silently substituting a synthetic toy panel.
+# 加载真实 ITCH trade 数据；数据缺失时 notebook 会直接失败，
+# 而不是静默使用合成示例面板。
 
 from data import load_nasdaq_itch
 
@@ -91,10 +91,10 @@ print(f"ITCH data available: {len(sample):,} trade messages loaded")
 # %%
 trades = load_nasdaq_itch(message_types=["P"], symbols=["AAPL", "MSFT", "TSLA"])
 
-# Convert price from 10,000ths to dollars
+# 将以万分之一美元表示的价格转换为美元
 trades = trades.with_columns((pl.col("price") / 10000.0).alias("price"))
 
-# Filter to regular trading hours
+# 筛选正常交易时段
 trades = trades.filter(
     (pl.col("timestamp").dt.time() >= time(9, 30)) & (pl.col("timestamp").dt.time() < time(16, 0))
 ).sort(["stock", "timestamp"])
@@ -102,10 +102,10 @@ trades = trades.filter(
 print(f"Loaded {len(trades):,} trades across {trades['stock'].n_unique()} stocks")
 
 # %% [markdown]
-# ## 2. Aggregate to Bars
+# ## 2. 聚合为 Bars
 #
-# Trade-based features work on aggregated bars (not tick-by-tick).
-# Common intervals: 1m, 5m, 15m for intraday; daily for cross-sectional.
+# 基于交易的特征使用聚合 bars，而不是逐 tick 计算。
+# 常见日内周期为 1 分钟、5 分钟、15 分钟；横截面分析通常使用日频。
 
 
 # %%
@@ -116,7 +116,7 @@ def aggregate_to_bars(
     price_col: str = "price",
     volume_col: str = "shares",
 ) -> pl.DataFrame:
-    """Aggregate trades to OHLCV bars with volume breakdown."""
+    """将 trades 聚合为 OHLCV bars，并拆分成交量。"""
     bars = (
         trades.sort([stock_col, "timestamp"])
         .group_by_dynamic("timestamp", every=interval, by=stock_col)
@@ -133,7 +133,7 @@ def aggregate_to_bars(
         .sort([stock_col, "timestamp"])
     )
 
-    # Add returns and dollar volume
+    # 添加收益率与 dollar volume
     return bars.with_columns(
         [
             (pl.col("close") / pl.col("close").shift(1).over(stock_col) - 1).alias("returns"),
@@ -142,27 +142,27 @@ def aggregate_to_bars(
     )
 
 
-# Create 5-minute bars
+# 创建 5 分钟 bars
 bars = aggregate_to_bars(trades, interval="5m")
 print(f"Aggregated to {len(bars):,} bars")
 print(f"Columns: {bars.columns}")
 
-# Focus on one stock for visualization
+# 选择一只股票进行可视化
 FOCUS_STOCK = "AAPL"
 focus_bars = bars.filter(pl.col("stock") == FOCUS_STOCK).drop_nulls(["returns"])
 print(f"\n{FOCUS_STOCK}: {len(focus_bars):,} bars")
 
 # %% [markdown]
-# ## 3. Trade-Based Liquidity Features
+# ## 3. 基于交易的流动性特征
 #
-# These features require only OHLCV bars (widely available).
-# They proxy for market liquidity and trading costs.
+# 这些特征只需要较易获取的 OHLCV bars，
+# 用于代理市场流动性和交易成本。
 #
-# | Feature | Formula | Interpretation |
+# | 特征 | 公式 | 含义 |
 # |---------|---------|----------------|
-# | Kyle λ | Cov(ΔP, V) / Var(V) | Price impact per unit volume |
-# | Amihud | \|r\| / DollarVol | Illiquidity ratio |
-# | Roll Spread | 2√(-Cov(ΔP_t, ΔP_{t-1})) | Implied bid-ask spread |
+# | Kyle λ | Cov(ΔP, V) / Var(V) | 单位成交量的价格冲击 |
+# | Amihud | \|r\| / DollarVol | 非流动性比率 |
+# | Roll Spread | 2√(-Cov(ΔP_t, ΔP_{t-1})) | 隐含 bid-ask spread |
 
 # %%
 from ml4t.engineer.features.microstructure import (
@@ -176,17 +176,17 @@ from ml4t.engineer.features.microstructure import (
     volume_synchronicity,
 )
 
-# Compute all trade-based features
+# 计算全部基于交易的特征
 PERIOD = 20
 
 features_df = focus_bars.with_columns(
     [
-        # Liquidity measures
+        # 流动性指标
         kyle_lambda("returns", "volume", period=PERIOD).alias("kyle_lambda"),
         amihud_illiquidity("returns", "volume", "close", period=PERIOD).alias("amihud"),
         roll_spread_estimator("close", period=PERIOD).alias("roll_spread"),
         realized_spread("high", "low", "close", period=PERIOD).alias("realized_spread"),
-        # Order flow proxies (from bar data)
+        # 根据 bar 数据计算 order flow 代理
         order_flow_imbalance("volume", "close", use_tick_rule=True).alias("ofi"),
         trade_intensity("volume", period=PERIOD).alias("trade_intensity"),
         price_impact_ratio("returns", "volume", period=PERIOD).alias("price_impact"),
@@ -200,24 +200,23 @@ print("Trade-based features computed:")
 features_df.select(["timestamp", "close", "kyle_lambda", "amihud", "roll_spread", "ofi"]).tail(10)
 
 # %% [markdown]
-# **Interpretation**: Kyle lambda measures price impact per unit volume -- higher
-# values mean the market is less liquid. Amihud illiquidity captures the same
-# concept via |return|/dollar-volume. Despite both proxying for illiquidity,
-# their correlation can be weak or negative with small samples because
-# they emphasize different aspects: Kyle lambda uses return-volume covariance
-# (directional impact), while Amihud uses absolute return per dollar traded.
-# Cross-sectional agreement improves with longer samples and more stocks.
+# **结果解读**：Kyle lambda 衡量单位成交量的价格冲击，取值越高表示市场流动性越差。
+# Amihud illiquidity 通过 |return|/dollar-volume 衡量相同概念。
+# 尽管二者都是非流动性代理，小样本下相关性仍可能较弱甚至为负，
+# 因为侧重点不同：Kyle lambda 使用收益-成交量协方差，反映方向性冲击；
+# Amihud 使用单位成交金额对应的绝对收益。样本期越长、股票数量越多，
+# 两者的横截面一致性通常越高。
 
 # %% [markdown]
-# ### 3.1 Kyle Lambda (Price Impact)
+# ### 3.1 Kyle Lambda（价格冲击）
 #
-# High Kyle λ means prices move significantly per unit of volume — the market
-# is **illiquid** and trades have high impact.
+# Kyle λ 越高，单位成交量引发的价格变动越大，
+# 表示市场**流动性较差**且交易冲击较高。
 #
 # $$\lambda = \frac{\text{Cov}(\Delta P, V)}{\text{Var}(V)}$$
 
 # %%
-# Visualize Kyle Lambda
+# 展示 Kyle Lambda
 fig = make_subplots(
     rows=2,
     cols=1,
@@ -226,7 +225,7 @@ fig = make_subplots(
     vertical_spacing=0.1,
 )
 
-n = min(len(features_df), 200)  # Last ~2 days of 5m bars
+n = min(len(features_df), 200)  # 最近约 2 天的 5 分钟 bar
 fig.add_trace(
     go.Scatter(
         x=features_df["timestamp"].to_list()[-n:],
@@ -252,14 +251,14 @@ fig.update_layout(height=500, title=f"Kyle Lambda - {FOCUS_STOCK}")
 fig.show()
 
 # %% [markdown]
-# ### 3.2 Amihud Illiquidity
+# ### 3.2 Amihud 非流动性
 #
-# Amihud ratio measures absolute return per dollar traded. Higher = more illiquid.
+# Amihud ratio 衡量单位成交金额对应的绝对收益；取值越高，流动性越差。
 #
 # $$\text{Amihud} = \frac{1}{N} \sum_t \frac{|r_t|}{\text{DollarVolume}_t}$$
 
 # %%
-# Amihud vs Kyle comparison
+# 比较 Amihud 与 Kyle
 fig = make_subplots(
     rows=2,
     cols=1,
@@ -290,22 +289,22 @@ fig.add_trace(
 fig.update_layout(height=500, title="Liquidity Measures Comparison")
 fig.show()
 
-# Correlation
+# 相关性
 corr = features_df.select(pl.corr("kyle_lambda", "amihud")).item()
 print(f"Kyle λ / Amihud correlation: {corr:.3f}")
 
 # %% [markdown]
-# ## 4. Order Flow Imbalance (OFI)
+# ## 4. 订单流不平衡（Order Flow Imbalance，OFI）
 #
-# OFI measures the buy-sell imbalance, proxying for **net order flow**.
+# OFI 衡量买卖不平衡，作为**净 order flow** 的代理。
 #
 # $$\text{OFI} = \frac{V_{buy} - V_{sell}}{V_{buy} + V_{sell}}$$
 #
-# **Important**: Without trade labels (exchange-provided buy/sell indicator),
-# we must estimate using the **tick rule** or **Lee-Ready algorithm**.
+# **注意**：如果没有交易所提供的买卖方向标签，
+# 必须使用 **tick rule** 或 **Lee-Ready algorithm** 估计。
 
 # %%
-# OFI visualization
+# 展示 OFI
 ofi_colors = ["#1f77b4" if x > 0 else "#ff7f0e" for x in features_df["ofi"].to_list()[-n:]]
 
 fig = make_subplots(
@@ -341,43 +340,43 @@ fig.update_layout(height=500, title=f"Order Flow Imbalance - {FOCUS_STOCK}")
 fig.show()
 
 # %% [markdown]
-# ## 5. Feature Timing: Alpha vs Feasibility
+# ## 5. 特征时序：Alpha 与可行性
 #
-# **Critical distinction**: Some microstructure features are alpha signals;
-# others are feasibility/cost state variables.
+# **关键区别**：部分微观结构特征是 alpha 信号，
+# 其他特征则是可行性或成本状态变量。
 #
-# | Feature | Category | Lag Requirement | Use Case |
+# | 特征 | 类别 | Lag 要求 | 用途 |
 # |---------|----------|-----------------|----------|
-# | **OFI** | Alpha | Lagged 1+ bar | Predict next-bar returns |
-# | **Kyle λ** | Feasibility | Contemporaneous OK | Execution cost estimate |
-# | **Amihud** | Feasibility | Contemporaneous OK | Position sizing |
-# | **Trade Intensity** | Context | Contemporaneous OK | Regime detection |
+# | **OFI** | Alpha | 至少滞后 1 个 bar | 预测下一 bar 收益 |
+# | **Kyle λ** | 可行性 | 可使用同期值 | 估计执行成本 |
+# | **Amihud** | 可行性 | 可使用同期值 | 确定仓位规模 |
+# | **Trade Intensity** | 背景 | 可使用同期值 | 识别 regime |
 #
-# ### Alpha Features Must Be Lagged
+# ### Alpha 特征必须滞后
 #
-# When using OFI or similar flow features as **predictors**, you must lag them
-# to avoid look-ahead bias:
+# 使用 OFI 或类似 flow feature 作为**预测变量**时，必须执行滞后，
+# 以避免前视偏差：
 #
 # ```python
-# # WRONG: using contemporaneous OFI to predict same-bar returns
-# df["signal"] = df["ofi"]  # Look-ahead!
+# # 错误：使用同期 OFI 预测同一 bar 收益
+# df["signal"] = df["ofi"]  # 前视！
 #
-# # CORRECT: use lagged OFI
-# df["signal"] = df["ofi"].shift(1)  # Predicts next bar
+# # 正确：使用滞后 OFI
+# df["signal"] = df["ofi"].shift(1)  # 预测下一 bar
 # ```
 
 # %%
-# Demonstrate proper lagging for alpha features
+# 演示 alpha 特征的正确滞后方法
 alpha_df = features_df.with_columns(
     [
-        # Lagged OFI as alpha signal
+        # 使用滞后 OFI 作为 alpha 信号
         pl.col("ofi").shift(1).alias("ofi_lag1"),
-        # Forward return as target
+        # 使用前瞻收益作为目标
         pl.col("returns").shift(-1).alias("fwd_return"),
     ]
 )
 
-# Correlation analysis
+# 相关性分析
 alpha_df = alpha_df.drop_nulls(["ofi_lag1", "fwd_return"])
 
 corr_lagged = alpha_df.select(pl.corr("ofi_lag1", "fwd_return")).item()
@@ -388,71 +387,63 @@ print(f"  Lagged OFI vs Forward Return:        {corr_lagged:+.4f}")
 print(f"  Contemporaneous OFI vs Same Return:  {corr_contemp:+.4f} (leaky!)")
 
 # %% [markdown]
-# **Interpretation**: The contemporaneous correlation is typically much larger
-# than the lagged correlation — this gap is the signature of look-ahead bias.
-# Any strategy that uses same-bar OFI to trade same-bar returns is
-# implicitly assuming you know the future. The lagged correlation is the
-# realistic signal strength. With limited intraday data (few bars per stock),
-# both correlations may be noisy; longer samples sharpen the distinction.
+# **结果解读**：同期相关通常明显高于滞后相关，这一差距是前视偏差的典型表现。
+# 使用同一 bar 的 OFI 交易同一 bar 收益，相当于隐含假设已经知道未来。
+# 滞后相关才反映现实信号强度。日内数据有限时，每只股票 bars 较少，
+# 两种相关都可能有较大噪声；扩大样本可以更清楚地区分。
 
 # %% [markdown]
-# ## 6. Flow vs State: Critical Distinction
+# ## 6. Flow 与 State：关键区别
 #
-# > **WARNING: Flow vs State Confusion**
+# > **注意：不要混淆 Flow 与 State**
 # >
-# > Many practitioners confuse **flow features** (events over a window) with
-# > **state features** (snapshot at a point in time).
+# > 实务中经常把**flow features**，即窗口内事件，
+# > 与**state features**，即时点快照，混为一谈。
 #
-# | Concept | Example | Correct Computation |
+# | 概念 | 示例 | 正确计算方式 |
 # |---------|---------|---------------------|
-# | **Flow** | Trades in last 5 min | Count events in window |
-# | **State** | Current bid-ask spread | Snapshot of book state |
-# | **Flow** | Volume imbalance | Sum buy vs sell volume |
-# | **State** | Book depth at best bid | Current LOB level |
+# | **Flow** | 最近 5 分钟 trades | 统计窗口内事件 |
+# | **State** | 当前 bid-ask spread | Order book 状态快照 |
+# | **Flow** | Volume imbalance | 汇总买入与卖出成交量 |
+# | **State** | 最优 bid 档位的 book depth | 当前 LOB 档位 |
 #
-# ### Order Book Spread: A State Feature
+# ### 订单簿价差：状态特征
 #
-# The bid-ask spread is a **state** property — the current top of book.
-# You cannot compute it from order **flow** (arrivals) because:
+# Bid-ask spread 是当前 top of book 的**状态**属性，
+# 不能仅根据订单到达形成的 order **flow** 计算，原因如下：
 #
-# 1. Cancellations remove orders but aren't in arrival flow
-# 2. Executions remove orders from the book
-# 3. The book has memory; flow only captures additions
+# 1. 撤单会移除订单，但不属于到达流
+# 2. 成交会从 order book 中移除订单
+# 3. Order book 具有记忆性，而 flow 只捕捉新增订单
 #
-# **Correct approach**: Reconstruct the full LOB state (see Chapter 3).
+# **正确方法**：重建完整 LOB 状态，见第 3 章。
 
 # %%
-# Demonstration: Flow-based "spread" is NOT the real spread
+# 演示：根据 flow 计算的“spread”不是真实 spread
 print("For LOB state reconstruction, see Chapter 3 notebooks.")
 print("This notebook focuses on trade-based features (flow only).")
 
 # %% [markdown]
-# ## 7. Composite Liquidity Score
+# ## 7. 综合流动性评分
 #
-# Combining multiple liquidity metrics into a single score via z-score
-# normalization then summation.
+# 先对多个流动性指标进行 Z-score 标准化，再求和形成单一评分。
 #
-# ### Scope: descriptive composite construction, not a prediction signal
+# ### 适用范围：描述性综合指标，不是预测信号
 #
-# The z-scores below use **full-sample** mean and standard deviation across the
-# entire history of each metric. The resulting composite is an *ex-post*
-# characterization of how the three illiquidity measures combine on this
-# sample — useful for the dashboard and the qualitative comparison that
-# follows. It is **not** a lookahead-safe feature: each daily z-score depends
-# on the global mean and variance computed over future as well as past data,
-# so using `illiquidity_score` directly as a regression feature would leak
-# future information into the training set.
+# 下列 Z-score 使用各指标**全样本**历史的均值和标准差。
+# 所得综合指标只是三项非流动性指标在当前样本上的*事后*描述，
+# 适合用于面板和后续定性比较。它**不具备防前视安全性**：
+# 每日 Z-score 依赖同时使用未来与过去数据计算的全局均值和方差，
+# 直接将 `illiquidity_score` 用作回归特征会把未来信息泄漏到训练集。
 #
-# The lookahead-safe construction (expanding-window percentiles / rolling
-# z-scores) is demonstrated in
-# [`06_robustness_sensitivity.py`](06_robustness_sensitivity.ipynb) §5, which
-# uses expanding-window quantiles to threshold a state variable without
-# leaking future values, and again in the per-case-study feature pipelines
-# under `case_studies/*/data/features/` where production features are
-# constructed inside walk-forward folds.
+# 防前视安全的构造方法，包括扩展窗口分位数与滚动 Z-score，
+# 见 [`06_robustness_sensitivity.py`](06_robustness_sensitivity.ipynb) 第 5 节。
+# 该节使用扩展窗口分位数为状态变量设阈值，不泄漏未来取值。
+# `case_studies/*/data/features/` 下的各案例特征流水线也会在
+# walk-forward folds 内构建生产特征。
 
 # %%
-# Z-score normalize each feature (full-sample for illustration)
+# 对各特征执行 Z-score 标准化；为演示使用全样本
 liquidity_features = ["kyle_lambda", "amihud", "roll_spread"]
 
 for feat in liquidity_features:
@@ -462,9 +453,9 @@ for feat in liquidity_features:
         std_val = 1.0
     features_df = features_df.with_columns(
         ((pl.col(feat) - mean_val) / std_val).alias(f"{feat}_z")
-    )  # Full-sample z-score — use rolling in production
+    )  # 全样本 z-score；生产环境应改用滚动计算
 
-# Composite illiquidity score
+# 综合非流动性评分
 features_df = features_df.with_columns(
     (pl.col("kyle_lambda_z") + pl.col("amihud_z") + pl.col("roll_spread_z")).alias(
         "illiquidity_score"
@@ -472,7 +463,7 @@ features_df = features_df.with_columns(
 )
 
 # %%
-# Dashboard visualization
+# 面板可视化
 fig = make_subplots(
     rows=4,
     cols=1,
@@ -527,13 +518,12 @@ fig.update_layout(height=700, title=f"Microstructure Dashboard - {FOCUS_STOCK}",
 fig.show()
 
 # %% [markdown]
-# ## 8. Cross-Stock Comparison
+# ## 8. 跨股票比较
 #
-# Microstructure features help identify which stocks are more liquid
-# and thus have lower trading costs.
+# 微观结构特征有助于识别流动性更高、交易成本更低的股票。
 
 # %%
-# Compute features for all stocks
+# 为全部股票计算特征
 all_features = bars.with_columns(
     [
         kyle_lambda("returns", "volume", period=PERIOD).alias("kyle_lambda"),
@@ -541,7 +531,7 @@ all_features = bars.with_columns(
     ]
 ).drop_nulls(["kyle_lambda", "amihud"])
 
-# Summary by stock
+# 按股票汇总
 summary = (
     all_features.group_by("stock")
     .agg(
@@ -559,40 +549,39 @@ print("Liquidity Summary by Stock:")
 summary
 
 # %% [markdown]
-# **Interpretation**: Cross-stock liquidity differences inform **position sizing**.
-# Illiquid names require smaller positions to avoid market impact. Note that
-# Kyle lambda and Amihud can rank stocks differently — Kyle lambda captures
-# directional price-volume covariance while Amihud measures absolute return per
-# dollar traded. Using multiple liquidity proxies provides a more robust picture
-# than relying on any single measure. In production, these features feed the
-# feasibility overlay that gates position size (see `06_robustness_sensitivity`).
+# **结果解读**：股票之间的流动性差异会影响**仓位规模**。
+# 非流动性股票需要更小仓位，以减少市场冲击。Kyle lambda 与 Amihud
+# 可能给出不同排名：前者捕捉方向性价格-成交量协方差，
+# 后者衡量单位成交金额的绝对收益。组合多个流动性代理比依赖单一指标更稳健。
+# 生产环境中，这些特征进入约束仓位规模的可行性 overlay，
+# 见 `06_robustness_sensitivity`。
 
 # %% [markdown]
-# ## Summary
+# ## 总结
 #
-# ### Trade-Based Features (OHLCV)
+# ### 基于交易的特征（OHLCV）
 #
-# | Feature | Library Function | Use Case |
+# | 特征 | 库函数 | 用途 |
 # |---------|------------------|----------|
-# | Kyle λ | `kyle_lambda()` | Price impact estimation |
-# | Amihud | `amihud_illiquidity()` | Illiquidity premium |
-# | Roll Spread | `roll_spread_estimator()` | Transaction cost proxy |
-# | OFI | `order_flow_imbalance()` | Short-term prediction |
-# | Trade Intensity | `trade_intensity()` | Activity regime |
+# | Kyle λ | `kyle_lambda()` | 估计价格冲击 |
+# | Amihud | `amihud_illiquidity()` | 非流动性溢价 |
+# | Roll Spread | `roll_spread_estimator()` | 交易成本代理 |
+# | OFI | `order_flow_imbalance()` | 短期预测 |
+# | Trade Intensity | `trade_intensity()` | 交易活跃度 regime |
 #
-# ### Critical Distinctions
+# ### 关键区别
 #
-# 1. **Alpha vs Feasibility**: OFI is alpha (lag it!); Kyle λ is feasibility (use directly)
-# 2. **Flow vs State**: Trade arrivals ≠ book state; don't compute "spread" from flow
-# 3. **Data requirements**: These features work on bars; LOB features need tick data
+# 1. **Alpha 与可行性**：OFI 是 alpha，必须滞后；Kyle λ 用于可行性，可直接使用
+# 2. **Flow 与 State**：Trade arrival 不等于 book state；不要根据 flow 计算“spread”
+# 3. **数据要求**：这些特征适用于 bars；LOB 特征需要 tick 数据
 #
-# ### Integration with Strategy
+# ### 与策略整合
 #
-# - **Feasibility overlay**: Use Kyle λ, Amihud to size positions and filter illiquid names
-# - **Cost estimation**: Use Roll spread, realized spread for transaction cost models
-# - **Alpha signals**: Use lagged OFI, trade intensity for short-horizon prediction
+# - **可行性 overlay**：使用 Kyle λ、Amihud 确定仓位规模并过滤非流动性股票
+# - **成本估计**：在交易成本模型中使用 Roll spread、realized spread
+# - **Alpha 信号**：使用滞后 OFI、trade intensity 进行短期限预测
 #
-# ### Next Notebooks
+# ### 后续 Notebooks
 #
-# - `03_structural_cross_instrument_features` — Cross-asset, carry, options-implied (§8.3)
-# - `04_fundamentals_macro_calendar` — Fundamentals, macro, calendar (§8.4)
+# - `03_structural_cross_instrument_features`：跨资产、carry、options-implied 特征（第 8.3 节）
+# - `04_fundamentals_macro_calendar`：基本面、宏观与日历特征（第 8.4 节）

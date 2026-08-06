@@ -1,6 +1,6 @@
-# Pre-commit hooks for ML4T Technical Review
-# Install: pre-commit install
-# Run manually: pre-commit run --all-files
+# ML4T 技术审查使用的 pre-commit hook
+# 安装：pre-commit install
+# 手动运行：pre-commit run --all-files
 
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
@@ -26,10 +26,9 @@ repos:
 
   - repo: local
     hooks:
-      # Compile-time syntax check. ast.parse misses errors raised only at
-      # compile time (duplicate kwargs, await outside async, return at module
-      # level, etc.) — `python -m py_compile` invokes the full compile()
-      # path and catches them. Cheap; runs on every staged Python file.
+      # 编译期语法检查。ast.parse 无法捕获只在编译期抛出的错误，例如重复 kwarg、
+      # 在 async 外使用 await、模块级 return 等。`python -m py_compile` 调用完整
+      # compile() 路径，可以捕获这些问题。运行成本低，对每个已暂存 Python 文件执行。
       - id: py-compile
         name: python -m py_compile (catches duplicate kwargs etc.)
         language: system
@@ -37,11 +36,10 @@ repos:
         types: [python]
         exclude: \.ipynb$
 
-      # Sync gate: a stamped notebook must be its CURRENT .py executed in a
-      # production run. Fails if any provenance-stamped .ipynb is stale (its
-      # paired .py changed since execution) or was committed from a TEST-mode
-      # run. Unstamped notebooks are advisory only (gradual adoption). See
-      # scripts/notebook_provenance.py.
+      # 同步 gate：带 stamp 的 notebook 必须来自当前 .py 的 production 运行。如果任一带
+      # provenance stamp 的 .ipynb 已过期，即配对 .py 在执行后发生变化，或来自 TEST 模式
+      # 运行，则检查失败。未加 stamp 的 notebook 只给出提示，以便逐步采用。详见
+      # scripts/notebook_provenance.py。
       - id: notebook-sync
         name: notebook provenance sync gate
         language: system

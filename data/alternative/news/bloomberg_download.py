@@ -1,26 +1,25 @@
 #!/usr/bin/env python3
-"""
-Download Bloomberg Financial News dataset from HuggingFace.
+"""从 HuggingFace 下载 Bloomberg Financial News 数据集。
 
-446K financial news articles with full article text, headlines, and real timestamps
-from Bloomberg (2006-2013). Apache 2.0 license.
+数据集包含 Bloomberg 在 2006-2013 年间发布的约 44.6 万篇金融新闻，提供文章全文、
+标题与真实时间戳，采用 Apache 2.0 许可证。
 
-Dataset: https://huggingface.co/datasets/danidanou/Bloomberg_Financial_News
+数据集：https://huggingface.co/datasets/danidanou/Bloomberg_Financial_News
 
-Usage:
-    python bloomberg_download.py                    # Download full dataset (~446K articles)
-    python bloomberg_download.py --dry-run          # Show what would be downloaded
+用法：
+    python bloomberg_download.py                    # 下载完整数据集，约 44.6 万篇
+    python bloomberg_download.py --dry-run          # 仅显示将要下载的内容
 
-Requirements:
-    - datasets library: pip install datasets
-    - Internet connection for HuggingFace download
+依赖：
+    - datasets 库：pip install datasets
+    - 可连接 HuggingFace 的网络环境
 """
 
 import argparse
 import sys
 from pathlib import Path
 
-# Add data/ to path for imports
+# 导入数据下载工具
 from utils.downloading import atomic_write_parquet, print_section, resolve_data_dir
 
 
@@ -80,7 +79,7 @@ def main():
     try:
         from huggingface_hub import hf_hub_download
 
-        # Download the parquet file directly (more reliable than datasets streaming)
+        # 直接下载 parquet 文件，比 datasets 流式读取更稳定
         print("Downloading parquet file via huggingface_hub...")
         parquet_path = hf_hub_download(
             repo_id="danidanou/Bloomberg_Financial_News",
@@ -90,25 +89,25 @@ def main():
         )
         print(f"Downloaded to: {parquet_path}")
 
-        # Read and normalize
+        # 读取并规范化数据
         df = pl.read_parquet(parquet_path)
         print(f"Read {len(df):,} articles")
 
-        # Normalize column names to lowercase
+        # 将列名统一为小写
         df = df.rename({col: col.lower() for col in df.columns})
 
-        # Parse date column if string
+        # 日期列为字符串时进行解析
         if df["date"].dtype == pl.Utf8:
             df = df.with_columns(pl.col("date").str.to_datetime().alias("date"))
 
-        # Drop null articles (should be very few)
+        # 删除正文为空的文章，预期数量很少
         n_before = len(df)
         df = df.filter(pl.col("article").is_not_null() & (pl.col("article").str.len_chars() > 10))
         n_dropped = n_before - len(df)
         if n_dropped > 0:
             print(f"Dropped {n_dropped:,} articles with null/empty text")
 
-        # Save with atomic write
+        # 采用原子写入方式保存
         atomic_write_parquet(df, output_file)
 
         print()
@@ -119,7 +118,7 @@ def main():
         print(f"File size: {output_file.stat().st_size / 1024 / 1024:.1f} MB")
         print(f"Date range: {df['date'].min()} to {df['date'].max()}")
 
-        # Show sample
+        # 展示样本
         print("\nSample headlines:")
         for row in df.head(3).iter_rows(named=True):
             text = str(row.get("headline", ""))[:80]

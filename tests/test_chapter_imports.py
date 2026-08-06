@@ -1,16 +1,13 @@
-"""Guard: per-chapter helper modules import from the repo root.
+"""防回归检查：各章辅助模块必须可从仓库根目录导入。
 
-Chapter directories are number-prefixed (``25_live_trading``), so they are not
-Python packages and their helper modules (``async_utils`` etc.) are only
-importable when the chapter directory is on ``sys.path``. ``sitecustomize.py``
-(declared as a top-level py-module in pyproject) arranges that at interpreter
-startup in every environment. This test pins that contract: a bare
-``import async_utils`` must succeed in a fresh interpreter started from the
-repo root, with no chapter directory injected onto the path.
+章节目录带数字前缀（如 ``25_live_trading``），因此不是 Python package；其中的
+``async_utils`` 等辅助模块只有在章节目录进入 ``sys.path`` 后才能导入。
+``sitecustomize.py`` 在 pyproject 中声明为顶层 py-module，并在各环境的解释器启动时
+设置路径。本测试固定该契约：从仓库根目录启动全新解释器、且不向路径注入章节目录时，
+直接执行 ``import async_utils`` 必须成功。
 
-If this fails, ``sitecustomize.py`` or its ``[tool.setuptools] py-modules``
-declaration was likely removed, or the package needs reinstalling
-(``uv pip install -e .``).
+如果测试失败，通常是 ``sitecustomize.py`` 或其 ``[tool.setuptools] py-modules`` 声明
+被移除，或需要执行 ``uv pip install -e .`` 重新安装 package。
 """
 
 from __future__ import annotations
@@ -26,15 +23,14 @@ _CHAPTER_DIR = re.compile(r"/\d\d_[^/]+/?$")
 
 
 def test_chapter_helper_imports_from_repo_root() -> None:
-    # Inherit the real environment (so PYTHONPATH=/app survives in Docker CI),
-    # but strip any pre-injected chapter directory so the test genuinely
-    # exercises the sitecustomize hook rather than a path the harness added.
+    # 继承真实环境，使 Docker CI 中的 PYTHONPATH=/app 保留；同时移除预先注入的章节
+    # 目录，确保测试真正覆盖 sitecustomize hook，而不是测试框架添加的路径。
     env = dict(os.environ)
     if pp := env.get("PYTHONPATH"):
         kept = [p for p in pp.split(os.pathsep) if not _CHAPTER_DIR.search(p)]
         env["PYTHONPATH"] = os.pathsep.join(kept)
 
-    # Representative sibling helpers from number-prefixed chapter dirs.
+    # 从数字前缀章节目录中选取具有代表性的同级辅助模块
     code = "import async_utils, limit_orderbook; print('ok')"
     result = subprocess.run(
         [sys.executable, "-c", code],

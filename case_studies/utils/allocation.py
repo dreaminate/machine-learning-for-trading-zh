@@ -1,10 +1,10 @@
-"""Shared allocation functions for Ch17 portfolio construction.
+"""第 17 章组合构建共用的资产配置函数。
 
-Each function takes (predictions, prices_df, top_k, ...) and returns
-pl.DataFrame with columns [time_col, symbol, weight].
+每个函数接收 `(predictions, prices_df, top_k, ...)`，并返回列为
+[time_col, symbol, weight] 的 pl.DataFrame。
 
-Predictions must have columns: [time_col, symbol, y_score].
-Prices must have columns: [time_col, symbol, close] or [time_col, symbol, ret].
+预测必须包含 [time_col, symbol, y_score]；价格必须包含
+[time_col, symbol, close] 或 [time_col, symbol, ret]。
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from scipy.cluster.hierarchy import leaves_list, linkage
 from scipy.spatial.distance import squareform
 
 # ---------------------------------------------------------------------------
-# Internal helpers
+# 内部辅助函数。
 # ---------------------------------------------------------------------------
 
 
@@ -26,7 +26,7 @@ def _select_top_bottom(
     time_col: str = "timestamp",
     score_col: str = "y_score",
 ) -> pl.DataFrame:
-    """Rank cross-sectionally and select top-K (and bottom-K if long_short)."""
+    """执行截面排序并选择 top-K；long_short 时同时选择 bottom-K。"""
     ranked = predictions.with_columns(
         cs_rank=pl.col(score_col).rank(method="ordinal", descending=True).over(time_col),
         n_assets=pl.col(score_col).count().over(time_col),
@@ -47,7 +47,7 @@ def _filter_prices_to_prediction_assets(
     predictions: pl.DataFrame,
     asset_col: str = "symbol",
 ) -> pl.DataFrame:
-    """Pre-filter prices to only assets in predictions (performance optimization)."""
+    """将价格预筛选至预测中的资产，以优化性能。"""
     pred_assets = predictions[asset_col].unique()
     return prices_df.filter(pl.col(asset_col).is_in(pred_assets))
 
@@ -57,7 +57,7 @@ def _returns_from_prices(
     time_col: str = "timestamp",
     asset_col: str = "symbol",
 ) -> pl.DataFrame:
-    """Extract returns from prices: use 'ret' if available, else pct_change('close')."""
+    """从价格提取收益率：优先使用 'ret'，否则计算 pct_change('close')。"""
     if "ret" in prices_df.columns:
         return prices_df.select([time_col, asset_col, "ret"])
     return (
@@ -74,7 +74,7 @@ def _compute_rolling_vol(
     asset_col: str = "symbol",
     target_dtype: pl.DataType | None = None,
 ) -> pl.DataFrame:
-    """Compute rolling volatility from daily returns."""
+    """根据日收益率计算滚动波动率。"""
     returns = _returns_from_prices(prices_df, time_col, asset_col)
     result = returns.with_columns(vol=pl.col("ret").rolling_std(vol_window).over(asset_col)).select(
         [time_col, asset_col, "vol"]
@@ -88,7 +88,7 @@ def _normalize_within_sides(
     selected: pl.DataFrame,
     time_col: str = "timestamp",
 ) -> pl.DataFrame:
-    """Normalize inverse-vol weights within long/short sides separately."""
+    """分别在多头与空头侧归一化 inverse-vol 权重。"""
     selected = selected.with_columns(inv_vol=1.0 / pl.col("vol").clip(lower_bound=1e-6))
 
     long_w = selected.filter(pl.col("side") == "long").with_columns(
@@ -108,22 +108,22 @@ def _cap_weights(
     max_weight: float,
     time_col: str = "timestamp",
 ) -> pl.DataFrame:
-    """Cap per-asset weight and redistribute excess proportionally.
+    """限制逐资产权重，并按比例重新分配超额部分。
 
-    Iterates until no weight exceeds max_weight (handles cascading overflow).
-    Operates on long side only; short side is handled symmetrically.
+    迭代至全部权重都不超过 max_weight，以处理级联溢出。函数只描述多头侧处理，
+    空头侧按对称方式处理。
     """
     if max_weight >= 1.0:
         return df
 
-    for _ in range(20):  # convergence guard
+    for _ in range(20):  # 收敛保护。
         over = df.filter(pl.col("weight").abs() > max_weight + 1e-9)
         if over.is_empty():
             break
         df = df.with_columns(
             clipped=pl.col("weight").clip(-max_weight, max_weight),
         )
-        # Redistribute excess within each timestamp
+        # 在各时间戳内重新分配超额权重。
         excess_per_ts = df.group_by(time_col).agg(
             excess=(pl.col("weight") - pl.col("clipped")).sum()
         )
@@ -144,7 +144,7 @@ def _cap_weights(
 
 
 def _cluster_var(cov: np.ndarray, indices: list[int]) -> float:
-    """Cluster variance: inverse-vol portfolio variance within cluster."""
+    """计算簇方差，即簇内 inverse-vol 组合的方差。"""
     sub_cov = cov[np.ix_(indices, indices)]
     diag = np.clip(np.diag(sub_cov), 1e-10, None)
     inv_vol = 1.0 / np.sqrt(diag)
@@ -153,12 +153,12 @@ def _cluster_var(cov: np.ndarray, indices: list[int]) -> float:
 
 
 def _hrp_weights(cov_matrix: np.ndarray, corr_matrix: np.ndarray) -> np.ndarray:
-    """HRP weights via Lopez de Prado (2016): cluster, quasi-diag, bisect."""
+    """按 Lopez de Prado（2016）计算 HRP 权重：聚类、准对角化、递归二分。"""
     n = cov_matrix.shape[0]
     if n <= 1:
         return np.ones(n)
 
-    # Correlation distance
+    # 相关距离。
     dist = np.sqrt(0.5 * (1 - corr_matrix))
     np.fill_diagonal(dist, 0)
     dist = np.clip(dist, 0, None)
@@ -169,10 +169,10 @@ def _hrp_weights(cov_matrix: np.ndarray, corr_matrix: np.ndarray) -> np.ndarray:
     except Exception:
         return np.ones(n) / n
 
-    # Quasi-diagonalize
+    # 准对角化。
     sort_ix = leaves_list(link).tolist()
 
-    # Recursive bisection
+    # 递归二分。
     weights = np.ones(n)
     cluster_items = [sort_ix]
 
@@ -202,7 +202,7 @@ def _hrp_weights(cov_matrix: np.ndarray, corr_matrix: np.ndarray) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------
-# Public allocation functions
+# 公共资产配置函数。
 # ---------------------------------------------------------------------------
 
 
@@ -215,22 +215,21 @@ def compute_conformal_weights(
     floor_quantile: float = 0.01,
     time_col: str = "timestamp",
 ) -> pl.DataFrame:
-    """Conformal inverse-width position sizing.
+    """基于 conformal 区间宽度倒数的仓位配置。
 
-    Selects top-K by ``y_score`` and weights each selected asset by 1/Δ_i,
-    normalized within each side (long/short) so the leg sums to ±1. Widths
-    come from ``case_studies.utils.conformal.compute_conformal_widths`` and
-    are joined on (timestamp, symbol). Assets without a calibrated width at
-    that timestamp are dropped from the leg (the inverse-width sum
-    renormalizes accordingly).
+    按 ``y_score`` 选择 top-K，并以 1/Δ_i 为入选资产加权；在多头与空头各侧分别
+    归一化，使每条腿权重和为 ±1。区间宽度来自
+    ``case_studies.utils.conformal.compute_conformal_widths``，按
+    `(timestamp, symbol)` 连接。某时间戳缺少校准宽度的资产从对应腿中删除，
+    宽度倒数之和会相应重新归一化。
 
-    A small floor at ``floor_quantile`` of the in-sample width distribution
-    prevents 1/Δ blow-up when residuals happen to be identical.
+    使用样本内宽度分布的 ``floor_quantile`` 作为小幅下限，防止残差恰好相同时
+    1/Δ 爆炸。
     """
     selected = _select_top_bottom(predictions, top_k, long_short, time_col)
 
     widths = conformal_widths.select(time_col, "symbol", "width")
-    # Harmonize join dtypes to predictions/weights.
+    # 将连接 dtype 与 predictions/weights 统一。
     if widths[time_col].dtype != selected[time_col].dtype:
         widths = widths.cast({time_col: selected[time_col].dtype})
     if widths["symbol"].dtype != selected["symbol"].dtype:
@@ -272,9 +271,9 @@ def compute_inverse_vol_weights(
     long_short: bool = False,
     time_col: str = "timestamp",
 ) -> pl.DataFrame:
-    """Inverse-volatility weighting: select top-K by score, weight by 1/vol.
+    """Inverse-volatility 加权：按评分选择 top-K，再按 1/vol 加权。
 
-    Normalizes weights within each side (long/short) separately.
+    在多头与空头各侧分别归一化权重。
     """
     selected = _select_top_bottom(predictions, top_k, long_short, time_col)
     _prices = _filter_prices_to_prediction_assets(prices_df, predictions)
@@ -298,10 +297,10 @@ def compute_risk_parity_weights(
     long_short: bool = False,
     time_col: str = "timestamp",
 ) -> pl.DataFrame:
-    """Simplified risk-parity (approximate ERC) using vol^1.5 exponent.
+    """使用 vol^1.5 指数的简化 risk parity，即近似 ERC。
 
-    Uses inverse-vol^1.5 as a proxy for equal risk contribution --- accounts
-    for the empirical relationship between volatility and correlation.
+    使用 inverse-vol^1.5 近似 equal risk contribution，并考虑波动率与相关性之间的
+    实证关系。
     """
     selected = _select_top_bottom(predictions, top_k, long_short, time_col)
     _prices = _filter_prices_to_prediction_assets(prices_df, predictions)
@@ -313,7 +312,7 @@ def compute_risk_parity_weights(
         pl.col("vol").fill_null(pl.col("vol").median())
     )
 
-    # Risk-parity approximation: w_i proportional to 1 / vol_i^1.5
+    # Risk-parity 近似：w_i 与 1 / vol_i^1.5 成比例。
     selected = selected.with_columns(inv_vol=1.0 / (pl.col("vol").clip(lower_bound=1e-6) ** 1.5))
 
     long_w = selected.filter(pl.col("side") == "long").with_columns(
@@ -340,23 +339,23 @@ def compute_mvo_weights(
     long_short: bool = False,
     time_col: str = "timestamp",
 ) -> pl.DataFrame:
-    """MVO with Ledoit-Wolf shrinkage and position cap.
+    """使用 Ledoit-Wolf shrinkage 与仓位上限的 MVO。
 
-    At each rebalance date:
-    1. Select top-K assets by score
-    2. Estimate covariance via LedoitWolf
-    3. Use ML z-scores as expected returns
-    4. Solve constrained QP: max Sharpe s.t. position caps
+    每个再平衡日执行：
+    1. 按评分选择 top-K 资产
+    2. 使用 LedoitWolf 估计协方差
+    3. 使用 ML z-score 作为预期收益
+    4. 求解带约束 QP：在仓位上限约束下最大化 Sharpe
     """
     from scipy.optimize import minimize
     from sklearn.covariance import LedoitWolf
 
     selected = _select_top_bottom(predictions, top_k, long_short, time_col)
 
-    # Pre-filter prices to prediction assets (performance: avoids pct_change on full universe)
+    # 将价格预筛选至预测资产，避免在完整投资范围上计算 pct_change，提高性能。
     _prices = _filter_prices_to_prediction_assets(prices_df, predictions)
 
-    # Cast prices time column to match predictions dtype
+    # 转换价格时间列，使 dtype 与预测一致。
     if _prices[time_col].dtype != predictions[time_col].dtype:
         _prices = _prices.cast({time_col: predictions[time_col].dtype})
 
@@ -444,7 +443,7 @@ def compute_mvo_weights(
 
         if long_short:
             bounds = [(-max_weight, max_weight)] * n
-            constraints = [{"type": "eq", "fun": lambda w: np.sum(w)}]  # dollar neutral
+            constraints = [{"type": "eq", "fun": lambda w: np.sum(w)}]  # 美元中性。
             w0 = mu / max(np.abs(mu).sum(), 1e-8)
         else:
             bounds = [(0.0, max_weight)] * n
@@ -494,21 +493,19 @@ def compute_hrp_weights(
     min_coverage: float = 0.5,
     time_col: str = "timestamp",
 ) -> pl.DataFrame:
-    """HRP allocation (Lopez de Prado, 2016).
+    """HRP 资产配置（Lopez de Prado，2016）。
 
-    Applies HRP separately to long and short legs using a rolling
-    correlation window. Falls back to equal-weight if insufficient history.
+    使用滚动相关性窗口，分别对多头与空头腿应用 HRP。历史不足时回退到等权。
 
-    Bug fix vs original: drops assets with <min_coverage observations in the
-    rolling window instead of fill_null(0.0), which corrupted the covariance
-    matrix for sparse panels.
+    相对于原实现的修复：删除滚动窗口内观测覆盖率低于 min_coverage 的资产，
+    不再使用 fill_null(0.0)；后者会破坏稀疏面板的协方差矩阵。
     """
     selected = _select_top_bottom(predictions, top_k, long_short, time_col)
 
-    # Pre-filter prices to prediction assets (performance: avoids pct_change on full universe)
+    # 将价格预筛选至预测资产，避免在完整投资范围上计算 pct_change，提高性能。
     _prices = _filter_prices_to_prediction_assets(prices_df, predictions)
 
-    # Cast prices time column to match predictions dtype
+    # 转换价格时间列，使 dtype 与预测一致。
     if _prices[time_col].dtype != predictions[time_col].dtype:
         _prices = _prices.cast({time_col: predictions[time_col].dtype})
 
@@ -527,7 +524,7 @@ def compute_hrp_weights(
             if not side_assets:
                 continue
 
-            # Get recent returns for these assets
+            # 获取这些资产的近期收益率。
             recent = returns.filter(
                 (pl.col(time_col) <= ts) & (pl.col("symbol").is_in(side_assets))
             ).sort(time_col)
@@ -536,7 +533,7 @@ def compute_hrp_weights(
             if len(recent_dates) > vol_window:
                 recent = recent.filter(pl.col(time_col).is_in(recent_dates.tail(vol_window)))
 
-            # Pivot to wide format — drop assets with insufficient coverage
+            # 透视为宽表，并删除覆盖率不足的资产。
             pivot = recent.pivot(on="symbol", index=time_col, values="ret").drop(time_col)
 
             if pivot.shape[0] < 20 or pivot.shape[1] < 2:
@@ -545,7 +542,7 @@ def compute_hrp_weights(
                     all_weights.append({time_col: ts, "symbol": a, "weight": sign * w})
                 continue
 
-            # Drop columns (assets) with <50% non-null coverage in the window
+            # 删除窗口内非空覆盖率低于 50% 的资产列。
             min_obs = int(pivot.shape[0] * min_coverage)
             valid_cols = [c for c in pivot.columns if pivot[c].drop_nulls().len() >= min_obs]
 
@@ -555,7 +552,7 @@ def compute_hrp_weights(
                     all_weights.append({time_col: ts, "symbol": a, "weight": sign * w})
                 continue
 
-            # Use only valid columns, drop rows with any remaining NaN
+            # 只使用有效列，并删除仍包含 NaN 的记录。
             ret_matrix = pivot.select(valid_cols).drop_nulls().to_numpy()
 
             if ret_matrix.shape[0] < 20 or ret_matrix.shape[1] < 2:
@@ -571,11 +568,11 @@ def compute_hrp_weights(
 
             hrp_w = _hrp_weights(cov, corr)
 
-            # Assign HRP weights to valid assets; equal-weight the rest
+            # 为有效资产分配 HRP 权重，其余资产等权。
             hrp_asset_map = dict(zip(valid_cols, hrp_w, strict=False))
             remaining = [a for a in side_assets if a not in hrp_asset_map]
 
-            # Rescale: HRP assets get their share, remaining get residual
+            # 重新缩放：HRP 资产获得相应份额，其余资产分配剩余权重。
             if remaining:
                 hrp_total = sum(hrp_asset_map.values())
                 remain_w = (1.0 - hrp_total) / len(remaining) if hrp_total < 1.0 else 0.0

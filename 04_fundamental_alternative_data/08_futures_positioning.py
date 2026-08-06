@@ -14,52 +14,51 @@
 # ---
 
 # %% [markdown]
-# # Futures Positioning: CFTC Commitment of Traders Analysis
+# # 期货持仓：CFTC Commitments of Traders 分析
 #
-# **Chapter 4: Fundamental and Alternative Data**
-# **Docker image**: `ml4t`
-# **Section Reference**: See Section 4.3 for cross-asset fundamentals concepts
+# **第 4 章：基本面数据与另类数据**
+# **Docker 镜像**：`ml4t`
+# **对应章节**：第 4.3 节的跨资产基本面数据
 #
-# ## Purpose
+# ## 本节目的
 #
-# This notebook demonstrates how to access CFTC Commitment of Traders (COT) data
-# for tracking institutional positioning in futures markets. COT reports provide
-# weekly snapshots of trader positioning, offering valuable sentiment signals for
-# futures trading strategies and contrarian indicators.
+# 本 notebook 演示如何获取 CFTC Commitments of Traders（COT，交易者持仓）数据，
+# 用于跟踪期货市场中的机构持仓。COT 报告按周提供各类交易者的持仓快照，可为期货
+# 交易策略和反转指标提供有价值的情绪信号。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# After completing this notebook, you will be able to:
-# - Understand COT report structure and trader categories
-# - Fetch COT data for futures products using ml4t-data
-# - Calculate net positioning and z-scores
-# - Identify extreme positioning for contrarian signals
-# - Combine COT with price data for strategy features
+# 完成本节后，你应当能够：
+# - 理解 COT 报告结构和交易者分类；
+# - 使用 `ml4t-data` 获取期货品种的 COT 数据；
+# - 计算净持仓和 z-score；
+# - 识别可用于反转信号的极端持仓；
+# - 将 COT 数据与价格数据结合，构造策略特征。
 #
-# ## Cross-References
+# ## 前后衔接
 #
-# - **Upstream**: `data/futures/positioning/cot_download.py` (CFTC COT reports, weekly, free)
-# - **Downstream**: Chapter 8 `futures_features.py`, Chapter 16 futures strategies
-# - **Related**: `macro_data_alignment.py` (macro timing signals)
+# - **上游**：`data/futures/positioning/cot_download.py`（CFTC COT 周频免费报告）；
+# - **下游**：第 8 章 `futures_features.py`、第 16 章期货策略；
+# - **相关内容**：`macro_data_alignment.py`（宏观数据时点信号）。
 #
-# ## Why COT Data Matters
+# ## COT 数据为何重要
 #
-# COT data is **free** and provides unique insight into:
-# - **Institutional positioning**: What are hedge funds/asset managers doing?
-# - **Commercial hedging**: Are producers/consumers unusual in their hedging?
-# - **Crowd behavior**: Are speculators too extreme (contrarian signal)?
+# COT 数据**免费**，并可提供以下独特信息：
+# - **机构持仓**：对冲基金和资产管理机构正在如何配置？
+# - **商业套期保值**：生产者或消费者的套期保值是否异常？
+# - **群体行为**：投机者持仓是否过于极端，可否形成反转信号？
 #
 # ---
 
 # %%
-"""Futures Positioning: CFTC Commitment of Traders Analysis — track institutional positioning for contrarian signals."""
+"""期货持仓：利用 CFTC Commitments of Traders 分析跟踪机构持仓并构造反转信号。"""
 
 import warnings
 
 warnings.filterwarnings("ignore")
 
 
-# Visualization
+# 可视化
 import plotly.graph_objects as go
 import polars as pl
 from plotly.subplots import make_subplots
@@ -67,18 +66,16 @@ from plotly.subplots import make_subplots
 from utils.style import COLORS
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产默认值；Papermill 在 CI 中注入覆盖参数
 
 
 # %%
 def keep_largest_contract(df: pl.DataFrame) -> pl.DataFrame:
-    """Drop duplicate (product, report_date) rows.
+    """删除重复的 ``(product, report_date)`` 记录。
 
-    The CFTC publishes both 'Futures Only' and 'Combined Futures+Options'
-    panels for each product; the bulk downloader writes both into the
-    same parquet, leaving two rows per report_date. The combined panel
-    has materially larger open interest and is the canonical series used
-    for positioning analysis — keep that one.
+    CFTC 对每个品种同时发布 ``Futures Only`` 与 ``Combined Futures+Options`` 面板；
+    批量下载器把两者写入同一 parquet，因此每个 ``report_date`` 会有两行。组合面板的
+    open interest 明显更大，也是本持仓分析采用的规范序列，因此保留该行。
     """
     return (
         df.sort(["product", "report_date", "open_interest"], descending=[False, False, True])
@@ -90,47 +87,46 @@ def keep_largest_contract(df: pl.DataFrame) -> pl.DataFrame:
 # %% [markdown]
 # ---
 #
-# ## Section 1: Understanding COT Reports
+# ## 第 1 节：理解 COT 报告
 #
-# The CFTC publishes weekly COT reports, showing positions as of Tuesday. Reports are
-# generally released Friday at **3:30 PM ET** (with holiday delays). For daily-bar
-# backtests, a conservative approach is to treat the information as usable from the
-# next trading day (+6 calendar days from Tuesday).
+# CFTC 每周发布 COT 报告，披露截至周二的持仓。报告通常在周五**美东时间 15:30**
+# 发布，节假日可能导致延迟。对于日频 bar 回测，一种保守做法是从下一个交易日开始
+# 使用该信息，即在周二基础上增加 6 个日历日。
 #
-# There are two main report formats relevant for trading:
+# 与交易研究相关的报告主要有两类：
 #
-# ### Report Types
+# ### 报告类型
 #
-# | Report | Coverage | Key Categories |
-# |--------|----------|----------------|
-# | **TFF** (Traders in Financial Futures) | Financial futures | Dealers, Asset Managers, Leveraged Money |
-# | **Disaggregated** | Commodity futures | Commercials, Managed Money, Swap Dealers |
+# | 报告 | 覆盖范围 | 主要分类 |
+# |------|----------|----------|
+# | **TFF** (Traders in Financial Futures) | 金融期货 | Dealer、Asset Manager、Leveraged Money |
+# | **Disaggregated** | 商品期货 | Commercial、Managed Money、Swap Dealer |
 #
-# ### Trader Categories
+# ### 交易者分类
 #
-# **Financial Futures (TFF):**
-# - **Dealers/Intermediaries**: Banks, swap dealers (market makers)
-# - **Asset Managers**: Pension funds, mutual funds (institutional)
-# - **Leveraged Money**: Hedge funds, CTAs (speculators)
-# - **Other Reportables**: Other large traders
-# - **Non-Reportables**: Small traders (retail)
+# **金融期货（TFF）**：
+# - **Dealer/Intermediary**：银行、swap dealer（做市商）；
+# - **Asset Manager**：养老金、共同基金（机构投资者）；
+# - **Leveraged Money**：对冲基金、CTA（投机者）；
+# - **Other Reportables**：其他大型交易者；
+# - **Non-Reportables**：小型交易者（零售交易者）。
 #
-# **Commodity Futures (Disaggregated):**
-# - **Commercials (Producer/Merchant)**: Physical commodity hedgers
-# - **Swap Dealers**: Financial intermediaries
-# - **Managed Money**: Hedge funds, CTAs
-# - **Other Reportables**: Other large traders
+# **商品期货（Disaggregated）**：
+# - **Commercial（Producer/Merchant）**：实物商品套期保值者；
+# - **Swap Dealer**：金融中介机构；
+# - **Managed Money**：对冲基金、CTA；
+# - **Other Reportables**：其他大型交易者。
 #
-# ### Key Insight
+# ### 核心观点
 #
-# **Commercials** hedge their physical exposure (informed), while **Speculators**
-# (Leveraged Money, Managed Money) bet on direction. Extreme speculator positioning
-# often precedes reversals.
-
+# **Commercial** 通过套期保值管理实物敞口，通常掌握较多产业信息；**Speculator**
+# （Leveraged Money、Managed Money）则押注价格方向。投机者持仓达到极端水平后，
+# 市场往往出现反转。
+#
 # %% [markdown]
 # ---
 #
-# ## Section 2: ml4t-data COT Module
+# ## 第 2 节：`ml4t-data` COT 模块
 
 # %%
 from ml4t.data.cot import PRODUCT_MAPPINGS
@@ -162,11 +158,11 @@ for category, products in categories.items():
 # %% [markdown]
 # ---
 #
-# ## Section 3: Loading COT Data
+# ## 第 3 节：加载 COT 数据
 #
-# COT data is downloaded by ``data/futures/positioning/cot_download.py`` into
-# ``$ML4T_DATA_PATH/futures/positioning/cot/{PRODUCT}.parquet`` and loaded here via
-# ``load_cot()``.
+# `data/futures/positioning/cot_download.py` 把 COT 数据写入
+# `$ML4T_DATA_PATH/futures/positioning/cot/{PRODUCT}.parquet`，本节通过
+# `load_cot()` 读取。
 
 # %%
 es_cot = keep_largest_contract(
@@ -180,23 +176,23 @@ es_cot.head()
 
 
 # %% [markdown]
-# ### COT Data Columns
+# ### COT 数据字段
 #
-# | Column | Description | Signal |
-# |--------|-------------|--------|
-# | `open_interest` | Total contracts outstanding | Liquidity, conviction |
-# | `lev_money_long` | Hedge fund long positions | Speculator sentiment |
-# | `lev_money_short` | Hedge fund short positions | Speculator sentiment |
-# | `lev_money_net` | Long - Short | Net speculator positioning |
-# | `asset_mgr_net` | Asset manager net | Institutional positioning |
-# | `dealer_net` | Dealer net | Market maker flow |
+# | 字段 | 说明 | 信号含义 |
+# |------|------|----------|
+# | `open_interest` | 未平仓合约总量 | 流动性、信念强度 |
+# | `lev_money_long` | 对冲基金多头持仓 | 投机者情绪 |
+# | `lev_money_short` | 对冲基金空头持仓 | 投机者情绪 |
+# | `lev_money_net` | 多头减空头 | 投机者净持仓 |
+# | `asset_mgr_net` | 资产管理机构净持仓 | 机构持仓 |
+# | `dealer_net` | Dealer 净持仓 | 做市商资金流 |
 
 # %%
 cl_cot = keep_largest_contract(
     load_cot(products=["CL"], start_date="2020-01-01", end_date="2024-12-31")
 )
-# Disaggregated reports use `managed_money_*` instead of `lev_money_*`;
-# standardize for downstream analysis.
+# Disaggregated 报告使用 ``managed_money_*`` 而非 ``lev_money_*``，此处统一列名，
+# 供下游分析使用。
 cl_cot = cl_cot.with_columns(pl.col("managed_money_net").alias("lev_money_net"))
 
 print(f"Shape: {cl_cot.shape}")
@@ -206,23 +202,22 @@ cl_cot.head()
 # %% [markdown]
 # ---
 #
-# ## Section 4: Positioning Analysis
+# ## 第 4 节：持仓分析
 #
-# Calculate z-scores to identify extreme positioning.
+# 计算 z-score，以识别极端持仓。
 
 
 # %%
 def calculate_positioning_zscore(
     df: pl.DataFrame,
     net_column: str,
-    window: int = 52,  # 1 year of weekly data
+    window: int = 52,  # 约 1 年周频数据
 ) -> pl.DataFrame:
-    """
-    Calculate z-score of net positioning.
+    """计算净持仓的 z-score。
 
-    Z-scores help identify when positioning is extreme relative to history:
-    - Z > 2: Very bullish (potentially overbought)
-    - Z < -2: Very bearish (potentially oversold)
+    z-score 可用于识别持仓相对历史达到极端水平的时期：
+    - Z > 2：非常看涨，可能处于超买状态；
+    - Z < -2：非常看跌，可能处于超卖状态。
     """
     return df.with_columns(
         [
@@ -231,7 +226,7 @@ def calculate_positioning_zscore(
         ]
     ).with_columns(
         [
-            # Z-score with guard against zero std
+            # 计算 z-score，并防止标准差为零
             pl.when(pl.col(f"{net_column}_std") > 0)
             .then((pl.col(net_column) - pl.col(f"{net_column}_mean")) / pl.col(f"{net_column}_std"))
             .otherwise(0.0)
@@ -253,15 +248,15 @@ es_with_zscore.select(["report_date", "lev_money_net", "lev_money_net_zscore"]).
 # %% [markdown]
 # ---
 #
-# ## Section 5: Visualizing Positioning
+# ## 第 5 节：持仓可视化
 
 # %%
-# Visualize leveraged money positioning
+# 绘制 Leveraged Funds 净持仓
 es_pd = es_with_zscore.to_pandas()
 
 # %%
-# Build both panels in a SINGLE cell (feedback_split_cell_figure_bug):
-# splitting the figure across cells produced a top-panel-only intermediate.
+# 在同一单元中构造两个面板；拆分到不同单元会产生只含上方面板的中间渲染结果
+# （feedback_split_cell_figure_bug）。
 fig = make_subplots(
     rows=2,
     cols=1,
@@ -273,7 +268,7 @@ fig = make_subplots(
     vertical_spacing=0.12,
 )
 
-# Net positioning
+# 净持仓
 fig.add_trace(
     go.Scatter(
         x=es_pd["report_date"],
@@ -288,10 +283,10 @@ fig.add_trace(
     col=1,
 )
 
-# Zero line
+# 零轴
 fig.add_hline(y=0, line_dash="dash", line_color=COLORS["neutral"], row=1, col=1)
 
-# Z-score with color bands
+# 带色带的 z-score
 fig.add_trace(
     go.Scatter(
         x=es_pd["report_date"],
@@ -304,11 +299,11 @@ fig.add_trace(
     col=1,
 )
 
-# Add shaded extreme zones
+# 添加极端区间阴影
 fig.add_hrect(y0=2, y1=4, fillcolor=COLORS["negative"], opacity=0.1, row=2, col=1)
 fig.add_hrect(y0=-4, y1=-2, fillcolor=COLORS["positive"], opacity=0.1, row=2, col=1)
 
-# Extreme thresholds
+# 极端阈值
 fig.add_hline(y=2, line_dash="dot", line_color=COLORS["negative"], row=2, col=1)
 fig.add_hline(y=-2, line_dash="dot", line_color=COLORS["positive"], row=2, col=1)
 fig.add_hline(y=0, line_dash="dash", line_color=COLORS["neutral"], row=2, col=1)
@@ -327,79 +322,75 @@ fig.show()
 # %% [markdown]
 # ---
 #
-# ## Section 6: COT-Based Trading Signals
+# ## 第 6 节：基于 COT 的交易信号
 #
-# COT data can generate several types of signals:
+# COT 数据可以生成多类信号：
 #
-# ### Signal Types
+# ### 信号类型
 #
-# | Signal | Description | Typical Use |
-# |--------|-------------|-------------|
-# | **Contrarian** | Fade extreme positioning | Z-score > 2 = sell signal |
-# | **Momentum** | Follow smart money | Commercials positioning |
-# | **Divergence** | Commercial vs Speculator | When they disagree |
-# | **Extreme Change** | Rapid positioning shift | Large weekly change |
+# | 信号 | 说明 | 典型用法 |
+# |------|------|----------|
+# | **Contrarian** | 对极端持仓反向操作 | Z-score > 2 时生成卖出信号 |
+# | **Momentum** | 跟随 smart money | 跟踪 Commercial 持仓 |
+# | **Divergence** | Commercial 与 Speculator 的分歧 | 两者方向不一致时使用 |
+# | **Extreme Change** | 持仓快速变化 | 周度变化较大时使用 |
 
 
 # %%
 def add_pit_available_date(df: pl.DataFrame, report_date_col: str = "report_date") -> pl.DataFrame:
-    """
-    Add a conservative point-in-time availability date for COT.
+    """为 COT 添加保守的 point-in-time 可用日期。
 
-    COT positions are as of Tuesday and are generally released Friday at 3:30 PM ET,
-    with holiday delays. For daily-bar backtests, a conservative approximation is to
-    treat the data as available on the next business day after the release week.
+    COT 持仓对应周二，通常在周五美东时间 15:30 发布，节假日可能推迟。对日频 bar
+    回测，可保守地把数据视为发布周后的下一个工作日才可用。若模型使用日内时间戳，
+    应改为保存带时间与时区的可用时间戳。
 
-    If you model intraday timestamps, store a datetime availability timestamp instead.
+    参数：
+        df：包含 ``report_date`` 列的 DataFrame。
+        report_date_col：报告日期列名。
 
-    Args:
-        df: DataFrame with report_date column
-        report_date_col: Name of the report date column
-
-    Returns:
-        DataFrame with available_date column added
+    返回：
+        添加 ``available_date`` 列后的 DataFrame。
     """
     return df.with_columns(
-        # Conservative: Tuesday -> next Monday (+6 days) ensures we never use Friday same-day.
-        # Adjust this policy based on your backtest timestamp resolution.
+        # 保守处理：周二加 6 天得到下周一，确保不会在周五发布当日使用数据。
+        # 应根据回测时间戳粒度调整该策略。
         (pl.col(report_date_col) + pl.duration(days=6)).alias("available_date")
     )
 
 
 # %% [markdown]
-# ### Generate COT-Based Signals
-# Compute contrarian and large-change signals from speculator positioning z-scores.
+# ### 生成基于 COT 的信号
+# 根据投机者持仓的 z-score 计算反转信号和大幅变化信号。
 
 
 # %%
 def generate_cot_signals(df: pl.DataFrame, speculator_net: str = "lev_money_net") -> pl.DataFrame:
-    """
-    Generate COT-based trading signals.
+    """生成基于 COT 的交易信号。
 
-    Note: For backtesting, use available_date (not report_date) to avoid lookahead bias.
+    回测必须使用 ``available_date`` 而非 ``report_date``，以避免前视偏差。
     """
-    # Add PIT-correct available_date
+    # 添加 PIT 正确的 available_date
     df = add_pit_available_date(df)
 
-    # Calculate z-score
+    # 计算 z-score
     df = calculate_positioning_zscore(df, speculator_net)
 
-    # Generate signals
+    # 生成信号
     return df.with_columns(
         [
-            # Contrarian signal: extreme positioning suggests reversal
+            # 反转信号：极端持仓预示市场反转
             pl.when(pl.col(f"{speculator_net}_zscore") > 2)
             .then(pl.lit(-1))
             .when(pl.col(f"{speculator_net}_zscore") < -2)
             .then(pl.lit(1))
             .otherwise(pl.lit(0))
             .alias("contrarian_signal"),
-            # Week-over-week positioning change
+            # 周度持仓变化
             pl.col(speculator_net).diff().alias(f"{speculator_net}_change"),
         ]
     ).with_columns(
         [
-            # Large change signal (>1 std dev of changes)
+            # 大幅变化信号：超过变化量的 1 个标准差
             pl.when(
                 pl.col(f"{speculator_net}_change")
                 > pl.col(f"{speculator_net}_change").rolling_std(26)
@@ -422,8 +413,8 @@ contrarian_counts = es_signals.group_by("contrarian_signal").len().sort("contrar
 contrarian_counts
 
 # %% [markdown]
-# Recent signals — for backtesting always join on `available_date` (+6 days), not the
-# Tuesday `report_date`, so signals never use information published after the bar.
+# 近期信号：回测时必须按 `available_date`（增加 6 天）连接数据，而不能使用周二的
+# `report_date`，从而避免信号使用 bar 结束后才发布的信息。
 
 # %%
 es_signals.select(
@@ -440,9 +431,9 @@ es_signals.select(
 # %% [markdown]
 # ---
 #
-# ## Section 6.1: Multi-Product Positioning Comparison
+# ## 第 6.1 节：跨品种持仓比较
 #
-# Comparing positioning across products reveals cross-asset sentiment.
+# 比较不同品种的持仓，可以观察跨资产情绪。
 
 # %%
 gc_cot = keep_largest_contract(
@@ -451,13 +442,13 @@ gc_cot = keep_largest_contract(
 gc_cot = gc_cot.with_columns(pl.col("managed_money_net").alias("lev_money_net"))
 print(f"Shape: {gc_cot.shape}")
 
-# Calculate z-scores for all products
+# 为全部品种计算 z-score
 es_z = calculate_positioning_zscore(es_cot, "lev_money_net")
 cl_z = calculate_positioning_zscore(cl_cot, "lev_money_net")
 gc_z = calculate_positioning_zscore(gc_cot, "lev_money_net")
 
 # %%
-# Create multi-product comparison
+# 构造跨品种比较图
 fig = make_subplots(
     rows=3,
     cols=1,
@@ -478,7 +469,7 @@ for i, (df, name, color) in enumerate(
     ],
     1,
 ):
-    # Z-score line
+    # z-score 曲线
     fig.add_trace(
         go.Scatter(
             x=df["report_date"],
@@ -491,7 +482,7 @@ for i, (df, name, color) in enumerate(
         col=1,
     )
 
-    # Extreme bands
+    # 极端区间色带
     fig.add_hrect(y0=2, y1=4, fillcolor=COLORS["negative"], opacity=0.1, row=i, col=1)
     fig.add_hrect(y0=-4, y1=-2, fillcolor=COLORS["positive"], opacity=0.1, row=i, col=1)
     fig.add_hline(y=2, line_dash="dot", line_color=COLORS["negative"], opacity=0.5, row=i, col=1)
@@ -518,7 +509,7 @@ print(f"  Asset Managers (Institutions):  {latest['asset_mgr_net'][0]:>12,}")
 print(f"  Dealers (Market Makers):        {latest['dealer_net'][0]:>12,}")
 
 # %%
-# Visualize trader categories over time
+# 可视化各交易者类别的时间序列
 es_pd = es_cot.to_pandas()
 
 fig = go.Figure()
@@ -564,18 +555,18 @@ fig.update_layout(
 fig.show()
 
 # %% [markdown]
-# **Key Observations:**
-# - **Leveraged Money** (hedge funds) shows the most volatility and tends to be trend-following
-# - **Asset Managers** are smoother, reflecting longer-term institutional allocations
-# - **Dealers** often take the opposite side (market making), providing liquidity
-# - When all categories align, it can signal crowded positioning
+# **主要观察结果：**
+# - **Leveraged Money**（对冲基金）的波动最大，并且通常采用趋势跟随策略；
+# - **Asset Manager** 的持仓更平稳，反映较长期的机构资产配置；
+# - **Dealer** 经常站在交易的另一侧，通过做市提供流动性；
+# - 当所有类别的持仓方向一致时，可能表示持仓较为拥挤。
 
 # %% [markdown]
 # ---
 #
-# ## Section 7: ml4t-data Feature Generation
+# ## 第 7 节：`ml4t-data` 特征生成
 #
-# The ml4t-data library provides utilities to combine COT with price data.
+# `ml4t-data` 提供了将 COT 数据与价格数据结合的工具。
 
 # %%
 sample_features = es_signals.select(
@@ -588,7 +579,7 @@ sample_features = es_signals.select(
     ]
 ).with_columns(
     [
-        # Additional features
+        # 其他候选特征
         pl.col("lev_money_net_zscore").shift(1).alias("zscore_lag1"),
         (pl.col("lev_money_net_zscore") - pl.col("lev_money_net_zscore").shift(1)).alias(
             "zscore_momentum"
@@ -600,37 +591,37 @@ sample_features.tail(10)
 # %% [markdown]
 # ---
 #
-# ## Section 8: Summary
+# ## 第 8 节：小结
 #
-# ### Key Takeaways
+# ### 要点
 #
-# 1. **COT data is free** and provides unique institutional positioning insight
-# 2. **Two report types**: TFF (financial) and Disaggregated (commodities)
-# 3. **Z-scores** identify extreme positioning for contrarian signals
-# 4. **Commercials vs Speculators**: Track the "smart money"
-# 5. **Release lag**: Report date is Tuesday, released Friday 3:30 PM - use +6 day lag for daily backtests!
+# 1. **COT 数据免费**，可提供独特的机构持仓信息；
+# 2. **两类报告**：TFF（金融期货）和 Disaggregated（商品期货）；
+# 3. **z-score** 可识别极端持仓，用于构造反转信号；
+# 4. **Commercial 与 Speculator**：跟踪所谓的“smart money”；
+# 5. **发布滞后**：报告日期为周二，于周五 15:30 发布，日频回测必须增加 6 天滞后。
 #
-# ### Using CoT in the book
+# ### 在本仓库中使用 COT
 #
-# Download (one-time, writes per-product parquets to ``$ML4T_DATA_PATH/futures/positioning/cot/``):
+# 下载数据（按品种写入 `$ML4T_DATA_PATH/futures/positioning/cot/`）：
 #
 # ```bash
-# python data/futures/positioning/cot_download.py                         # all products, 2020–current
-# python data/futures/positioning/cot_download.py --products ES,CL,GC,ZN  # subset
-# python data/futures/positioning/cot_download.py --start-year 2010       # longer history
+# python data/futures/positioning/cot_download.py                         # 全部品种，2020 年至当前年
+# python data/futures/positioning/cot_download.py --products ES,CL,GC,ZN  # 指定品种
+# python data/futures/positioning/cot_download.py --start-year 2010       # 扩展历史区间
 # ```
 #
-# Load in a notebook:
+# 在 notebook 中加载：
 #
 # ```python
 # from data.futures.loader import load_cot
 #
 # es_cot = load_cot(products=["ES"], start_date="2020-01-01", end_date="2024-12-31")
-# all_cot = load_cot()  # everything available locally
+# all_cot = load_cot()  # 加载本地已有的全部品种
 # ```
 #
-# ### Integration with Book
+# ### 与本书其他章节的衔接
 #
-# - **Chapter 8**: COT as sentiment feature for financial feature engineering
-# - **Chapter 16**: Futures strategy using positioning signals
-# - **Chapter 19**: COT in portfolio risk monitoring
+# - **第 8 章**：将 COT 作为金融特征工程中的情绪特征；
+# - **第 16 章**：使用持仓信号构建期货策略；
+# - **第 19 章**：在组合风险监控中使用 COT。

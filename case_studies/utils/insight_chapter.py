@@ -1,9 +1,9 @@
-"""Cross-case-study aggregation for chapter insight notebooks (Ch11–Ch15).
+"""第 11-15 章洞察 notebook 使用的跨案例聚合工具。
 
-Wraps the per-case-study spine-v2 helpers in `model_analysis` with a thin
-"collect across N case studies" layer plus a forest plotter.
+本模块在 ``model_analysis`` 的逐案例 spine-v2 工具之上增加一层轻量聚合，
+用于汇总多个案例，并提供森林图绘制函数。
 
-Usage::
+用法：
 
     from case_studies.utils.insight_chapter import (
         collect_rank1_per_cs,
@@ -30,8 +30,8 @@ from collections.abc import Callable, Iterable
 
 import polars as pl
 
-# ml4t.diagnostic dlopens cudart; load torch first so its bundled CUDA
-# runtime wins. Same pattern as case_studies/utils/model_analysis.py.
+# ml4t.diagnostic 会 dlopen cudart；先加载 torch，确保优先使用其自带的
+# CUDA runtime。处理方式与 case_studies/utils/model_analysis.py 一致。
 import torch  # noqa: F401
 
 from case_studies.utils.analytics import PRIMARY_LABELS, SHORT_NAMES
@@ -43,10 +43,9 @@ from utils.paths import get_case_study_dir
 
 LabelResolver = Callable[[str], str | None]
 
-# Canonical schema for collect_rank1_per_cs() — returned as an empty
-# DataFrame when no CS has populated registry rows. Lets downstream
-# `.select("short_name", ...)` callers see "(no rows)" instead of a
-# cryptic ColumnNotFoundError.
+# collect_rank1_per_cs() 的标准 schema。若所有案例的 registry 均无记录，
+# 返回带该 schema 的空 DataFrame，使下游 `.select("short_name", ...)`
+# 调用显示“无记录”，而不是难以定位的 ColumnNotFoundError。
 _RANK1_SCHEMA: dict[str, pl.DataType] = {
     "case_study": pl.Utf8,
     "short_name": pl.Utf8,
@@ -82,13 +81,13 @@ def collect_rank1_per_cs(
     family: str,
     label_resolver: LabelResolver | None = None,
 ) -> pl.DataFrame:
-    """Rank-1 (config, checkpoint) per case study by daily-pooled IC.
+    """按日频 pooled IC 选出各案例的 rank-1 (config, checkpoint)。
 
-    For each CS, query the registry for `(family, label)` rows where
-    `label = label_resolver(cs) or PRIMARY_LABELS[cs]`, keep rows with
-    `ic_mean_daily` populated, and return the highest-IC row.
+    对每个案例查询 registry 中的 ``(family, label)`` 记录，其中
+    ``label = label_resolver(cs) or PRIMARY_LABELS[cs]``；仅保留已填充
+    ``ic_mean_daily`` 的记录，并返回 IC 最高的一行。
 
-    Returns columns: case_study, short_name, family, label, config_name,
+    返回字段：case_study、short_name、family、label、config_name、
     checkpoint_value, checkpoint_kind, ic_mean, ic_std, ic_mean_daily,
     ic_se_hac, ic_ci_lo, ic_ci_hi, ic_t_hac, ic_p_hac, ic_n_days,
     ic_hac_lag, ic_boot_lo, ic_boot_hi.
@@ -124,13 +123,13 @@ def collect_fold_ic_per_cs(
     family: str,
     label_resolver: LabelResolver | None = None,
 ) -> pl.DataFrame:
-    """Per-fold IC for the rank-1 (config, checkpoint) per CS.
+    """读取各案例 rank-1 (config, checkpoint) 的逐 fold IC。
 
-    Uses :func:`collect_rank1_per_cs` to identify the rank-1 row per CS, then
-    pulls fold-level IC for that exact (config, checkpoint) from
-    `fold_metrics`. Linear models without a checkpoint use a null-safe match.
+    先用 :func:`collect_rank1_per_cs` 确定各案例的 rank-1 记录，再从
+    ``fold_metrics`` 提取对应 (config, checkpoint) 的 fold 级 IC。
+    对没有 checkpoint 的线性模型使用空值安全匹配。
 
-    Returns columns: case_study, short_name, family, config_name, label,
+    返回字段：case_study、short_name、family、config_name、label、
     fold_id, ic, ic_std, n_entities, rmse, mae.
     """
     rank1 = collect_rank1_per_cs(case_studies, family, label_resolver)
@@ -182,13 +181,13 @@ def collect_multi_label_per_cs(
     family: str,
     labels: list[str] | Callable[[str], list[str]],
 ) -> pl.DataFrame:
-    """Rank-1 (config, checkpoint) per (CS, label) by daily-pooled IC.
+    """按日频 pooled IC 选出各 (CS, label) 的 rank-1 (config, checkpoint)。
 
-    `labels` is either a fixed label list applied to every CS or a callable
-    `cs -> list[label]` for CS-specific label sets. Missing (CS, label) pairs
-    are silently skipped — coverage gaps surface as absent rows.
+    ``labels`` 可以是适用于所有案例的固定标签列表，也可以是按案例返回标签集的
+    ``cs -> list[label]`` 函数。缺失的 (CS, label) 组合直接跳过；覆盖缺口表现为
+    结果中缺少相应记录。
 
-    Returns columns: case_study, short_name, family, label, config_name,
+    返回字段：case_study、short_name、family、label、config_name、
     checkpoint_value, checkpoint_kind, ic_mean_daily, ic_ci_lo, ic_ci_hi,
     ic_t_hac, ic_n_days.
     """
@@ -240,15 +239,15 @@ def plot_cross_cs_forest(
     figsize: tuple[float, float] | None = None,
     sig_t: float = 2.0,
 ):
-    """Forest of rank-1 daily-pooled IC ± HAC 95% CI per case study.
+    """绘制各案例 rank-1 日频 pooled IC 及 HAC 95% CI 森林图。
 
-    Marker style encodes whether the HAC CI excludes zero:
-      - filled circle: |t_hac| > sig_t (distinguishable from zero)
-      - open circle:  |t_hac| ≤ sig_t (overlaps zero)
+    标记样式表示 HAC 置信区间是否排除零：
+      - 实心圆：|t_hac| > sig_t，可与零区分；
+      - 空心圆：|t_hac| <= sig_t，置信区间覆盖零。
 
-    Y-axis order is ascending by `sort_by`, so the largest value sits at top.
+    Y 轴按 ``sort_by`` 升序排列，因此最大值位于顶部。
 
-    Returns (fig, ax).
+    返回 ``(fig, ax)``。
     """
     import matplotlib.pyplot as plt
     import numpy as np
@@ -323,10 +322,10 @@ def plot_per_fold_violin(
     figsize: tuple[float, float] | None = None,
     jitter_color: str = "#3B82F6",
 ):
-    """Box-plus-scatter of per-fold IC across case studies.
+    """绘制各案例逐 fold IC 的箱线图与散点图。
 
-    `fold_df` must carry columns `short_name` and `ic`. `order` is the CS
-    display order (left → right). CSs absent from `fold_df` are skipped.
+    ``fold_df`` 必须包含 ``short_name`` 和 ``ic`` 字段。``order`` 指定案例
+    从左到右的展示顺序；``fold_df`` 中不存在的案例会被跳过。
     """
     import matplotlib.pyplot as plt
     import numpy as np
@@ -357,14 +356,13 @@ def plot_per_fold_violin(
 
 
 def _rank1_full_coverage_hash(case_study: str, label: str) -> str | None:
-    """Validation prediction_hash of the highest daily-IC linear config with NO dropped fold.
+    """返回无缺失 fold 且日频 IC 最高的线性配置 validation prediction_hash。
 
-    Selection is coverage-aware: a configuration whose path zeroes out on some
-    fold leaves that fold's IC NULL and pools its daily IC over fewer days,
-    which can make a naive ``MAX(ic_mean_daily)`` crown a config scored on a
-    non-comparable subset. We therefore rank only among configs whose
-    fold_metrics carry no NULL IC. Returns None if the registry has no
-    full-coverage linear row for that label.
+    选择过程考虑覆盖率：若某项配置在部分 fold 的路径退化为零，相应 fold 的 IC
+    会是 NULL，其日频 IC 只在更少日期上汇总。直接使用 ``MAX(ic_mean_daily)``
+    可能选中基于不可比子样本评估的配置。因此这里只在 ``fold_metrics`` 中 IC
+    不含 NULL 的配置间排序。若 registry 中该标签没有覆盖完整的线性模型记录，
+    则返回 None。
     """
     db_path = get_case_study_dir(case_study) / "run_log" / "registry.db"
     if not db_path.exists():
@@ -399,21 +397,18 @@ def plot_rolling_daily_ic(
     figsize: tuple[float, float] = (10, 4),
     colors: list[str] | None = None,
 ):
-    """Rolling-mean daily-IC persistence chart for the rank-1 linear fit per case study.
+    """绘制各案例 rank-1 线性模型日频 IC 滚动均值的持续性图。
 
-    For each case study, take the coverage-aware rank-1 linear configuration
-    (highest daily IC with no dropped fold), load its per-day IC series from
-    ``daily_metrics.parquet``, average across overlapping folds per calendar
-    day, and plot a ``window``-day rolling mean (63 ≈ three trading months).
+    对每个案例选取考虑覆盖率的 rank-1 线性配置，即日频 IC 最高且没有缺失 fold
+    的配置；从 ``daily_metrics.parquet`` 加载逐日 IC，在每个日历日内对重叠 fold
+    求平均，再绘制 ``window`` 日滚动均值，其中 63 日约为三个交易月。
 
-    Case studies cover different validation windows, so they cannot share a
-    calendar axis unless their periods overlap. With ``common_window=True``
-    the series are clipped to the intersection of all input case studies'
-    spans — pass only case studies whose windows overlap (e.g. ``etfs`` and
-    ``fx_pairs`` over 2016–2023). Case studies without a daily-IC series are
-    skipped.
+    各案例的验证期不同，只有日期区间重叠时才能共用日历轴。设置
+    ``common_window=True`` 后，序列会裁剪到所有输入案例日期区间的交集；因此应只
+    传入验证期重叠的案例，例如 2016-2023 年的 ``etfs`` 与 ``fx_pairs``。
+    缺少日频 IC 序列的案例会被跳过。
 
-    Returns (fig, ax).
+    返回 ``(fig, ax)``。
     """
     import matplotlib.pyplot as plt
 
@@ -473,7 +468,7 @@ def plot_rolling_daily_ic(
     return fig, ax
 
 
-# Horizon → trading-day mapping shared by all chapter insight notebooks.
+# 各章洞察 notebook 共用的 horizon 到交易日映射
 HORIZON_DAYS: dict[str, float] = {
     "fwd_ret_5m": 5 / (6.5 * 60),
     "fwd_ret_15m": 15 / (6.5 * 60),
@@ -499,11 +494,11 @@ def plot_multi_label_horizon(
     figsize: tuple[float, float] = (10, 5),
     palette: list[str] | None = None,
 ):
-    """Faceted horizon plot: daily-pooled IC vs trading-day horizon per CS.
+    """绘制各案例日频 pooled IC 与交易日 horizon 的分面图。
 
-    `horizon_df` must carry `short_name`, `label`, `ic_mean_daily`, `ic_ci_lo`,
-    `ic_ci_hi`. CSs with fewer than `min_labels_per_cs` mapped horizons are
-    omitted from the figure (a coverage fact, not a defect).
+    ``horizon_df`` 必须包含 ``short_name``、``label``、``ic_mean_daily``、
+    ``ic_ci_lo``、``ic_ci_hi``。能够映射的 horizon 少于 ``min_labels_per_cs``
+    的案例不进入图表；这反映数据覆盖情况，并非程序缺陷。
     """
     import matplotlib.pyplot as plt
 
@@ -572,9 +567,9 @@ def plot_multi_label_horizon(
 
 
 def parse_gbm_config(config: str) -> dict:
-    """Decode a GBM `config_name` into profile / loss / leaves / objective_kind.
+    """将 GBM ``config_name`` 解析为 profile、loss、leaves 和 objective_kind。
 
-    Examples
+    示例
     --------
     >>> parse_gbm_config("leaves_31_huber")
     {"profile": "leaves_31", "loss": "huber", "leaves": 31, "objective_kind": "regression"}
@@ -601,20 +596,18 @@ def collect_grid_per_cs(
     label_resolver: LabelResolver | None = None,
     config_parser: Callable[[str], dict] | None = None,
 ) -> pl.DataFrame:
-    """Per-(CS, config) rank-1 IC by daily-pooled IC, primary label only.
+    """按日频 pooled IC 计算各 (CS, config) 的 rank-1 IC，仅使用主标签。
 
-    For each CS, loads the family metrics on the resolved label, then groups
-    by `config_name` and keeps the highest-IC row per config. If
-    `config_parser` is supplied (e.g. :func:`parse_gbm_config` for GBM), its
-    keys are merged onto each output row as flat columns.
+    对每个案例加载已解析标签对应的模型族指标，再按 ``config_name`` 分组，保留
+    各配置 IC 最高的一行。若提供 ``config_parser``，例如 GBM 使用
+    :func:`parse_gbm_config`，则将其返回键作为扁平字段合并到输出记录。
 
-    Returns a long-form frame with at minimum:
-    `case_study, short_name, config_name, ic_mean_daily, ic_ci_lo, ic_ci_hi,
-    ic_t_hac, checkpoint_value` plus any keys produced by `config_parser`.
+    返回 long-form DataFrame，至少包含 ``case_study``、``short_name``、
+    ``config_name``、``ic_mean_daily``、``ic_ci_lo``、``ic_ci_hi``、
+    ``ic_t_hac``、``checkpoint_value``，以及 ``config_parser`` 生成的字段。
 
-    Built explicitly with `schema_overrides` so that mixed `None`/`int` columns
-    (e.g. `checkpoint_value`, `leaves`) don't trip polars' first-row schema
-    inference.
+    这里显式使用 ``schema_overrides``，避免 ``checkpoint_value``、``leaves``
+    等同时含 None 与 int 的字段干扰 Polars 基于首行推断 schema。
     """
     rows = []
     for cs in case_studies:
@@ -668,23 +661,22 @@ def collect_gbm_checkpoint_trajectories(
     case_studies: Iterable[str],
     label_resolver: LabelResolver | None = None,
 ) -> pl.DataFrame:
-    """Per-checkpoint IC trajectory for each case study's rank-1 GBM config.
+    """读取各案例 rank-1 GBM 配置的逐 checkpoint IC 轨迹。
 
-    The boosting runner records mean cross-sectional IC at every
-    ``checkpoint_interval`` (default 50 trees) up to ``n_trees`` and writes
-    the result to ``learning_curves.parquet`` in the training directory. The
-    `prediction_metrics` table only stores the early-stopped final IC, so
-    trajectories must be loaded from these parquet files directly.
+    boosting runner 每隔 ``checkpoint_interval`` 记录一次平均横截面 IC，默认每
+    50 棵树记录一次，直至 ``n_trees``，并将结果写入训练目录中的
+    ``learning_curves.parquet``。``prediction_metrics`` 表只保存 early stopping
+    后的最终 IC，因此完整轨迹必须直接从这些 parquet 文件读取。
 
-    For each CS, this helper:
+    对每个案例，本函数执行以下步骤：
 
-    1. Finds the rank-1 GBM `(config, training_hash)` on the resolved label
-       by daily-pooled IC.
-    2. Reads `learning_curves.parquet` from that training run's directory.
-    3. Returns a tidy long frame keyed by `(case_study, short_name,
-       config_name, iteration, ic_mean, ic_std)`.
+    1. 按日频 pooled IC，在已解析标签上找出 rank-1 GBM
+       ``(config, training_hash)``；
+    2. 从该训练运行目录读取 ``learning_curves.parquet``；
+    3. 返回以 ``(case_study, short_name, config_name, iteration, ic_mean,
+       ic_std)`` 为键的整洁 long-form DataFrame。
 
-    CSes whose rank-1 lacks a learning-curve file are silently skipped.
+    rank-1 配置缺少学习曲线文件的案例会被跳过。
     """
     from case_studies.utils.registry import get_training_dir
 

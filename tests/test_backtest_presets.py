@@ -154,18 +154,17 @@ def test_sp500_options_short_only_engine_spec_preserves_explicit_feed() -> None:
 
 
 def test_ensure_backtest_spec_pins_enforce_sessions_for_cme_calendar() -> None:
-    """CME-calendar specs must set enforce_sessions=True at construction time.
+    """CME 日历 spec 必须在构造时设置 ``enforce_sessions=True``。
 
-    Regression: without this, ensure_backtest_spec emits a runtime with
-    enforce_sessions=False, but _run_engine later mutates it to True, so the
-    plan-time and post-engine hashes diverge (verify fires "0/N in_registry").
-    BacktestConfig.to_dict() does NOT serialize enforce_sessions; the hash
-    picks it up through ``_runtime_backtest_config`` in the spec (canonical_json
-    uses default=str on the dataclass repr), so the runtime is the load-bearing
-    surface and what we pin here.
+    回归背景：如果构造时不设置，``ensure_backtest_spec`` 会生成
+    ``enforce_sessions=False`` 的 runtime，而 ``_run_engine`` 随后又把它改为 True，
+    导致规划阶段与引擎运行后的 hash 不一致，verify 报告 "0/N in_registry"。
+    ``BacktestConfig.to_dict()`` 不序列化 ``enforce_sessions``；hash 通过 spec 中的
+    ``_runtime_backtest_config`` 捕获该值，因为 ``canonical_json`` 会对 dataclass repr
+    使用 ``default=str``。因此 runtime 是需要固定的关键表面。
 
-    Also pins that the NYSE projection branch does NOT trip the re-serialize
-    path — its original ``backtest_config`` dict and metadata are preserved.
+    同时确认 NYSE 投影分支不会进入重新序列化路径，其原始 ``backtest_config`` 字典
+    与 metadata 保持不变。
     """
     bt_cme = get_backtest_config("cme_futures")
     prices_cme = load_backtest_prices("cme_futures", max_symbols=2)
@@ -192,12 +191,11 @@ def test_ensure_backtest_spec_pins_enforce_sessions_for_cme_calendar() -> None:
         initial_cash=1_000_000.0,
     )
     assert spec_cme["_runtime_backtest_config"].enforce_sessions is True
-    # Caller-supplied metadata keys must survive the re-serialization.
+    # 调用方提供的 metadata 键必须在重新序列化后保留
     assert spec_cme["backtest_config"]["metadata"]["extra"] == "preserved"
     assert spec_cme["backtest_config"]["metadata"]["prediction_hash"] == "pred_cme"
 
-    # NYSE specs (etfs) must NOT trip the projection re-serialize path —
-    # the original backtest_config dict should be preserved untouched.
+    # NYSE spec（etfs）不得进入投影重新序列化路径，原始 backtest_config 字典应保持不变
     bt_etf = get_backtest_config("etfs")
     prices_etf = load_backtest_prices("etfs", max_symbols=2)
     canonical_etf = {
@@ -222,8 +220,7 @@ def test_ensure_backtest_spec_pins_enforce_sessions_for_cme_calendar() -> None:
         initial_cash=1_000_000.0,
     )
     assert spec_etf["_runtime_backtest_config"].enforce_sessions is False
-    # Original dict preserved (we did not re-serialize) — keys the caller
-    # passed in are exactly the keys present.
+    # 原字典保持不变（未重新序列化），现有键应与调用方传入的键完全一致
     assert set(spec_etf["backtest_config"].keys()) == {"commission", "slippage", "metadata"}
     assert spec_etf["backtest_config"]["metadata"]["extra"] == "preserved"
     assert spec_etf["backtest_config"]["metadata"]["prediction_hash"] == "pred_etf"

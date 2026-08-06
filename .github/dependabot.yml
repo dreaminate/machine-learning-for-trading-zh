@@ -1,15 +1,12 @@
-# Dependabot configuration for the ML4T companion repository.
+# ML4T 配套仓库的 Dependabot 配置。
 #
-# This repo is an educational companion to the book — readers clone it and run
-# notebooks locally; it is not a deployed service. We therefore keep Dependabot
-# to SECURITY updates only, and batch them:
-#   - open-pull-requests-limit: 0 disables routine version-bump PRs. Security
-#     updates are unaffected (they use a separate internal limit), so genuine
-#     vulnerability fixes still arrive.
-#   - the `groups` block collapses all security updates into a single PR instead
-#     of one-per-package, on a monthly cadence, to avoid churn.
-# The dependency lock is canonical in the private code repo and mirrored here, so
-# updates are reviewed and batched rather than merged piecemeal on this mirror.
+# 本仓库是教材配套的教学仓库，读者会 clone 后在本地运行 notebook，并非部署服务。因此，
+# Dependabot 只保留安全更新，并批量处理：
+#   - open-pull-requests-limit: 0 关闭常规版本升级 PR。安全更新使用独立内部上限，不受影响，
+#     因而真实漏洞修复仍会到达；
+#   - `groups` block 将全部安全更新合并为每月一个 PR，而不是每个包单独建 PR，以减少扰动。
+# 依赖锁以私有代码仓库为 canonical source，并镜像到此处；更新先审核并批量处理，
+# 不在该镜像仓库中逐项合并。
 version: 2
 updates:
   - package-ecosystem: "uv"

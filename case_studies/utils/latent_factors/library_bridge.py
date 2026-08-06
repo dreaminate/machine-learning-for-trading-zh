@@ -1,4 +1,4 @@
-"""Adapters from case-study fold inputs to ml4t-models."""
+"""将案例 fold 输入适配到 ml4t-models 的工具。"""
 
 from __future__ import annotations
 
@@ -26,11 +26,10 @@ from ml4t.models.types import CrossSectionBatch, PersistentPanelBatch
 
 from case_studies.utils.latent_factors.common import TaskType, summarize_predictions
 
-# CAE/SAE/SDF inherit `device="cpu"` from `AssetPredictionConfig` /
-# `LatentFactorConfig` defaults in ml4t-models, so without an explicit
-# override the case-study runs train on CPU even when CUDA is available.
-# Fall back to "cpu" only when no GPU is present so notebook execution
-# doesn't break on CPU-only machines.
+    # CAE/SAE/SDF 会继承 ml4t-models 中 `AssetPredictionConfig` 或
+    # `LatentFactorConfig` 的默认值 `device="cpu"`。若不显式覆盖，即使 CUDA
+    # 可用，案例也会在 CPU 上训练。仅在没有 GPU 时回退到 "cpu"，保证 notebook
+    # 仍可在纯 CPU 机器上运行
 _PREFERRED_DEVICE: str = "cuda" if torch.cuda.is_available() else "cpu"
 
 

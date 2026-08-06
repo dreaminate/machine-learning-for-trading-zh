@@ -1,34 +1,30 @@
 #!/usr/bin/env python3
-"""Download SEC Form 4 insider-transaction filings from EDGAR.
+"""从 EDGAR 下载 SEC Form 4 内部人交易申报文件。
 
-Form 4 reports must be filed within 2 business days of an insider's trade
-and are small XML documents containing the issuer, reporting owner, and
-one or more transaction rows. They are a first-class alternative dataset
-for detecting informed trading activity.
+内部人交易发生后，Form 4 通常必须在两个工作日内提交。该表格是体量较小的 XML 文档，
+包含发行人、申报人以及一条或多条交易记录，是识别知情交易活动的重要另类数据源。
 
-This downloader fetches raw XML filings so Chapter 4 NB 03
-(`03_sec_form4_insider_transactions.py`) can demonstrate text-based XML parsing
-without an intermediate transformation step.
+本脚本下载原始 XML 申报文件，供第 4 章 NB 03
+（`03_sec_form4_insider_transactions.py`）直接演示 XML 文本解析，不经过中间转换。
 
-Uses edgartools for EDGAR access. SEC/EDGAR data is public domain.
+脚本使用 edgartools 访问 EDGAR。SEC/EDGAR 数据属于公有领域。
 
-Usage:
-    # Single ticker, 20 most recent filings
+用法：
+    # 单个 ticker，下载最近 20 份申报文件
     python data/equities/positioning/form4_download.py --ticker TSLA --count 20
 
-    # Multiple tickers, 10 filings each
+    # 多个 ticker，每个下载 10 份申报文件
     python data/equities/positioning/form4_download.py --ticker TSLA,AAPL,MSFT --count 10
 
-    # All available Form 4 filings for a ticker
+    # 下载指定 ticker 的全部可用 Form 4
     python data/equities/positioning/form4_download.py --ticker TSLA --count 0
 
-Output:
+输出：
     $ML4T_DATA_PATH/equities/positioning/form4/<TICKER>/<accession>.xml
 
-    Each file contains the primary Form 4 XML document. Re-running the
-    script skips filings already on disk.
+    每个文件包含一份 Form 4 主 XML 文档。再次运行时会跳过磁盘上已有的申报文件。
 
-Requirements:
+依赖：
     - edgartools: pip install edgartools
 """
 
@@ -49,10 +45,10 @@ def download_form4_for_ticker(
     rate_limit_s: float = 0.2,
     verbose: bool = False,
 ) -> tuple[int, int]:
-    """Fetch Form 4 filings for one ticker.
+    """下载单个 ticker 的 Form 4 申报文件。
 
-    Writes raw XML to `output_dir/<TICKER>/<accession>.xml`. Returns a tuple
-    of (newly_written, already_on_disk) file counts.
+    将原始 XML 写入 `output_dir/<TICKER>/<accession>.xml`，返回
+    `(newly_written, already_on_disk)` 文件数量元组。
     """
     from edgar import Company
 

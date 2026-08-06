@@ -1,26 +1,26 @@
-# ML4T RAPIDS GBM Benchmark Environment
+# ML4T RAPIDS GBM Benchmark 环境
 #
-# Purpose: Ch12 02_gbm_comparison — GPU benchmark of gradient boosting libraries.
-# Includes RAPIDS cuML (XGBoost GPU), LightGBM CUDA, CatBoost GPU, and CPU baselines.
+# 用途：第 12 章 02_gbm_comparison，比较梯度提升库的 GPU 性能。
+# 包含 RAPIDS cuML（XGBoost GPU）、LightGBM CUDA、CatBoost GPU 与 CPU 基准。
 #
-# This is a single-purpose image for one notebook. It is NOT the general ml4t image.
-# x86/amd64 only (RAPIDS has no ARM64 support).
+# 这是面向单个 notebook 的专用镜像，不是通用 ml4t 镜像。
+# 仅支持 x86/amd64，因为 RAPIDS 不支持 ARM64。
 #
-# Usage:
+# 用法：
 #   docker compose --profile rapids run --rm rapids python 12_gradient_boosting/02_gbm_comparison.py
 #
-# Requires: NVIDIA GPU + nvidia-container-toolkit
+# 要求：NVIDIA GPU 与 nvidia-container-toolkit
 
-# RAPIDS base image includes cuML, cuDF, and CUDA runtime
-# Pin to specific RAPIDS version for reproducibility
+# RAPIDS 基础镜像已包含 cuML、cuDF 与 CUDA runtime
+# 固定 RAPIDS 版本以保证可复现性
 FROM nvcr.io/nvidia/rapidsai/base:25.04-cuda12.8-py3.12
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# RAPIDS base image may run as non-root; switch to root for installs
+# RAPIDS 基础镜像可能以非 root 用户运行；安装前切换到 root
 USER root
 
-# System deps for LightGBM CUDA build
+# 构建 LightGBM CUDA 所需的系统依赖
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     cmake \
@@ -29,10 +29,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libnccl2 \
     && rm -rf /var/lib/apt/lists/*
 
-# Use the RAPIDS conda env's pip for all installs
-# RAPIDS images use conda; we install additional packages into that env
+# 所有安装都使用 RAPIDS conda 环境中的 pip；附加包直接安装到该环境
 
-# Core packages needed for the benchmark notebook
+# Benchmark notebook 所需的核心包
 RUN pip install --no-cache-dir \
     "polars>=1.0" \
     "matplotlib>=3.8" \
@@ -47,18 +46,18 @@ RUN pip install --no-cache-dir \
     "pyyaml>=6.0" \
     --pre
 
-# XGBoost: already included in RAPIDS with GPU support — verify
+# XGBoost：RAPIDS 已包含支持 GPU 的版本，此处验证 import
 RUN python -c "import xgboost; print(f'XGBoost {xgboost.__version__}')"
 
-# LightGBM: build from source with CUDA (mandatory, no fallback)
-# NOTE: GPU verification cannot run during build (no GPU access).
-# detect_gpu_capabilities() verifies at runtime.
+# LightGBM：必须从源码构建 CUDA 版本，不提供回退路径
+# 注意：构建阶段无法访问 GPU，因此不能执行 GPU 验证；运行时由
+# detect_gpu_capabilities() 完成检查。
 RUN pip install --no-cache-dir --force-reinstall --no-deps \
     --no-binary lightgbm \
     --config-settings=cmake.define.USE_CUDA=ON "lightgbm>=4.6" && \
     python -c "import lightgbm; print(f'LightGBM {lightgbm.__version__} — CUDA build installed')"
 
-# CatBoost: verify import (GPU test requires runtime GPU access)
+# CatBoost：验证 import；GPU 测试需要在运行时访问 GPU
 RUN python -c "from catboost import CatBoostRegressor; print('CatBoost installed')"
 
 WORKDIR /app

@@ -1,9 +1,8 @@
-"""Tests for utils/paths.py — chapter/case-study path resolution.
+"""测试 ``utils/paths.py`` 的章节与案例路径解析。
 
-Pins the redirection semantics of ML4T_OUTPUT_DIR (test isolation env var)
-and the input validation on the chapter/strategy registries. The redirection
-behavior is load-bearing: every case-study pipeline notebook depends on it
-to avoid overwriting production artifacts during tests.
+本文件固定测试隔离环境变量 ``ML4T_OUTPUT_DIR`` 的重定向语义，以及章节/策略 registry
+的输入校验。该重定向行为是核心契约：每个案例流水线 notebook 都依赖它，避免测试时
+覆盖生产产物。
 """
 
 from __future__ import annotations
@@ -20,31 +19,31 @@ from utils.paths import (
 )
 
 # -----------------------------------------------------------------------------
-# Registry invariants
+# Registry 不变量
 # -----------------------------------------------------------------------------
 
 
 def test_chapters_registry_covers_1_through_27() -> None:
-    """The book ships 27 chapters; the registry must enumerate all of them."""
+    """本书包含 27 章，registry 必须完整列出。"""
     assert set(CHAPTERS.keys()) == set(range(1, 28))
 
 
 def test_chapter_directory_names_are_prefixed_by_number() -> None:
-    """Notebook discovery in tests/pm_helpers relies on the NN_ prefix pattern."""
+    """``tests/pm_helpers`` 的 notebook 发现逻辑依赖 ``NN_`` 编号前缀。"""
     for n, dirname in CHAPTERS.items():
         assert dirname.startswith(f"{n:02d}_"), f"chapter {n} dir {dirname!r} missing prefix"
 
 
 def test_strategy_ids_match_case_studies_dir() -> None:
-    """STRATEGY_IDS should mirror case_studies/<id>/ on disk (structure invariant)."""
+    """``STRATEGY_IDS`` 应与磁盘上的 ``case_studies/<id>/`` 对应。"""
     cs_root = REPO_ROOT / "case_studies"
     on_disk = {
         p.name
         for p in cs_root.iterdir()
         if p.is_dir() and not p.name.startswith(("_", ".")) and p.name not in {"utils", "config"}
     }
-    # STRATEGY_IDS is the enforced registry; on_disk may contain extras (ignored_subdirs)
-    # but every declared id must exist on disk.
+    # STRATEGY_IDS 是强制 registry；磁盘可包含忽略的额外子目录，但每个已声明 ID
+    # 都必须实际存在。
     missing = STRATEGY_IDS - on_disk
     assert not missing, f"STRATEGY_IDS declare non-existent case studies: {missing}"
 
@@ -71,16 +70,16 @@ def test_get_chapter_dir_rejects_zero() -> None:
 
 
 # -----------------------------------------------------------------------------
-# get_output_dir — test-mode redirection
+# get_output_dir：测试模式重定向
 # -----------------------------------------------------------------------------
 
 
 def test_get_output_dir_production_path(tmp_path, monkeypatch) -> None:
-    """No env var → writes under the chapter dir."""
+    """未设置环境变量时，输出位于章节目录下。"""
     monkeypatch.delenv("ML4T_OUTPUT_DIR", raising=False)
     monkeypatch.delenv("ML4T_CHAPTER_OUTPUT_DIR", raising=False)
 
-    # Use create=False to avoid making a directory in the real repo.
+    # 使用 create=False，避免在真实仓库中创建目录
     path = get_output_dir(7, "etfs", create=False)
     assert path == get_chapter_dir(7) / "output" / "etfs"
 
@@ -95,7 +94,7 @@ def test_get_output_dir_redirects_under_ml4t_output_dir(tmp_path, monkeypatch) -
 
 
 def test_get_output_dir_chapter_specific_env_wins_over_global(tmp_path, monkeypatch) -> None:
-    """ML4T_CHAPTER_OUTPUT_DIR should take precedence over ML4T_OUTPUT_DIR."""
+    """``ML4T_CHAPTER_OUTPUT_DIR`` 的优先级应高于 ``ML4T_OUTPUT_DIR``。"""
     ch_dir = tmp_path / "chapter-only"
     global_dir = tmp_path / "global"
     monkeypatch.setenv("ML4T_CHAPTER_OUTPUT_DIR", str(ch_dir))
@@ -115,12 +114,12 @@ def test_get_output_dir_zero_pads_chapter_number(tmp_path, monkeypatch) -> None:
 
 
 # -----------------------------------------------------------------------------
-# get_case_study_dir — test-mode redirection
+# get_case_study_dir：测试模式重定向
 # -----------------------------------------------------------------------------
 
 
 def test_get_case_study_dir_production_path(monkeypatch) -> None:
-    """No env var → writes under case_studies/{id}/."""
+    """未设置环境变量时，输出位于 ``case_studies/{id}/``。"""
     monkeypatch.delenv("ML4T_OUTPUT_DIR", raising=False)
 
     path = get_case_study_dir("etfs", create=False)

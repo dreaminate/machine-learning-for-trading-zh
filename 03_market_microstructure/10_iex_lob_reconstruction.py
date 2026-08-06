@@ -13,72 +13,64 @@
 # ---
 
 # %% [markdown]
-# # IEX LOB Reconstruction: Free Market Data Alternative
+# # IEX LOB 重建：免费的市场数据替代方案
 #
-# **Chapter 3: Market Microstructure**
+# **第 3 章：市场微观结构**
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
+# ## 目的
 #
-# Reconstruct a price-level (L2) limit order book from IEX DEEP — the only
-# free, redistribution-friendly L2 feed at this granularity — and contrast
-# the resulting book with the order-level (L3) NASDAQ ITCH reconstruction in
-# `02_itch_lob_reconstruction`.
+# 从 IEX DEEP 重建价位层面（L2）的限价订单簿。IEX DEEP 是这一粒度下唯一免费且允许
+# 再分发的 L2 feed。然后与 `02_itch_lob_reconstruction` 中订单层面（L3）的 NASDAQ
+# ITCH 重建结果比较。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# After completing this notebook, you will be able to:
-# - Parse IEX DEEP pcap binary into structured messages and explain the
-#   feed's 11 message types versus ITCH's ~20.
-# - Maintain a per-price-level book from `PriceLevelUpdate` messages and
-#   recognize what depth-only feeds cannot tell you (no individual order
-#   tracking, no per-order cancellation rates).
-# - Validate the reconstruction (positive spreads, sane depth) and quantify
-#   what's lost relative to ITCH (queue position, order lifecycles).
+# 完成本 Notebook 后，你将能够：
+# - 将 IEX DEEP pcap 二进制文件解析为结构化消息，并解释其 11 种消息类型与 ITCH
+#   约 20 种消息类型的差异；
+# - 根据 `PriceLevelUpdate` 消息维护逐价位订单簿，并识别仅含深度的数据无法回答的问题，
+#   如逐笔订单追踪与单订单撤单率；
+# - 通过正价差和合理深度校验重建结果，并说明相对 ITCH 缺少的 queue position 与订单
+#   生命周期信息。
 #
-# ## Book reference
+# ## 对应章节
 #
-# Section §3.2 (data-feed taxonomy entry for IEX HIST/DEEP) and §3.3
-# (notebook is named alongside ITCH and DataBento as a third
-# reconstruction implementation).
+# §3.2 的 IEX HIST/DEEP 数据 feed 分类，以及 §3.3 中与 ITCH、DataBento 并列的第三种
+# 订单簿重建实现。
 #
-# ## Prerequisites
+# ## 前置条件
 #
-# - IEX DEEP pcap at
+# - IEX DEEP pcap 位于
 #   `data/equities/market/microstructure/iex/deep/*.pcap.gz`
-#   (downloaded via `data/equities/market/microstructure/iex_download.py --deep --smallest`).
+#   （通过 `data/equities/market/microstructure/iex_download.py --deep --smallest`
+#   下载）。
 #
-# > **Data note (important):** `--smallest` selects IEX's lowest-volume DEEP file
-# > to keep the download tiny. On the shipped run that file is a non-trading day
-# > whose only instruments are IEX's internal **test symbols** (ZIEXT, ZEXIT,
-# > ZXIET) at flat placeholder prices. So the reconstruction, spread, and depth
-# > statistics below validate the *parser and L2 algorithm* against IEX's
-# > synthetic test instruments — they are **not** the microstructure of a traded
-# > security. To reproduce these analyses on a real name, download a full
-# > trading-day DEEP file (drop `--smallest`) and filter to the symbol of
-# > interest; the code path is identical.
+# > **数据说明**：`--smallest` 选择 IEX 成交量最低的 DEEP 文件，以缩小下载体积。
+# > 仓库随附运行结果使用的是非交易日文件，其中只有 IEX 内部**测试代码** ZIEXT、
+# > ZEXIT、ZXIET，价格为固定占位值。因此，下方订单簿重建、价差和深度统计只用于
+# > 验证解析器与 L2 算法，不代表真实交易证券的微观结构。若要分析真实股票，请移除
+# > `--smallest`，下载完整交易日 DEEP 文件，再筛选目标标的；代码路径相同。
 #
-# ## IEX vs NASDAQ: Key Differences
+# ## IEX 与 NASDAQ 的主要差异
 #
-# | Aspect | NASDAQ ITCH | IEX DEEP |
-# |--------|-------------|----------|
-# | LOB granularity | Order-level (L3) | Price-level aggregated (L2) |
-# | Market share | ~20% | ~3% |
-# | Speed bump | None | 350μs delay |
-# | Message types | ~20 | 11 |
-# | Data access | Licensed | Free public download |
+# | 维度 | NASDAQ ITCH | IEX DEEP |
+# |------|-------------|----------|
+# | LOB 粒度 | 订单层面（L3） | 价位聚合（L2） |
+# | 市场份额 | 约 20% | 约 3% |
+# | Speed bump | 无 | 延迟 350μs |
+# | 消息类型 | 约 20 种 | 11 种 |
+# | 数据获取 | 许可数据 | 免费公开下载 |
 #
-# > **Attribution (Required):** Data provided for free by IEX. By accessing or
-# > using IEX Historical Data, you agree to the
+# > **必要归属说明**：数据由 IEX 提供。访问或使用 IEX Historical Data 即表示同意
 # > [IEX Historical Data Terms of Use](https://www.iexexchange.io/legal/hist-data-terms).
 # >
-# > **Note on DEEP**: full depth at each price level but without individual
-# > order IDs — you see total size at each price, but not how many orders
-# > comprise it.
+# > **DEEP 说明**：DEEP 提供各价位的聚合深度，但不含单笔订单 ID。可以看到每个价格
+# > 的总数量，无法知道由多少笔订单构成。
 
 # %%
-"""IEX LOB Reconstruction — free market data alternative for limit order book analysis."""
+"""根据 IEX DEEP 数据重建 L2 限价订单簿。"""
 
 import warnings
 from pathlib import Path
@@ -91,34 +83,34 @@ from data import load_iex_hist
 from utils.paths import get_output_dir
 
 # %% tags=["parameters"]
-MAX_MESSAGES = 0  # 0 = all messages
-SAVE_PARSED = True  # Save parsed data to output directory
+MAX_MESSAGES = 0  # 0 表示全部消息。
+SAVE_PARSED = True  # 将解析后数据保存到输出目录。
 
 # %%
-# Paths
+# 路径。
 OUTPUT_DIR = get_output_dir(3, "iex_deep")
 
-# Normalize MAX_MESSAGES: 0 means no limit
+# 规范化 `MAX_MESSAGES`：0 表示不设上限。
 if MAX_MESSAGES == 0:
     MAX_MESSAGES = None
 
 # %% [markdown]
-# ## 1. Load Raw IEX HIST Data
+# ## 1. 加载原始 IEX HIST 数据
 #
-# IEX provides HIST data on a T+1 basis, with 12 months of rolling history.
-# We use the canonical loader to find downloaded pcap files.
+# 使用标准加载器查找已下载的 IEX HIST pcap 文件。数据可用范围以 IEX 当前下载页面和
+# 使用条款为准。
 #
-# **Available feeds:**
-# - **TOPS** (Top of Book) - Best bid/ask quotes and trades
-# - **DEEP** (Depth of Book) - Full price-level depth (required for LOB reconstruction)
+# **数据 feed**：
+# - **TOPS（Top of Book）**：最优买卖报价与成交；
+# - **DEEP（Depth of Book）**：完整逐价位深度，是本 Notebook 重建 LOB 的输入。
 #
-# To download data, run:
+# 下载命令：
 # ```bash
 # python data/equities/market/microstructure/iex_download.py --deep --smallest
 # ```
 
 # %%
-# Get raw pcap files from canonical location
+# 从标准目录取得原始 pcap 文件。
 deep_files = load_iex_hist(feed="deep", get_raw_files=True)
 assert deep_files, (
     "No IEX DEEP data found. Download first:\n"
@@ -136,18 +128,17 @@ try:
         size_mb = f.stat().st_size / 1e6
         print(f"  {f.name} ({size_mb:.1f} MB)")
 except Exception:
-    tops_files = []  # TOPS is optional
+    tops_files = []  # TOPS 为可选数据。
 
 # %% [markdown]
-# ## 2. Parse IEX-TP Protocol
+# ## 2. 解析 IEX-TP 协议
 #
-# IEX uses their own binary protocol (IEX-TP) which wraps message payloads.
-# The `iex_parser` library handles the low-level decoding.
+# IEX 使用自有二进制协议 IEX-TP 封装消息 payload，`iex_parser` 库负责底层解码。
 #
-# **DEEP Message Types:**
-# - `price_level_update` - LOB depth changes at each price level
-# - `quote_update` - Best bid/ask changes
-# - `trade_report` - Executed trades
+# **主要 DEEP 消息类型**：
+# - `price_level_update`：逐价位 LOB 深度变化；
+# - `quote_update`：最优买卖报价变化；
+# - `trade_report`：成交报告。
 
 # %%
 from iex_parser import DEEP_1_0, TOPS_1_6, Parser
@@ -156,14 +147,14 @@ print("iex_parser library available")
 
 
 # %% [markdown]
-# ### Extract Symbol from IEX Message
+# ### 从 IEX 消息提取股票代码
 #
-# Decode the symbol field from raw bytes or string in an IEX message.
+# 将 IEX 消息中的 symbol 字段从原始 bytes 或字符串解码。
 
 
 # %%
 def _extract_symbol(msg: dict) -> str:
-    """Decode symbol from raw IEX message (handles bytes and str)."""
+    """从原始 IEX 消息解码股票代码，兼容 bytes 与 str。"""
     symbol_raw = msg.get("symbol", b"")
     if isinstance(symbol_raw, bytes):
         return symbol_raw.decode().strip()
@@ -171,15 +162,15 @@ def _extract_symbol(msg: dict) -> str:
 
 
 # %% [markdown]
-# ### Normalize IEX Side Field
+# ### 规范化 IEX 方向字段
 #
-# IEX encodes the order side in several formats; normalize to "bid" or "ask".
+# IEX 可能用多种格式编码订单方向，统一转换为 `bid` 或 `ask`。
 
 
 # %%
 def _normalize_side(msg: dict, side_debug: set) -> str:
-    """Normalize the IEX side field to 'bid' or 'ask', tracking raw values for debugging."""
-    # Side can be "B"/"S", b"B"/b"S", 0/1, "buy"/"sell", or bytes
+    """将 IEX 方向字段统一为 `bid` 或 `ask`，并保留原始值供调试。"""
+    # 方向可能表示为 `B`/`S`、bytes、0/1 或 `buy`/`sell`。
     side_raw_orig = msg.get("side", msg.get("msg_flag", ""))
     side_debug.add((type(side_raw_orig).__name__, repr(side_raw_orig)))
 
@@ -187,20 +178,20 @@ def _normalize_side(msg: dict, side_debug: set) -> str:
     if isinstance(side_raw, bytes):
         side_raw = side_raw.decode()
     side_raw = str(side_raw).upper().strip()
-    # IEX spec: 0x42='B' (buy side), 0x53='S' (sell side)
-    is_bid = side_raw in ("B", "BUY", "0", "66")  # 66 = ord('B')
+    # IEX 规范：0x42 = `B`（买盘），0x53 = `S`（卖盘）。
+    is_bid = side_raw in ("B", "BUY", "0", "66")  # 66 = ord('B')。
     return "bid" if is_bid else "ask"
 
 
 # %% [markdown]
-# ### Dispatch a Single DEEP Message
+# ### 分派单条 DEEP 消息
 #
-# Route each parsed message to the appropriate buffer based on its type.
+# 根据消息类型，将解析结果写入对应缓冲区。
 
 
 # %%
 def _process_deep_message(msg, symbol_str, trades, quotes, price_levels, side_debug):
-    """Dispatch a single DEEP message into the appropriate accumulator list."""
+    """将单条 DEEP 消息分派到对应累积列表。"""
     msg_type = msg.get("type")
 
     if msg_type == "price_level_update":
@@ -243,16 +234,16 @@ def _process_deep_message(msg, symbol_str, trades, quotes, price_levels, side_de
 
 
 # %% [markdown]
-# ### Build Result DataFrames
+# ### 构建结果 DataFrame
 #
-# Convert accumulated message buffers into Polars DataFrames for downstream analysis.
+# 将累积的消息缓冲区转换为 Polars DataFrame，供下游分析使用。
 
 
 # %%
 def _buffers_to_dataframes(
     trades: list, quotes: list, price_levels: list, total: int, side_debug: set
 ) -> dict:
-    """Package accumulated message buffers into a result dict of DataFrames."""
+    """将消息缓冲区封装为由 DataFrame 组成的结果字典。"""
     return {
         "trades": pl.DataFrame(trades) if trades else pl.DataFrame(),
         "quotes": pl.DataFrame(quotes) if quotes else pl.DataFrame(),
@@ -263,9 +254,9 @@ def _buffers_to_dataframes(
 
 
 # %% [markdown]
-# ### Parse IEX DEEP Messages
+# ### 解析 IEX DEEP 消息
 #
-# Extract trades, quotes, and price level updates from raw IEX DEEP pcap files.
+# 从原始 IEX DEEP pcap 文件提取成交、报价与价位更新。
 
 
 # %%
@@ -275,23 +266,18 @@ def parse_iex_deep(
     max_messages: int | None = None,
 ) -> dict:
     """
-    Parse IEX DEEP pcap file into structured DataFrames.
+    将 IEX DEEP pcap 文件解析为结构化 DataFrame。
 
-    DEEP provides full depth of book via price_level_update messages,
-    plus all TOPS message types (quotes, trades).
+    DEEP 通过 `price_level_update` 消息提供完整逐价位深度，同时包含 TOPS 的报价与
+    成交消息类型。
 
-    Parameters
-    ----------
-    pcap_path : Path
-        Path to .pcap.gz file (must be DEEP format, not TOPS)
-    symbols : list[str], optional
-        Filter to specific symbols (e.g., ['AAPL', 'MSFT'])
-    max_messages : int, optional
-        Stop after N messages (for testing large files)
+    参数：
+        pcap_path：`.pcap.gz` 文件路径，必须是 DEEP 而不是 TOPS 格式。
+        symbols：可选的目标股票列表，例如 `['AAPL', 'MSFT']`。
+        max_messages：可选的消息上限，用于测试大文件。
 
-    Returns
-    -------
-    dict with keys: 'trades', 'quotes', 'price_levels', 'total_messages'
+    返回：
+        包含 `trades`、`quotes`、`price_levels`、`total_messages` 的字典。
     """
     trades = []
     quotes = []
@@ -315,8 +301,8 @@ def parse_iex_deep(
             except StopIteration:
                 break
             except (ValueError, OSError, EOFError) as e:
-                # scapy pcap reader can raise ValueError on Python 3.13+
-                # or at EOF in gzipped pcap files — treat as end of stream
+                # Python 3.13+ 中 scapy pcap reader 可能抛出 `ValueError`；读取压缩
+                # pcap 到 EOF 时也可能报错。两种情况均按消息流结束处理。
                 print(f"\n  [Parser] Stopped after {total:,} messages ({type(e).__name__})")
                 break
 
@@ -335,9 +321,9 @@ def parse_iex_deep(
 
 
 # %% [markdown]
-# ## 3. Parse DEEP Data
+# ## 3. 解析 DEEP 数据
 #
-# Parse the downloaded DEEP file to extract quotes, trades, and price level updates.
+# 解析已下载的 DEEP 文件，提取报价、成交与价位更新。
 
 # %%
 if deep_files:
@@ -351,11 +337,11 @@ if deep_files:
     print(f"  Trades: {len(data['trades']):,}")
     print(f"  Price Levels: {len(data['price_levels']):,}")
 
-    # Debug: show what raw side values we saw
+    # 调试：显示实际出现的原始方向值。
     if data.get("side_debug"):
         print(f"\nRaw side values seen: {data['side_debug']}")
 
-    # Show sample of each
+    # 显示各类数据样例。
     if not data["quotes"].is_empty():
         print("\nSample quotes:")
         print(data["quotes"].head(5))
@@ -368,7 +354,7 @@ if deep_files:
         print("\nSample price levels:")
         print(data["price_levels"].head(5))
 
-        # Diagnostic: side distribution
+        # 诊断方向分布。
         side_counts = data["price_levels"].group_by("side").agg(pl.len().alias("count"))
         print("\nSide distribution:")
         print(side_counts)
@@ -377,58 +363,57 @@ else:
     data = None
 
 # %% [markdown]
-# ## 4. LOB Reconstruction from Price Level Updates
+# ## 4. 根据价位更新重建 LOB
 #
-# IEX DEEP provides **price-level aggregated** updates, simplifying reconstruction:
-# - Each `price_level_update` tells you the new total size at a price
-# - Size of 0 means that price level is removed
-# - No need to track individual order IDs (unlike ITCH)
+# IEX DEEP 提供**价位聚合**更新，因此重建过程较简单：
+# - 每条 `price_level_update` 给出某价位更新后的总数量；
+# - 数量为 0 表示移除该价位；
+# - 与 ITCH 不同，无需追踪单笔订单 ID。
 
 
 # %%
 class IEXOrderBook:
     """
-    Simple limit order book reconstructed from IEX DEEP price level updates.
+    根据 IEX DEEP 价位更新重建的简化限价订单簿。
 
-    Unlike ITCH reconstruction (which tracks individual orders), IEX provides
-    aggregated sizes at each price level, simplifying the state machine.
+    ITCH 重建需要追踪单笔订单；IEX 直接提供各价位聚合数量，因此状态机更简单。
     """
 
     def __init__(self, symbol: str):
         self.symbol = symbol
-        self.bids: dict[float, int] = {}  # price -> size
-        self.asks: dict[float, int] = {}  # price -> size
+        self.bids: dict[float, int] = {}  # 价格 → 数量
+        self.asks: dict[float, int] = {}  # 价格 → 数量
         self.last_update = None
 
     def update(self, timestamp: int, side: str, price: float, size: int):
-        """Apply a price level update."""
+        """应用一条价位更新。"""
         book = self.bids if side == "bid" else self.asks
 
         if size == 0:
-            # Remove price level
+            # 移除价位。
             book.pop(price, None)
         else:
-            # Update size at price
+            # 更新该价位数量。
             book[price] = size
 
         self.last_update = timestamp
 
     def best_bid(self) -> tuple[float, int] | None:
-        """Return (price, size) of best bid."""
+        """返回最优买价及其数量。"""
         if not self.bids:
             return None
         price = max(self.bids.keys())
         return (price, self.bids[price])
 
     def best_ask(self) -> tuple[float, int] | None:
-        """Return (price, size) of best ask."""
+        """返回最优卖价及其数量。"""
         if not self.asks:
             return None
         price = min(self.asks.keys())
         return (price, self.asks[price])
 
     def spread(self) -> float | None:
-        """Return bid-ask spread."""
+        """返回买卖价差。"""
         bid = self.best_bid()
         ask = self.best_ask()
         if bid and ask:
@@ -436,7 +421,7 @@ class IEXOrderBook:
         return None
 
     def midpoint(self) -> float | None:
-        """Return midpoint price."""
+        """返回中间价。"""
         bid = self.best_bid()
         ask = self.best_ask()
         if bid and ask:
@@ -444,7 +429,7 @@ class IEXOrderBook:
         return None
 
     def depth(self, levels: int = 5) -> dict:
-        """Return top N levels on each side."""
+        """返回买卖两侧前 N 档价位。"""
         bid_prices = sorted(self.bids.keys(), reverse=True)[:levels]
         ask_prices = sorted(self.asks.keys())[:levels]
 
@@ -455,14 +440,14 @@ class IEXOrderBook:
 
 
 # %% [markdown]
-# ### Capture a Single LOB Snapshot
+# ### 捕获单个 LOB 快照
 #
-# Record the current book state (best bid/ask, spread, midpoint) at a given timestamp.
+# 记录指定时间戳的当前订单簿状态，包括最优买卖价、价差和中间价。
 
 
 # %%
 def _capture_snapshot(book: IEXOrderBook, timestamp) -> dict:
-    """Return a snapshot dict of the current order book state."""
+    """以字典返回当前订单簿状态快照。"""
     bid = book.best_bid()
     ask = book.best_ask()
     return {
@@ -477,37 +462,32 @@ def _capture_snapshot(book: IEXOrderBook, timestamp) -> dict:
 
 
 # %% [markdown]
-# ### Reconstruct LOB Snapshots
+# ### 重建 LOB 快照
 #
-# Build periodic snapshots from price level updates using the IEXOrderBook state machine.
+# 使用 `IEXOrderBook` 状态机，根据价位更新构建定期快照。
 
 
 # %%
 def reconstruct_lob_snapshots(
     price_levels: pl.DataFrame,
     symbol: str,
-    snapshot_interval_sec: float = 1.0,  # 1 second default
+    snapshot_interval_sec: float = 1.0,  # 默认 1 秒。
 ) -> pl.DataFrame:
     """
-    Reconstruct periodic LOB snapshots from price level updates.
+    根据价位更新重建定期 LOB 快照。
 
-    Parameters
-    ----------
-    price_levels : pl.DataFrame
-        Price level updates for a single symbol
-    symbol : str
-        Symbol to reconstruct
-    snapshot_interval_sec : float
-        Seconds between snapshots (default: 1.0)
+    参数：
+        price_levels：单只股票的价位更新 DataFrame。
+        symbol：目标股票代码。
+        snapshot_interval_sec：快照间隔，单位为秒，默认 1.0。
 
-    Returns
-    -------
-    DataFrame with columns: timestamp, bid_price, bid_size, ask_price, ask_size,
-                           spread, midpoint
+    返回：
+        包含 `timestamp`、`bid_price`、`bid_size`、`ask_price`、`ask_size`、
+        `spread`、`midpoint` 的 DataFrame。
     """
     from datetime import timedelta
 
-    # Filter to symbol and sort by time
+    # 筛选目标股票并按时间排序。
     df = price_levels.filter(pl.col("symbol") == symbol).sort("timestamp")
 
     if df.is_empty():
@@ -516,39 +496,39 @@ def reconstruct_lob_snapshots(
     book = IEXOrderBook(symbol)
     snapshots = []
 
-    # Get first timestamp - could be datetime or nanoseconds
+    # 获取首个时间戳，类型可能是 datetime 或纳秒整数。
     start_time = df["timestamp"][0]
     snapshot_delta = timedelta(seconds=snapshot_interval_sec)
 
-    # Handle both datetime and integer nanoseconds
+    # 同时兼容 datetime 和纳秒整数。
     if isinstance(start_time, int):
-        # Convert ns integer to datetime
+        # 将纳秒整数转换为 datetime。
         import datetime as dt
 
         start_time = dt.datetime.fromtimestamp(start_time / 1e9)
-        # Convert column too
+        # 同时转换整列。
         df = df.with_columns(pl.col("timestamp").cast(pl.Datetime("ns")).alias("timestamp"))
 
     next_snapshot = start_time + snapshot_delta
 
     for row in df.iter_rows(named=True):
-        # Take snapshot if interval elapsed
+        # 达到快照间隔时记录状态。
         while row["timestamp"] >= next_snapshot:
             snapshots.append(_capture_snapshot(book, next_snapshot))
             next_snapshot += snapshot_delta
 
-        # Apply update
+        # 应用价位更新。
         book.update(row["timestamp"], row["side"], row["price"], row["size"])
 
     return pl.DataFrame(snapshots)
 
 
 # %% [markdown]
-# ## 5. Reconstruct LOB for Active Symbols
+# ## 5. 为活跃标的重建 LOB
 
 # %%
 if data and not data["price_levels"].is_empty():
-    # Find most active symbols
+    # 查找价位更新最活跃的股票。
     symbol_counts = (
         data["price_levels"]
         .group_by("symbol")
@@ -558,14 +538,14 @@ if data and not data["price_levels"].is_empty():
     print("Most active symbols (by price level updates):")
     print(symbol_counts.head(10))
 
-    # Reconstruct LOB for top symbol
+    # 为最活跃股票重建 LOB。
     top_symbol = symbol_counts["symbol"][0]
     print(f"\nReconstructing LOB for: {top_symbol}")
 
     snapshots = reconstruct_lob_snapshots(
         data["price_levels"],
         top_symbol,
-        snapshot_interval_sec=1.0,  # 1 second
+        snapshot_interval_sec=1.0,  # 1 秒。
     )
 
     print(f"Generated {len(snapshots):,} snapshots")
@@ -578,7 +558,7 @@ else:
     top_symbol = None
 
 # %%
-# Check data completeness
+# 检查数据完整性。
 if not snapshots.is_empty():
     valid_spreads = snapshots.filter(pl.col("spread").is_not_null())
     valid_midpoints = snapshots.filter(pl.col("midpoint").is_not_null())
@@ -600,16 +580,16 @@ if not snapshots.is_empty():
         print("\nWARNING: No valid spread data - order book may be one-sided")
 
 # %% [markdown]
-# ## 6. Save Parsed Data to Canonical Location
+# ## 6. 将解析结果保存到标准目录
 #
-# Save the parsed data so it can be loaded directly via `load_iex_hist()`.
+# 保存解析结果，使其可通过 `load_iex_hist()` 直接加载。
 
 # %%
 if data and SAVE_PARSED:
-    # Extract date from filename (e.g., 20180908_IEXTP1_DEEP1.0.pcap.gz)
+    # 从文件名提取日期，例如 `20180908_IEXTP1_DEEP1.0.pcap.gz`。
     date_str = pcap_file.name.split("_")[0]
 
-    # Save each data type to OUTPUT_DIR
+    # 将各类数据保存到 `OUTPUT_DIR`。
     for dtype, parsed_df in [
         ("quotes", data["quotes"]),
         ("trades", data["trades"]),
@@ -627,14 +607,14 @@ else:
     print("Skipping save (SAVE_PARSED=False or no data)")
 
 # %% [markdown]
-# ## 7. Visualization: LOB Evolution
+# ## 7. 可视化：LOB 演变
 
 # %%
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 if not snapshots.is_empty() and top_symbol:
-    # Filter to rows with valid midpoint and spread (need both bid and ask for these)
+    # 只保留中间价和价差有效的记录；两者都要求买卖两侧同时存在。
     valid_snapshots = snapshots.filter(
         pl.col("midpoint").is_not_null() & pl.col("spread").is_not_null()
     )
@@ -647,7 +627,7 @@ if not snapshots.is_empty() and top_symbol:
         print("This can happen when the order book only has one side (bids or asks, not both).")
         print("Test symbols like ZIEXT/ZEXIT may not have two-sided markets.")
 
-        # Show what we do have
+        # 显示当前实际存在的数据。
         has_bid = snapshots.filter(pl.col("bid_price").is_not_null())
         has_ask = snapshots.filter(pl.col("ask_price").is_not_null())
         print(f"\nSnapshots with bids: {len(has_bid):,}")
@@ -662,7 +642,7 @@ if not snapshots.is_empty() and top_symbol:
     )
 
     if not valid_snapshots.is_empty():
-        # Timestamps are already datetime
+        # 时间戳已经是 datetime。
         snapshots_plot = valid_snapshots.with_columns(pl.col("timestamp").alias("time"))
     else:
         snapshots_plot = pl.DataFrame()
@@ -677,7 +657,7 @@ if not snapshots.is_empty() and top_symbol and not snapshots_plot.is_empty():
         vertical_spacing=0.1,
     )
 
-    # Midpoint
+    # 中间价。
     fig.add_trace(
         go.Scatter(
             x=snapshots_plot["time"].to_list(),
@@ -690,7 +670,7 @@ if not snapshots.is_empty() and top_symbol and not snapshots_plot.is_empty():
         col=1,
     )
 
-    # Spread
+    # 价差。
     fig.add_trace(
         go.Scatter(
             x=snapshots_plot["time"].to_list(),
@@ -720,31 +700,29 @@ if not snapshots.is_empty() and top_symbol and not snapshots_plot.is_empty():
     fig.show()
 
 # %% [markdown]
-# ## 8. Key Takeaways: IEX vs ITCH
+# ## 8. 要点：IEX 与 ITCH 对比
 #
-# | Concept | ITCH Approach | IEX DEEP Approach |
-# |---------|---------------|-------------------|
-# | **LOB State** | Track individual orders (Add/Modify/Delete) | Update aggregated price levels |
-# | **Trade Attribution** | Match execute messages to orders | Direct trade reports |
-# | **Message Volume** | Very high (~millions/day) | Lower (~100k-1M/day) |
-# | **Complexity** | Higher (order lifecycle tracking) | Lower (level updates) |
-# | **Use Case** | HFT research, order flow analysis | General microstructure, spread analysis |
+# | 维度 | ITCH 方法 | IEX DEEP 方法 |
+# |------|-----------|---------------|
+# | **LOB 状态** | 追踪单笔订单的新增、修改与删除 | 更新聚合价位 |
+# | **成交归属** | 将执行消息匹配回订单 | 直接使用成交报告 |
+# | **数据粒度** | L3 订单事件 | L2 价位更新 |
+# | **实现复杂度** | 较高，需要追踪订单生命周期 | 较低，只需更新价位 |
+# | **适用研究** | HFT、订单流与排队分析 | 一般微观结构与价差分析 |
 #
-# **Bottom line:** IEX HIST is a free, redistribution-friendly L2 feed that
-# supports the LOB-dynamics, spread, and basic-microstructure analyses in this
-# notebook. It does not provide order-level (L3) granularity, so per-order
-# cancellation rates and queue-position questions require ITCH or DataBento.
-# (Recall the data note above: the numbers here come from IEX test symbols on the
-# `--smallest` file, so they exercise the pipeline rather than describe a traded
-# security — rerun on a full trading-day file for real spread/depth figures.)
+# **结论**：IEX HIST 是可公开下载的 L2 数据源，可支持本 Notebook 的 LOB 动态、价差
+# 和基础微观结构分析，使用与再分发受 IEX 条款约束。它不提供订单层面（L3）粒度，
+# 因此单订单撤单率和 queue position 问题需要 ITCH 或 Databento。上方结果来自
+# `--smallest` 文件中的 IEX 测试代码，只用于验证管线；真实价差和深度统计必须在完整
+# 交易日文件上重新运行。
 #
 # ---
 #
-# > **Attribution:** Data provided for free by IEX. By accessing or using IEX Historical
-# > Data, you agree to the [IEX Historical Data Terms of Use](https://www.iexexchange.io/legal/hist-data-terms).
+# > **归属说明**：数据由 IEX 提供。访问或使用 IEX Historical Data 即表示同意
+# > [IEX Historical Data Terms of Use](https://www.iexexchange.io/legal/hist-data-terms)。
 
 # %% [markdown]
-# ## References
+# ## 参考资料
 #
 # - [IEX HIST Data Download](https://iextrading.com/trading/market-data/)
 # - [IEX DEEP Specification](https://iextrading.com/docs/IEX%20DEEP%20Specification.pdf)

@@ -14,28 +14,26 @@
 # ---
 
 # %% [markdown]
-# # Structural Break Detection
+# # 结构突变检测
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# This notebook demonstrates classical and ML-based methods for detecting
-# structural breaks in financial time series.
+# 本 notebook 介绍金融时间序列结构突变检测的经典统计方法与机器学习方法。
 #
-# **Learning Objectives**:
-# - Apply Zivot-Andrews and Bai-Perron tests for structural break detection
-# - Implement CUSUM and MOSUM monitoring statistics for online break detection
-# - Frame break detection as binary classification (ADIA Lab approach)
-# - Build statistical features for break classification: location shift,
-#   scale shift, distribution shift, dependence shift
-# - Combine evidence across window sizes using Fisher aggregation
+# **学习目标**：
+# - 使用 Zivot-Andrews 与 Bai-Perron 检验识别结构突变
+# - 实现 CUSUM 与 MOSUM 监控统计量，用于在线断点检测
+# - 将断点检测表述为二分类问题，即 ADIA Lab 方法
+# - 为断点分类构造位置、尺度、分布与依赖结构变化等统计特征
+# - 使用 Fisher 聚合合并不同窗口长度下的检验证据
 #
-# **Book Reference**: Chapter 9, Section 9.1 (Diagnostics and Stationarity Features)
+# **教材对应章节**：第 9 章第 9.1 节（诊断与平稳性特征）
 #
-# **Prerequisites**: Complete `01_visual_diagnostics` for stationarity testing
-# fundamentals. Familiarity with hypothesis testing.
+# **前置内容**：先完成 `01_visual_diagnostics`，掌握平稳性检验基础；同时需要了解
+# 假设检验。
 
 # %%
-"""Structural Break Detection — classical tests and ML-based classification."""
+"""结构突变检测：经典统计检验与机器学习分类。"""
 
 import warnings
 from typing import Any
@@ -67,7 +65,7 @@ from data import load_etfs
 from utils.reproducibility import set_global_seeds
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产环境默认值；CI 通过 Papermill 注入覆盖参数
 START_DATE = "2000-01-01"
 END_DATE = "2024-12-31"
 SEED = 42
@@ -76,10 +74,9 @@ SEED = 42
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ## Load Data
+# ## 加载数据
 #
-# We use SPY for demonstrating break detection on real financial data,
-# plus synthetic series for the ADIA Lab classification formulation.
+# 使用 SPY 演示真实金融数据上的断点检测，并使用合成序列演示 ADIA Lab 的分类表述。
 
 # %%
 etfs = load_etfs(symbols=["SPY"])
@@ -102,23 +99,22 @@ print(
 )
 
 # %% [markdown]
-# # Part 1 — Classical Structural Break Tests
+# # 第一部分：经典结构突变检验
 #
-# These tests detect break points in level, trend, or volatility of a series.
-# The results produce features: `za_break_detected`, `days_since_break`,
-# `pre_break_mean`, `post_break_mean`.
+# 这些检验用于识别序列水平、趋势或波动率中的断点，并据此生成
+# `za_break_detected`、`days_since_break`、`pre_break_mean` 与
+# `post_break_mean` 等特征。
 
 # %% [markdown]
-# ### Zivot-Andrews Test
+# ### Zivot-Andrews 检验
 #
-# Tests for a unit root while allowing one endogenously determined structural
-# break. Unlike standard ADF, it doesn't assume constant data generation
-# throughout the sample.
+# 该检验允许存在一个内生确定的结构断点，并在此条件下检验单位根。与标准 ADF 不同，
+# 它不要求整个样本期的数据生成过程保持不变。
 
 
 # %%
 def run_zivot_andrews(series: pd.Series, name: str) -> dict:
-    """Run Zivot-Andrews test and return results with break location."""
+    """运行 Zivot-Andrews 检验，并返回包含断点位置的结果。"""
     series = series.dropna()
     za = ZivotAndrews(series, lags=12, trend="ct", trim=0.15)
 
@@ -140,32 +136,31 @@ print(f"5% critical: {za_result['critical_5pct']:.4f}")
 print(f"Reject H0: {za_result['reject_h0']}")
 
 # %% [markdown]
-# ### Bai-Perron: Multiple Break Points via `ruptures`
+# ### Bai-Perron：使用 `ruptures` 识别多个断点
 #
-# The Zivot-Andrews test finds at most one break. For multi-decade data,
-# multiple structural breaks are common (2008 crisis, COVID, etc.).
-# The `ruptures` library implements Bai-Perron style segmentation.
+# Zivot-Andrews 最多识别一个断点。对于跨度数十年的数据，出现多个结构断点很常见，
+# 如 2008 年金融危机与 COVID 冲击。`ruptures` 库实现了 Bai-Perron 风格的分段。
 
 
 # %%
 def detect_multiple_breaks(series: np.ndarray, n_breaks: int = 3, model: str = "l2") -> dict:
-    """Detect multiple break points using Pelt or dynamic programming.
+    """使用 PELT 或动态规划检测多个断点。
 
-    Args:
-        series: 1D array of values
-        n_breaks: Expected number of breaks
-        model: Cost model ('l2' for mean shift, 'rbf' for distribution shift)
+    参数：
+        series：一维数值数组
+        n_breaks：预期断点数
+        model：成本模型；`l2` 用于均值变化，`rbf` 用于分布变化
     """
-    # Pelt with penalty (automatic n_breaks)
+    # 带惩罚项的 PELT，自动确定断点数
     algo_pelt = rpt.Pelt(model=model, min_size=60).fit(series)
     breaks_pelt = algo_pelt.predict(pen=np.log(len(series)) * series.var())
 
-    # Binary segmentation (fixed n_breaks)
+    # 二元分割，使用固定断点数
     algo_binseg = rpt.Binseg(model=model, min_size=60).fit(series)
     breaks_binseg = algo_binseg.predict(n_bkps=n_breaks)
 
     return {
-        "pelt_breaks": breaks_pelt[:-1],  # Remove last (=len)
+        "pelt_breaks": breaks_pelt[:-1],  # 移除等于序列长度的最后一项
         "binseg_breaks": breaks_binseg[:-1],
     }
 
@@ -181,7 +176,7 @@ fig, axes = plt.subplots(2, 1, figsize=(14, 8), sharex=True)
 
 dates = spy_pd["close"].dropna().index
 
-# PELT results
+# PELT 结果
 ax = axes[0]
 ax.plot(dates, prices, linewidth=0.8)
 for bp in breaks["pelt_breaks"]:
@@ -198,7 +193,7 @@ for bp in breaks["pelt_breaks"]:
 ax.set_title(f"PELT: {len(breaks['pelt_breaks'])} Break Points Detected")
 ax.set_ylabel("Price")
 
-# BinSeg results
+# BinSeg 结果
 ax = axes[1]
 ax.plot(dates, prices, linewidth=0.8)
 for bp in breaks["binseg_breaks"]:
@@ -219,33 +214,33 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# ### Break-Derived Features
+# ### 由断点派生特征
 #
-# Convert detected breaks into features usable by downstream ML models.
+# 将识别出的断点转换为可供下游机器学习模型使用的特征。
 
 
 # %%
 def compute_break_features(
     series: np.ndarray, breaks: list, dates: pd.DatetimeIndex
 ) -> pd.DataFrame:
-    """Convert break points into time-varying features."""
+    """将断点转换为时变特征。"""
     n = len(series)
     features = pd.DataFrame(index=dates[:n])
 
-    # Binary: has a break been detected before this point?
+    # 二元特征：该时点之前是否已识别到断点
     features["za_break_detected"] = 0
     for bp in breaks:
         if bp < n:
             features.iloc[bp:, features.columns.get_loc("za_break_detected")] = 1
 
-    # Days since last break
-    features["days_since_break"] = n  # Default: no break
+    # 距最近一次断点的天数
+    features["days_since_break"] = n  # 默认表示尚无断点
     for i in range(n):
         past_breaks = [bp for bp in breaks if bp <= i]
         if past_breaks:
             features.iloc[i, features.columns.get_loc("days_since_break")] = i - max(past_breaks)
 
-    # Pre/post break means (using most recent break)
+    # 断点前后均值，使用最近一次断点
     features["pre_break_mean"] = np.nan
     features["post_break_mean"] = np.nan
     for bp in sorted(breaks):
@@ -263,19 +258,17 @@ break_features = compute_break_features(prices, breaks["pelt_breaks"], dates)
 display(break_features.dropna().head(10))
 
 # %% [markdown]
-# ### CUSUM Monitoring
+# ### CUSUM 监控
 #
-# The cumulative sum (CUSUM) statistic detects shifts in the mean of a process.
-# Unlike retrospective tests, CUSUM can be used for online monitoring —
-# it accumulates evidence sequentially and triggers when a threshold is exceeded.
+# 累积和（CUSUM）统计量用于识别过程均值变化。与回溯检验不同，CUSUM 可用于在线
+# 监控：它按顺序累积证据，并在统计量超过阈值时触发信号。
 
 
 # %%
 def cusum_statistic(series: np.ndarray, target: float | None = None) -> np.ndarray:
-    """Compute one-sided CUSUM statistic.
+    """计算单侧 CUSUM 统计量。
 
-    CUSUM accumulates deviations from the target mean.
-    Sustained positive CUSUM indicates upward shift; negative indicates downward.
+    CUSUM 累积相对于目标均值的偏差。持续为正表示均值上移，持续为负表示均值下移。
     """
     if target is None:
         target = series.mean()
@@ -302,43 +295,42 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# ### MOSUM Monitoring
+# ### MOSUM 监控
 #
-# The moving sum (MOSUM) statistic complements CUSUM by using a **fixed-width
-# sliding window** rather than accumulating from the start. Where CUSUM detects
-# gradual drift, MOSUM is better at detecting abrupt, localized shifts — the
-# signal peaks at the break and decays as the window slides past.
+# 移动和（MOSUM）统计量使用**固定宽度滑动窗口**，而不是从序列起点持续累积，因此可
+# 补充 CUSUM。CUSUM 更适合识别缓慢漂移；MOSUM 更适合识别突然、局部的变化，其信号
+# 在断点处达到峰值，并随着窗口越过断点而衰减。
 #
-# The MOSUM at time $t$ with bandwidth $h$ is the standardized mean difference
-# between the observations in $[t-h, t]$ and the full-sample mean:
+# 带宽为 $h$ 时，时点 $t$ 的 MOSUM 是区间 $[t-h,t]$ 内观测相对于全样本均值的
+# 标准化偏差：
 #
 # $$M_t = \frac{1}{\hat{\sigma}\sqrt{h}} \sum_{i=t-h+1}^{t} (x_i - \bar{x})$$
 #
-# Large $|M_t|$ values indicate a local departure from the overall mean.
+# 较大的 $|M_t|$ 表示局部均值明显偏离整体均值。
 
 
 # %%
 def mosum_statistic(
     series: np.ndarray, bandwidth: int = 50, target: float | None = None
 ) -> np.ndarray:
-    """Compute MOSUM (moving sum) monitoring statistic.
+    """计算 MOSUM（移动和）监控统计量。
 
-    Unlike CUSUM which accumulates from the start, MOSUM uses a fixed-width
-    sliding window — better at detecting abrupt, localized shifts.
+    CUSUM 从序列起点持续累积；MOSUM 则使用固定宽度滑动窗口，更适合识别突然且局部的
+    变化。
 
     Parameters
     ----------
     series : array
-        Input time series.
+        输入时间序列。
     bandwidth : int
-        Window width (h). Larger h → smoother, less sensitive to short breaks.
+        窗口宽度 h。h 越大，结果越平滑，对短期断点越不敏感。
     target : float, optional
-        Reference mean. Defaults to full-sample mean.
+        参考均值，默认为全样本均值。
 
     Returns
     -------
     mosum : array
-        Standardized MOSUM statistic (same length as series, NaN-padded).
+        标准化 MOSUM 统计量，长度与输入序列相同，前段使用 NaN 填充。
     """
     if target is None:
         target = series.mean()
@@ -352,7 +344,7 @@ def mosum_statistic(
 
 
 # %%
-# Compare CUSUM and MOSUM on the same returns series
+# 在同一收益率序列上比较 CUSUM 与 MOSUM
 mosum_50 = mosum_statistic(returns.values, bandwidth=50)
 mosum_20 = mosum_statistic(returns.values, bandwidth=20)
 
@@ -382,43 +374,37 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# **CUSUM vs MOSUM**: CUSUM is cumulative — once it detects a shift, the
-# statistic remains elevated permanently. MOSUM is local — it peaks at the
-# break and decays as the window slides past, making it easier to date breaks
-# precisely. The bandwidth $h$ controls sensitivity: smaller $h$ detects
-# shorter breaks but is noisier; larger $h$ is smoother but may miss brief
-# regime changes. Using both provides complementary evidence: CUSUM for
-# sustained drift, MOSUM for abrupt shifts.
+# **CUSUM 与 MOSUM**：CUSUM 属于累积统计量，一旦识别到变化，统计量可能长期维持在
+# 较高水平。MOSUM 则具有局部性，在断点处达到峰值，并随窗口越过断点而衰减，因此更
+# 便于准确确定断点日期。带宽 $h$ 控制灵敏度：较小的 $h$ 能识别更短的变化，但噪声
+# 更大；较大的 $h$ 更平滑，却可能遗漏短暂的状态切换。两者提供互补证据：CUSUM 用于
+# 持续漂移，MOSUM 用于突发变化。
 
 # %% [markdown]
-# # Part 2 — Break Detection as Binary Classification (ADIA Lab Formulation)
+# # 第二部分：将断点检测表述为二分类问题（ADIA Lab）
 #
-# The ADIA Lab structural break competition reframes break detection as a
-# supervised classification problem: given a time series split at a candidate
-# boundary $\tau$, predict whether a structural break occurred at that point.
+# ADIA Lab 结构突变竞赛将断点检测重新表述为监督分类问题：给定在候选边界 $\tau$
+# 处切分的时间序列，预测该位置是否发生结构突变。
 #
-# The Alphabot solution built 58 statistical features comparing the
-# pre-boundary and post-boundary windows. The construction combines
-# multiple tests, each probing a different aspect of distributional
-# change, into the features for a downstream classifier.
+# Alphabot 方案构造了 58 项统计特征，用于比较边界前后的窗口。它组合多种检验，分别
+# 探测分布变化的不同方面，再将结果交给下游分类器。
 #
-# We implement the core feature families below. These features are useful
-# beyond competition — they provide a structured toolkit for detecting
-# regime changes in financial data.
+# 下文实现其中的核心特征族。这些特征不只适用于竞赛，也为金融数据中的市场状态变化
+# 检测提供了一套结构化工具。
 
 # %% [markdown]
-# ### Generate Synthetic Data
+# ### 生成合成数据
 #
-# Create training examples with known break structure for demonstration.
+# 构造断点结构已知的训练样本，用于演示。
 
 
 # %%
 def generate_break_series(
     n: int = 500, break_type: str = "mean_shift", magnitude: float = 1.0, seed: int | None = None
 ) -> tuple[np.ndarray, bool, int]:
-    """Generate a time series with or without a structural break at midpoint.
+    """生成在中点存在或不存在结构断点的时间序列。
 
-    Returns (series, has_break, break_idx).
+    返回 (series, has_break, break_idx)。
     """
     rng = np.random.RandomState(seed)
     mid = n // 2
@@ -457,7 +443,7 @@ def generate_break_series(
     raise ValueError(msg)
 
 
-# Generate examples
+# 生成样本
 rng = np.random.RandomState(42)
 n_samples = 200
 series_list = []
@@ -465,10 +451,10 @@ labels = []
 
 for i in range(n_samples):
     if i < n_samples // 2:
-        # No break
+        # 无断点
         s, has_break, mid = generate_break_series(500, "none", seed=i)
     else:
-        # Random break type
+        # 随机断点类型
         break_types = ["mean_shift", "var_shift", "trend_shift", "autocorr_shift"]
         bt = break_types[(i - n_samples // 2) % len(break_types)]
         mag = rng.uniform(0.3, 2.0)
@@ -482,7 +468,7 @@ print(
 )
 
 # %%
-# Visualize examples
+# 样本可视化
 fig, axes = plt.subplots(2, 4, figsize=(16, 6))
 
 types = ["none", "mean_shift", "var_shift", "trend_shift"]
@@ -493,7 +479,7 @@ for i, bt in enumerate(types):
     ax.axvline(mid, color="red", linestyle="--", alpha=0.7)
     ax.set_title(bt.replace("_", " ").title())
 
-    # Show pre/post distributions
+    # 展示断点前后分布
     ax = axes[1, i]
     ax.hist(s[:mid], bins=30, alpha=0.5, density=True, label="Pre")
     ax.hist(s[mid:], bins=30, alpha=0.5, density=True, label="Post")
@@ -505,29 +491,29 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# ### Feature Family 1: Location Shift
+# ### 特征族一：位置变化
 #
-# Compare the mean/median of pre-boundary vs post-boundary windows.
-# The core test is Welch's t-test on absolute values (robust to scale differences).
+# 比较候选边界前后窗口的均值与中位数。核心方法是对绝对值进行 Welch t 检验，对尺度
+# 差异更稳健。
 
 
 # %%
 def location_shift_features(series: np.ndarray, boundary: int) -> dict:
-    """Compute location shift features comparing pre/post boundary.
+    """比较候选边界前后窗口，计算位置变化特征。
 
-    Based on Alphabot features f01-f02: Welch t-test on absolute values
-    at multiple window sizes, with Fisher aggregation.
+    参考 Alphabot 特征 f01-f02：在多个窗口长度上对绝对值进行 Welch t 检验，
+    再使用 Fisher 聚合。
     """
     features = {}
     pre = series[:boundary]
     post = series[boundary:]
 
-    # Welch t-test on raw values
+    # 对原始值进行 Welch t 检验
     t_stat, p_val = stats.ttest_ind(pre, post, equal_var=False)
     features["welch_t_pval"] = p_val
     features["welch_t_stat"] = abs(t_stat)
 
-    # Welch t-test on absolute values (captures scale + location shifts)
+    # 对绝对值进行 Welch t 检验，同时反映尺度与位置变化
     for window in [50, 100, 250]:
         w = min(window, len(pre), len(post))
         if w < 10:
@@ -538,13 +524,13 @@ def location_shift_features(series: np.ndarray, boundary: int) -> dict:
         _, p = stats.ttest_ind(pre_w, post_w, equal_var=False)
         features[f"local_t_abs_{window}"] = p
 
-    # Fisher aggregation across window sizes (Alphabot f02)
+    # 跨窗口长度进行 Fisher 聚合，即 Alphabot f02
     p_values = [features.get(f"local_t_abs_{w}", 0.5) for w in [50, 100]]
-    p_values = [max(p, 1e-300) for p in p_values]  # Avoid log(0)
+    p_values = [max(p, 1e-300) for p in p_values]  # 避免 log(0)
     fisher_stat = -2 * sum(np.log(p) for p in p_values)
     features["fisher_location"] = 1 - stats.chi2.cdf(fisher_stat, df=2 * len(p_values))
 
-    # Mean difference (standardized)
+    # 标准化均值差
     pooled_std = np.sqrt((pre.var() + post.var()) / 2)
     if pooled_std > 0:
         features["mean_diff_std"] = abs(pre.mean() - post.mean()) / pooled_std
@@ -555,24 +541,24 @@ def location_shift_features(series: np.ndarray, boundary: int) -> dict:
 
 
 # %% [markdown]
-# ### Feature Family 2: Scale Shift
+# ### 特征族二：尺度变化
 #
-# Detect changes in variance/dispersion using F-test, Levene, and Fligner-Killeen.
+# 使用 F 检验、Levene 检验和 Fligner-Killeen 检验识别方差或离散程度变化。
 
 
 # %%
 def scale_shift_features(series: np.ndarray, boundary: int) -> dict:
-    """Compute scale shift features: variance ratio, Levene, Fligner-Killeen."""
+    """计算尺度变化特征：方差比、Levene 与 Fligner-Killeen。"""
     features = {}
     pre = series[:boundary]
     post = series[boundary:]
 
-    # F-test variance ratio
+    # F 检验方差比
     var_ratio = post.var(ddof=1) / max(pre.var(ddof=1), 1e-10)
     features["var_ratio"] = var_ratio
     features["log_var_ratio"] = abs(np.log(max(var_ratio, 1e-10)))
 
-    # F-test p-value (Alphabot f09)
+    # F 检验 p 值，即 Alphabot f09
     f_stat = max(var_ratio, 1.0 / max(var_ratio, 1e-10))
     df1 = len(post) - 1
     df2 = len(pre) - 1
@@ -580,11 +566,11 @@ def scale_shift_features(series: np.ndarray, boundary: int) -> dict:
     features["f_test_pval"] = f_pval
     features["neg_log10_f_pval"] = -np.log10(max(f_pval, 1e-300))
 
-    # Fligner-Killeen test (robust to non-normality, Alphabot f05)
+    # Fligner-Killeen 检验，对非正态性较稳健，即 Alphabot f05
     _, fk_pval = stats.fligner(pre, post)
     features["fligner_pval"] = fk_pval
 
-    # Levene test
+    # Levene 检验
     _, levene_pval = stats.levene(pre, post)
     features["levene_pval"] = levene_pval
 
@@ -592,62 +578,61 @@ def scale_shift_features(series: np.ndarray, boundary: int) -> dict:
 
 
 # %% [markdown]
-# ### Feature Family 3: Distribution Shift
+# ### 特征族三：分布变化
 #
-# Detect full distributional changes using KS test, JSD, Hellinger distance,
-# and Wasserstein distance. These capture shifts that go beyond mean/variance.
+# 使用 KS 检验、JSD、Hellinger 距离与 Wasserstein 距离识别完整分布变化。这些指标能够
+# 捕捉均值和方差之外的变化。
 
 
 # %%
 def distribution_shift_features(series: np.ndarray, boundary: int, n_bins: int = 50) -> dict:
-    """Compute distribution shift features: KS, JSD, Hellinger, Wasserstein."""
+    """计算分布变化特征：KS、JSD、Hellinger 与 Wasserstein。"""
     features = {}
     pre = series[:boundary]
     post = series[boundary:]
 
-    # Kolmogorov-Smirnov test
+    # Kolmogorov-Smirnov 检验
     ks_stat, ks_pval = stats.ks_2samp(pre, post)
     features["ks_stat"] = ks_stat
     features["ks_pval"] = ks_pval
 
-    # Jensen-Shannon divergence (Alphabot f08)
-    # Histogram-based
+    # Jensen-Shannon 散度，即 Alphabot f08
+    # 基于直方图计算
     all_data = np.concatenate([pre, post])
     bins = np.linspace(all_data.min() - 0.1, all_data.max() + 0.1, n_bins + 1)
     pre_hist, _ = np.histogram(pre, bins=bins, density=True)
     post_hist, _ = np.histogram(post, bins=bins, density=True)
-    # Add small epsilon to avoid zeros
+    # 加入较小的 epsilon，避免零值
     pre_hist = pre_hist + 1e-10
     post_hist = post_hist + 1e-10
     pre_hist = pre_hist / pre_hist.sum()
     post_hist = post_hist / post_hist.sum()
-    features["jsd"] = jensenshannon(pre_hist, post_hist) ** 2  # Squared JSD
+    features["jsd"] = jensenshannon(pre_hist, post_hist) ** 2  # JSD 平方
 
-    # Hellinger distance (Alphabot f11)
+    # Hellinger 距离，即 Alphabot f11
     hellinger = np.sqrt(1 - np.sum(np.sqrt(pre_hist * post_hist)))
     features["hellinger"] = hellinger
 
-    # Wasserstein distance (Earth mover's distance)
+    # Wasserstein 距离，即 Earth Mover's Distance
     features["wasserstein"] = stats.wasserstein_distance(pre, post)
 
     return features
 
 
 # %% [markdown]
-# ### Feature Family 4: Dependence Shift
+# ### 特征族四：依赖结构变化
 #
-# Detect changes in autocorrelation structure. Structural breaks often alter
-# the temporal dependence pattern (e.g., volatility clustering appears/disappears).
+# 识别自相关结构变化。结构突变经常改变时间依赖模式，例如波动率聚集的出现或消失。
 
 
 # %%
 def dependence_shift_features(series: np.ndarray, boundary: int) -> dict:
-    """Compute dependence shift features: autocorrelation change, BDS proxy."""
+    """计算依赖结构变化特征：自相关变化与 BDS 代理指标。"""
     features = {}
     pre = series[:boundary]
     post = series[boundary:]
 
-    # Lag-1 autocorrelation difference
+    # 一阶滞后自相关之差
     if len(pre) > 2 and len(post) > 2:
         ac_pre = np.corrcoef(pre[:-1], pre[1:])[0, 1]
         ac_post = np.corrcoef(post[:-1], post[1:])[0, 1]
@@ -659,7 +644,7 @@ def dependence_shift_features(series: np.ndarray, boundary: int) -> dict:
         features["autocorr_pre"] = 0.0
         features["autocorr_post"] = 0.0
 
-    # Variance of squared values (proxy for volatility clustering change)
+    # 平方值的方差，作为波动率聚集变化的代理
     sq_pre = pre**2
     sq_post = post**2
     if len(sq_pre) > 2 and len(sq_post) > 2:
@@ -673,26 +658,25 @@ def dependence_shift_features(series: np.ndarray, boundary: int) -> dict:
 
 
 # %% [markdown]
-# ### Feature Family 5: Change Point Alignment
+# ### 特征族五：变化点对齐
 #
-# Use data-driven change point detection (CUSUM) and measure how well
-# the estimated break aligns with the candidate boundary.
+# 使用数据驱动的变化点检测方法 CUSUM，并衡量估计断点与候选边界的对齐程度。
 
 
 # %%
 def alignment_features(series: np.ndarray, boundary: int) -> dict:
-    """Compute change point alignment features (Alphabot f03)."""
+    """计算变化点对齐特征，即 Alphabot f03。"""
     features = {}
     n = len(series)
 
-    # CUSUM-based change point
+    # 基于 CUSUM 的变化点
     cusum = np.cumsum(series - series.mean())
     cusum_cp = np.argmax(np.abs(cusum))
     features["cusum_dist_to_boundary"] = abs(cusum_cp - boundary) / n
     features["cusum_max"] = abs(cusum[cusum_cp]) / (series.std() * np.sqrt(n))
 
-    # Ruptures Pelt change point — Pelt/optimization can occasionally fail on
-    # short, near-constant series; fall back to "no detected break" (distance=1).
+    # 使用 ruptures PELT 识别变化点。PELT/优化在较短、接近常数的序列上偶尔会失败；
+    # 此时退回“未识别到断点”，将距离设为 1
     try:
         algo = rpt.Pelt(model="l2", min_size=20).fit(series)
         bkps = algo.predict(pen=np.log(n) * series.var())
@@ -709,14 +693,14 @@ def alignment_features(series: np.ndarray, boundary: int) -> dict:
 
 
 # %% [markdown]
-# ### Combine All Features
+# ### 合并全部特征
 #
-# Build the full feature matrix from all families and demonstrate classification.
+# 合并所有特征族，构造完整特征矩阵并演示分类。
 
 
 # %%
 def compute_all_break_features(series: np.ndarray, boundary: int) -> dict:
-    """Compute all structural break features for a single series."""
+    """计算单条序列的全部结构突变特征。"""
     features = {}
     features.update(location_shift_features(series, boundary))
     features.update(scale_shift_features(series, boundary))
@@ -726,7 +710,7 @@ def compute_all_break_features(series: np.ndarray, boundary: int) -> dict:
     return features
 
 
-# Build feature matrix
+# 构造特征矩阵
 feature_rows = []
 for i, series in enumerate(series_list):
     mid = len(series) // 2
@@ -741,25 +725,24 @@ print(f"Features: {list(X.columns)}")
 X.head()
 
 # %% [markdown]
-# ### Classification with Gradient Boosting
+# ### 使用 Gradient Boosting 分类
 #
-# Following the ADIA Lab winners, we use LightGBM to combine the statistical
-# features. The 2nd-place solution generated 2,408 features from time series
-# transformations (z-score, cumsum, ranking, moving average/std) and used
-# SHAP-based selection to pick the top 200–500.
+# 参考 ADIA Lab 获奖方案，使用 LightGBM 组合统计特征。第二名方案通过 z-score、cumsum、
+# 排名、移动均值/标准差等时间序列变换生成 2,408 项特征，再基于 SHAP 选取排名最高的
+# 200-500 项。
 
 # %%
-# Handle any NaN/inf values
+# 处理 NaN 与无穷值
 X = X.replace([np.inf, -np.inf], np.nan).fillna(0)
 
-# Cross-validated AUC
+# 交叉验证 AUC
 clf = LGBMClassifier(n_estimators=100, max_depth=3, random_state=42, verbose=-1)
 cv_scores = cross_val_score(clf, X, y, cv=5, scoring="roc_auc")
 
 print("=== Structural Break Classification ===")
 print(f"5-Fold CV AUC: {cv_scores.mean():.4f} (+/- {cv_scores.std():.4f})")
 
-# Fit on full data for feature importance
+# 在全数据上拟合，以计算特征重要性
 clf.fit(X, y)
 importances = pd.Series(clf.feature_importances_, index=X.columns).sort_values(ascending=False)
 
@@ -770,13 +753,13 @@ for feat, imp in importances.head(10).items():
 # %%
 fig, axes = plt.subplots(1, 2, figsize=(14, 5))
 
-# Feature importance
+# 特征重要性
 ax = axes[0]
 importances.head(15).plot.barh(ax=ax)
 ax.set_title("Feature Importance (GBM)")
 ax.set_xlabel("Importance")
 
-# ROC curve via cross-validation predictions
+# 使用交叉验证预测绘制 ROC 曲线
 y_prob = cross_val_predict(clf, X, y, cv=5, method="predict_proba")[:, 1]
 fpr, tpr, _ = roc_curve(y, y_prob)
 ax = axes[1]
@@ -791,9 +774,9 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# ### Feature Family Contribution Analysis
+# ### 特征族贡献分析
 #
-# Which family of features contributes most to break detection?
+# 哪一类特征对断点检测的贡献最高？
 
 # %%
 family_map = {
@@ -834,18 +817,17 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# ## Application to Financial Data
+# ## 应用于金融数据
 #
-# Apply the break classification features to SPY returns around known
-# crisis periods to test whether the statistical features detect
-# genuine structural breaks.
+# 将断点分类特征应用于已知危机期附近的 SPY 收益率，检验这些统计特征能否识别真实的
+# 结构突变。
 
 
 # %%
 def analyze_period(
     returns: pd.Series, center_date: str, window: int = 250, label: str = ""
 ) -> dict[str, Any] | None:
-    """Compute break features around a specific date."""
+    """计算指定日期前后的断点特征。"""
     center = pd.Timestamp(center_date)
     mask = (returns.index >= center - pd.Timedelta(days=window * 2)) & (
         returns.index <= center + pd.Timedelta(days=window * 2)
@@ -882,7 +864,7 @@ for date, label in periods:
 
 period_df = pd.DataFrame(period_results)
 
-# Key metrics comparison
+# 关键指标比较
 key_cols = [
     "period",
     "ks_stat",
@@ -895,7 +877,7 @@ key_cols = [
 display(period_df[key_cols])
 
 # %%
-# Predict break probability for each period
+# 预测各时期的断点概率
 period_X = period_df[[c for c in X.columns if c in period_df.columns]]
 period_X = period_X.replace([np.inf, -np.inf], np.nan).fillna(0)
 period_df["break_probability"] = clf.predict_proba(period_X)[:, 1]
@@ -917,33 +899,26 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# **Finding**: The classifier returns near-certain break probability on every
-# crisis period and on two of the three "quiet" periods (mid-2015 and mid-2019).
-# Only mid-2017 — the one window with no embedded volatility shift — comes back
-# with a low probability. The lesson is not that the features are useless. They
-# correctly rank the magnitude of distributional change (compare `wasserstein`
-# and `var_ratio` across periods in the table above). It is that a classifier
-# trained on synthetic 500-step windows with magnitude-1 mean/variance shifts
-# cannot be used as a calibrated detector on 1000-day SPY windows: almost any
-# real market window contains a shift larger than the training-time threshold.
+# **结论**：分类器对所有危机期，以及三个“平静期”中的两个时期（2015 年中与 2019 年中）
+# 都给出接近 1 的断点概率。只有 2017 年中这一没有嵌入波动率变化的窗口获得较低概率。
+# 这并不说明特征无效；从上表各时期的 `wasserstein` 与 `var_ratio` 可以看到，它们确实
+# 正确排序了分布变化幅度。真正的问题在于：分类器是在 500 步合成窗口、均值/方差变化
+# 幅度为 1 的样本上训练的，不能直接作为 1,000 日 SPY 窗口上的校准检测器。几乎任何
+# 真实市场窗口都包含超过训练阈值的变化。
 
 # %% [markdown]
-# **Caveat**: For production use, train on historical breaks with labeled
-# regime changes (e.g., NBER recession dates, central-bank-policy turning points,
-# or Bai-Perron break dates from a long sample), or use the feature values
-# directly as continuous inputs to a downstream model rather than relying on the
-# classifier's probability calibration.
+# **限制**：生产环境应使用带市场状态变化标签的历史断点训练，例如 NBER 衰退日期、
+# 央行政策转折点，或长样本中的 Bai-Perron 断点日期。另一种做法是把特征值直接作为
+# 下游模型的连续输入，而不依赖分类概率的校准结果。
 
 # %% [markdown]
-# ## ml4t-engineer: Break Detection as Polars Expressions
+# ## ml4t-engineer：用 Polars 表达式实现断点检测
 #
-# The manual feature engineering above computes statistical tests in NumPy.
-# `ml4t-engineer` provides rolling break detection features as Polars
-# expressions — coefficient of variation, KL divergence, Wasserstein
-# distance, and drift — inspired by the ADIA Lab competition insights.
+# 上述手工特征工程使用 NumPy 计算统计检验。`ml4t-engineer` 参考 ADIA Lab 竞赛方法，
+# 将变异系数、KL 散度、Wasserstein 距离和漂移等滚动断点特征实现为 Polars 表达式。
 
 # %%
-# Load SPY for ml4t-engineer demonstration
+# 加载 SPY，演示 ml4t-engineer
 spy_break = (
     etfs.filter(pl.col("symbol") == "SPY")
     .select(["timestamp", "close"])
@@ -965,28 +940,22 @@ for col in ["cv", "kl_div", "w_dist", "drift"]:
     print(f"  {col:<10}: mean={vals.mean():.4f}, std={vals.std():.4f}")
 
 # %% [markdown]
-# These features can be combined with the CUSUM/MOSUM statistics above
-# as input to a classifier (Section 5) or used directly as regime change
-# indicators in downstream ML pipelines.
+# 这些特征可以与上述 CUSUM/MOSUM 统计量组合，作为第 5 节分类器的输入；也可以直接
+# 作为下游机器学习流水线中的市场状态变化指标。
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# 1. **Classical tests** (Zivot-Andrews, Bai-Perron) detect level/trend breaks
-#    but are limited to specific null hypotheses
-# 2. **CUSUM/MOSUM** provide online monitoring capability — useful for real-time
-#    regime change detection
-# 3. **ML-based classification** (ADIA Lab approach) combines multiple
-#    statistical features into a single classifier; the 5-fold CV AUC of
-#    0.998 on the synthetic benchmark in this notebook reflects the
-#    controlled known-break structure, not real-data performance
-# 4. **Five feature families** capture different aspects of distributional change:
-#    location, scale, distribution shape, dependence structure, and alignment
-# 5. **Fisher aggregation** combines p-values across window sizes for robust
-#    multi-scale evidence
-# 6. The **2nd-place approach** (2,408 features from time series transformations +
-#    LightGBM) demonstrates that brute-force feature engineering combined with
-#    feature selection can rival domain-specific features
+# 1. **经典检验**（Zivot-Andrews、Bai-Perron）可以识别水平或趋势断点，但受限于特定
+#    原假设
+# 2. **CUSUM/MOSUM** 支持在线监控，可用于实时识别市场状态变化
+# 3. **基于机器学习的分类**（ADIA Lab 方法）将多项统计特征组合到一个分类器中；本节
+#    合成基准上的五折 CV AUC 为 0.998，反映的是可控且断点已知的数据结构，并不代表
+#    真实数据表现
+# 4. **五类特征族**分别刻画位置、尺度、分布形态、依赖结构与断点对齐等分布变化
+# 5. **Fisher 聚合**合并不同窗口长度的 p 值，形成更稳健的多尺度证据
+# 6. **第二名方案**使用时间序列变换生成 2,408 项特征，再结合 LightGBM，说明大规模
+#    特征构造配合特征选择，可以达到与领域专用特征相近的表现
 #
-# **Previous**: `01_visual_diagnostics` for stationarity testing fundamentals.
-# **Next**: `03_fractional_differencing` for memory-preserving stationarity transforms.
+# **前序内容**：`01_visual_diagnostics` 介绍平稳性检验基础。
+# **下一步**：`03_fractional_differencing` 介绍保留记忆性的平稳化变换。

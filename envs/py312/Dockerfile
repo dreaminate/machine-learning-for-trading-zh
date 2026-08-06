@@ -1,11 +1,11 @@
-# ML4T Python 3.12 Environment (x86 only)
-# For packages without Python 3.14 support: gensim, signatory, esig, pfhedge, pycausalimpact
-# Also covers notebooks hitting Python 3.14 torch CUDA import bug
+# ML4T Python 3.12 环境（仅 x86）
+# 用于尚不支持 Python 3.14 的包：gensim、signatory、esig、pfhedge、pycausalimpact
+# 同时覆盖会触发 Python 3.14 torch CUDA import 问题的 notebook
 #
-# Covers:
-#   Ch05 NB01 (timegan)              — torch CUDA bug on 3.14
+# 覆盖范围：
+#   Ch05 NB01 (timegan)              — Python 3.14 上的 torch CUDA 问题
 #   Ch05 NB03 (sigcwgan_signatures)  — signatory, esig
-#   Ch05 NB07 (dp_gan)               — torch CUDA bug on 3.14
+#   Ch05 NB07 (dp_gan)               — Python 3.14 上的 torch CUDA 问题
 #   Ch09 NB06 (path_signatures)      — signatory
 #   Ch09 NB12 (wasserstein_regimes)  — esig
 #   Ch10 NB01 (word2vec_training)    — gensim
@@ -13,10 +13,10 @@
 #   Ch10 NB03 (sentiment_evolution)  — gensim
 #   Ch12 NB10 (shap_nlp_sentiment)   — torch CUDA + shap
 #   Ch14 NB06 (conditional_autoencoder) — torch CUDA + shap
-#   Ch15 NB06 (fed_announcement_bsts) — pycausalimpact (ARIMA event-study port; py<3.13)
-#   Ch21 deep_hedging_pfhedge        — pfhedge (unmaintained, numpy<2)
+#   Ch15 NB06 (fed_announcement_bsts) — pycausalimpact（ARIMA 事件研究移植；py<3.13）
+#   Ch21 deep_hedging_pfhedge        — pfhedge（已停止维护，numpy<2）
 #
-# Usage:
+# 用法：
 #   docker compose --profile py312 run --rm py312 python 10_text_feature_engineering/01_word2vec_training.py
 
 FROM python:3.12-slim
@@ -44,12 +44,12 @@ WORKDIR /build
 COPY envs/py312/pyproject.toml /build/
 RUN uv pip install --python /opt/ml4t/bin/python --no-cache /build
 
-# x86-only signature stack (signatory + esig) for Ch05/Ch09 notebooks
+# 第 5、9 章 notebook 使用的签名栈（signatory + esig，仅 x86）
 RUN /opt/ml4t/bin/pip install --no-cache-dir --no-build-isolation "signatory>=1.2" && \
     /opt/ml4t/bin/pip install --no-cache-dir --no-deps "esig>=1.0" && \
     /opt/ml4t/bin/pip install --no-cache-dir "pyrecombine>=1.0" "roughpy>=0.2"
 
-# Test infrastructure — pytest + helpers so CI doesn't need runtime pip install
+# 测试基础设施：预装 pytest 与辅助包，CI 运行时无需再执行 pip install
 RUN /opt/ml4t/bin/pip install --no-cache-dir \
     "pytest>=8.0" "pytest-timeout>=2.3"
 

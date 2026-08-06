@@ -1,4 +1,4 @@
-"""Metric computation for predictions and backtests."""
+"""预测与回测指标计算。"""
 
 from __future__ import annotations
 
@@ -20,23 +20,21 @@ def compute_prediction_fold_metrics(
     eval_col: str | None = None,
     label: str | None = None,
 ) -> tuple[dict[str, float], dict[int, dict[str, float]]]:
-    """Compute standardized metrics from a predictions DataFrame.
+    """根据预测 DataFrame 计算标准化指标。
 
-    Uses the provided ``task_type`` to decide which metrics to compute.
+    根据传入的 ``task_type`` 决定需要计算的指标。
 
-    For ``task_type="classification"``, ``eval_col`` must be provided and must
-    name a column holding the continuous return that the binary/categorical
-    label was derived from. IC is computed against that continuous return;
-    AUC, log_loss, accuracy, etc. are computed against the binary ``y_true_col``.
-    Computing IC against a binary label collapses to ``2·(AUC − 0.5)`` and is
-    not a valid Spearman rank correlation against returns.
+    ``task_type="classification"`` 时必须提供 ``eval_col``，并指向生成二元或类别
+    标签所依据的连续收益列。IC 相对该连续收益计算；AUC、log_loss、accuracy 等
+    相对二元 ``y_true_col`` 计算。若直接相对二元标签计算 IC，结果会退化为
+    ``2·(AUC - 0.5)``，不能作为收益的有效 Spearman 秩相关系数。
 
-    Returns (headline_metrics, fold_metrics) where:
-    - headline_metrics: aggregated across all folds
-    - fold_metrics: per-fold breakdown keyed by fold_id
+    返回 (headline_metrics, fold_metrics)，其中：
+    - headline_metrics：跨全部 fold 汇总
+    - fold_metrics：以 fold_id 为键的逐 fold 明细
 
-    Regression metrics: ic, ic_std, rmse, mae, n_entities
-    Classification metrics: ic, ic_std, auc_roc, log_loss, brier_score,
+    回归指标：ic、ic_std、rmse、mae、n_entities
+    分类指标：ic、ic_std、auc_roc、log_loss、brier_score、
         accuracy, balanced_accuracy, auc_pr, n_entities
     """
     import numpy as np
@@ -81,7 +79,7 @@ def compute_prediction_fold_metrics(
     for fold_id in folds:
         fold_preds = predictions.filter(pl.col(fold_col) == fold_id)
 
-        # Per-date cross-sectional IC — pass polars frame directly (no numpy round-trip).
+        # 逐日期截面 IC：直接传入 polars DataFrame，不经 numpy 往返转换
         _entity = entity_col if entity_col and entity_col in fold_preds.columns else None
         ic_result = cross_sectional_ic(
             fold_preds,
@@ -118,14 +116,12 @@ def compute_prediction_fold_metrics(
                 else 0.0
             )
         else:
-            # Classification metrics: AUC/log_loss/accuracy on the binary y_true.
+            # 分类指标：在二元 y_true 上计算 AUC、log_loss、accuracy
             cls_m = compute_classification_metrics(yt_fold, yp_fold, class_values)
-            # Multiclass ordinal labels (e.g. {-1, 0, 1}) don't get a single
-            # auc_roc from compute_classification_metrics. Derive one by
-            # collapsing to "up vs not-up" — the natural directional signal
-            # for §6b symmetric panels — and persist it as auc_roc so the
-            # symmetric panel is a pure registry query regardless of
-            # whether the label is binary or 3-class.
+            # compute_classification_metrics 不会为多分类有序标签，例如 {-1, 0, 1}，
+            # 返回单一 auc_roc。这里将其合并为“上涨与非上涨”，即第 6b 节对称 panel
+            # 的自然方向信号，并将结果持久化为 auc_roc。这样无论标签是二分类还是
+            # 三分类，对称 panel 都只需要查询 registry
             if len(class_values) > 2 and "auc_roc" not in cls_m:
                 from sklearn.metrics import roc_auc_score
 
@@ -137,7 +133,7 @@ def compute_prediction_fold_metrics(
 
         fold_results[fold_id] = fold_m
 
-    # Headline aggregates — IC always computed
+    # 汇总 headline 指标；IC 始终计算
     fold_ics = [fm["ic"] for fm in fold_results.values()]
     headline: dict[str, float | str] = {
         "ic_mean": float(np.mean(fold_ics)) if fold_ics else 0.0,
@@ -150,7 +146,7 @@ def compute_prediction_fold_metrics(
         "task_type": "classification" if task_type == "classification" else "regression",
     }
 
-    # Aggregate classification headline metrics (mean across folds)
+        # 汇总分类 headline 指标，取跨 fold 均值
     if task_type == "classification":
         cls_metric_names = [
             "auc_roc",
@@ -165,11 +161,10 @@ def compute_prediction_fold_metrics(
             if vals:
                 headline[m_name] = float(np.mean(vals))
 
-    # ---- Daily-pooled uncertainty (HAC + block bootstrap) -----------------
-    # The unit of observation is the date, not the asset prediction. Pool all
-    # OOS dates across folds into a single series and compute HAC SE +
-    # stationary block-bootstrap CI. This is what `model_analysis` notebooks
-    # use for headline IC/AUC and CIs.
+    # 日频汇总不确定性（HAC + block bootstrap）
+    # 观测单位是日期，而不是单项资产预测。将所有 fold 的 OOS 日期汇总为单一序列，
+    # 再计算 HAC 标准误与 stationary block-bootstrap 置信区间。
+    # `model_analysis` notebook 使用这些结果展示 headline IC/AUC 与置信区间
     horizon = _infer_horizon_from_label(label)
     _entity = entity_col if entity_col and entity_col in predictions.columns else None
 
@@ -211,7 +206,7 @@ def compute_prediction_fold_metrics(
         )
 
     if is_classification:
-        # Daily AUC + uncertainty when the label is binary 0/1.
+        # 标签为二元 0/1 时，计算日频 AUC 与不确定性
         unique_classes = predictions[y_true_col].drop_nulls().unique().sort().to_list()
         if set(int(v) for v in unique_classes) <= {0, 1} and len(unique_classes) == 2:
             daily_auc = cross_sectional_auc_series(
@@ -254,11 +249,11 @@ def compute_prediction_fold_metrics(
 
 
 def _infer_horizon_from_label(label: str | None) -> int:
-    """Resolve forward-return horizon (in label-step units) from a label name.
+    """根据标签名称解析以标签步长为单位的远期收益期限。
 
-    `fwd_ret_5d` -> 5, `fwd_dir_21d` -> 21, `fwd_class_1m` -> 21,
-    `fwd_carry_8h` -> 1 (one 8h bar). Defaults to 1 when label is missing.
-    Callers should always pass `label=` so the HAC lag matches horizon-1.
+    `fwd_ret_5d` -> 5，`fwd_dir_21d` -> 21，`fwd_class_1m` -> 21，
+    `fwd_carry_8h` -> 1，即一根 8 小时 bar。标签缺失时默认为 1。
+    调用方应始终传入 `label=`，使 HAC lag 与 horizon-1 一致。
     """
     if not label:
         return 1
@@ -288,25 +283,24 @@ def compute_backtest_fold_metrics(
     *,
     periods_per_year: int = 0,
 ) -> dict[int, dict[str, float]]:
-    """Compute per-fold backtest metrics by slicing daily returns at fold boundaries.
+    """按 fold 边界切分日收益，并计算逐 fold 回测指标。
 
-    Uses the evaluation config from setup.yaml to determine fold boundaries,
-    then computes PortfolioAnalysis metrics on each fold's return slice.
+    使用 setup.yaml 的 evaluation 配置确定 fold 边界，再在每个 fold 的收益切片上
+    计算 PortfolioAnalysis 指标。
 
-    Parameters
-    ----------
+    参数
+    ----
     daily_returns : pl.DataFrame
-        [timestamp, daily_return] — full backtest return series.
+        [timestamp, daily_return]，完整回测收益序列。
     case_study_id : str
-        Case study identifier for loading setup.yaml.
+        用于加载 setup.yaml 的案例标识符。
     label : str
-        Label name (e.g., "fwd_ret_21d") — used to compute label buffer
-        for fold boundary calculation.
+        标签名称，例如 "fwd_ret_21d"；用于计算 fold 边界所需的 label buffer。
     periods_per_year : int
-        Annualization factor. If 0, auto-detected from data frequency.
+        年化期数。为 0 时根据数据频率自动识别。
 
-    Returns
-    -------
+    返回
+    ----
     dict[int, dict[str, float]]
         {fold_id: {metric: value, ...}, ...}
     """
@@ -320,9 +314,9 @@ def compute_backtest_fold_metrics(
     if not isinstance(daily_returns, pl.DataFrame):
         daily_returns = pl.from_pandas(daily_returns)
 
-    # Determine periods_per_year from case study calendar or data frequency
+    # 根据案例交易日历或数据频率确定 periods_per_year
     if periods_per_year == 0 or periods_per_year is None:
-        # Try to get calendar from setup.yaml → exchange_calendars
+        # 尝试根据 setup.yaml 获取 exchange_calendars 交易日历
         try:
             from case_studies.utils.backtest_runner import calendar_periods_per_year
             from utils.cv_splits import load_evaluation_config
@@ -331,7 +325,7 @@ def compute_backtest_fold_metrics(
             calendar = eval_cfg.get("calendar", "NYSE")
             periods_per_year = calendar_periods_per_year(calendar)
         except (KeyError, FileNotFoundError, ImportError):
-            # Fallback: estimate from data frequency
+            # 后备方式：根据数据频率估计
             n_obs = len(daily_returns)
             if n_obs > 1:
                 ts = daily_returns["timestamp"].unique().sort()
@@ -357,7 +351,7 @@ def compute_backtest_fold_metrics(
             else:
                 periods_per_year = 252
 
-    # Infer label buffer from label name (e.g., "fwd_ret_21d" → "21D")
+    # 根据标签名称推断 label buffer，例如 "fwd_ret_21d" -> "21D"
     label_buffer = "0D"
     if label:
         m = re.search(r"(\d+)[dD]", label)
@@ -366,10 +360,9 @@ def compute_backtest_fold_metrics(
         elif "8h" in label.lower():
             label_buffer = "1D"
 
-    # Fold boundaries derived from the modeling dataset (same source as
-    # canonical_window). Avoids passing val-only daily_returns to the
-    # walk-forward splitter — that fails when train_size > val window length
-    # (e.g., 10Y train_size on an 8Y val window).
+    # fold 边界从建模数据集推导，与 canonical_window 使用同一来源。不要把只含
+    # validation 的 daily_returns 传给 walk-forward splitter；当 train_size 大于
+    # validation 窗口时，该做法会失败，例如 8 年窗口配置 10 年 train_size
     splits = fold_boundaries(case_study_id, label)
     if not splits:
         logger.warning(
@@ -379,14 +372,14 @@ def compute_backtest_fold_metrics(
 
     fold_results: dict[int, dict[str, float]] = {}
 
-    # Cast timestamps to Date for uniform comparison with fold boundaries
+    # 将时间戳转为 Date，以便与 fold 边界统一比较
     ts_dtype = daily_returns["timestamp"].dtype
     if ts_dtype != pl.Date:
         daily_returns = daily_returns.with_columns(pl.col("timestamp").cast(pl.Date))
 
     for split in splits:
         fold_id = split["fold"]
-        val_start = str(split["val_start"])[:10]  # "YYYY-MM-DD"
+        val_start = str(split["val_start"])[:10]  # 格式为 "YYYY-MM-DD"
         val_end = str(split["val_end"])[:10]
 
         from datetime import date as date_cls
@@ -405,7 +398,7 @@ def compute_backtest_fold_metrics(
         returns_arr = fold_returns["daily_return"].to_numpy()
         fold_metrics = compute_portfolio_metrics(returns_arr, periods_per_year=periods_per_year)
 
-        # Add fold metadata
+        # 添加 fold 元数据
         fold_metrics["n_days"] = len(fold_returns)
 
         fold_results[fold_id] = fold_metrics
@@ -425,25 +418,21 @@ def compute_classification_metrics_from_predictions(
     entity_col: str = "symbol",
     class_values: list | None = None,
 ) -> tuple[dict[str, float], dict[int, dict[str, float]]]:
-    """Compute classification metrics (AUC/log_loss/brier/accuracy) for an
-    existing predictions DataFrame.
+    """为现有预测 DataFrame 计算分类指标（AUC/log_loss/brier/accuracy）。
 
-    This is a thin wrapper around :func:`compute_prediction_fold_metrics`
-    pinned to ``task_type="classification"`` that auto-derives
-    ``class_values`` from the unique values of ``y_true_col`` when not
-    provided. It exists so notebooks and the registry-AUC backfill script
-    invoke the same code path: a future training run that registers a
-    classification pred-set populates ``auc_roc`` via
-    ``compute_prediction_fold_metrics``; a backfill of pre-existing
-    pred-sets populates ``auc_roc`` via this function — the same metric
-    function (``compute_classification_metrics``) underlies both.
+    这是 :func:`compute_prediction_fold_metrics` 的轻量包装函数，固定使用
+    ``task_type="classification"``。未提供 ``class_values`` 时，根据
+    ``y_true_col`` 的唯一值自动推导。这样 notebook 与 registry AUC backfill 脚本
+    会走同一代码路径：后续训练运行登记分类预测集时，通过
+    ``compute_prediction_fold_metrics`` 写入 ``auc_roc``；对已有预测集 backfill
+    时，则通过本函数写入 ``auc_roc``。两者底层都使用同一个指标函数
+    ``compute_classification_metrics``。
 
-    When ``eval_col`` (continuous return) is missing from the predictions
-    parquet, IC-vs-returns cannot be computed; only the classification
-    metrics (AUC/log_loss/etc.) are returned. The headline IC fields are
-    populated as 0.0 / NaN to keep the schema stable.
+    预测 parquet 缺少 ``eval_col``，即连续收益列时，无法计算相对收益的 IC，
+    只返回 AUC、log_loss 等分类指标。headline IC 字段填为 0.0 / NaN，以保持
+    schema 稳定。
 
-    Returns (headline_metrics, fold_metrics).
+    返回 (headline_metrics, fold_metrics)。
     """
     import polars as pl
 
@@ -454,17 +443,14 @@ def compute_classification_metrics_from_predictions(
         class_values = (
             predictions[y_true_col].drop_nulls().unique().sort().cast(pl.Float64).to_list()
         )
-        # Cast to int when the float values are whole numbers (typical for
-        # categorical labels stored as float32). Preserves the {-1, 0, 1}
-        # tri-state ordering used by `compute_classification_metrics`.
+        # float 值均为整数时转为 int，这通常出现在以 float32 保存的类别标签中
+        # 该处理保留 `compute_classification_metrics` 使用的 {-1, 0, 1} 三状态顺序
         if all(float(v).is_integer() for v in class_values):
             class_values = [int(v) for v in class_values]
 
-    # If eval_col is missing, fall back to passing y_true as the IC target;
-    # ic computed against the binary label is meaningless but the upstream
-    # function still produces classification metrics. Headline IC will be
-    # collapsed to 2*(AUC-0.5) — we discard the IC fields downstream when
-    # eval_col is absent and only persist the AUC family.
+    # eval_col 缺失时，回退到将 y_true 作为 IC 目标。相对二元标签计算的 IC 没有
+    # 解释价值，但上游函数仍可生成分类指标。headline IC 会退化为 2*(AUC-0.5)；
+    # eval_col 缺失时，下游会丢弃 IC 字段，只持久化 AUC 指标族
     have_eval = eval_col and eval_col in predictions.columns
     if have_eval:
         return compute_prediction_fold_metrics(
@@ -480,7 +466,7 @@ def compute_classification_metrics_from_predictions(
             label=label,
         )
 
-    # No eval_col — compute classification metrics per-fold by hand.
+    # 没有 eval_col 时，逐 fold 直接计算分类指标
     import numpy as np
 
     from utils.modeling import compute_classification_metrics
@@ -492,10 +478,9 @@ def compute_classification_metrics_from_predictions(
         yt = fold_preds[y_true_col].to_numpy().astype(float)
         yp = fold_preds[y_score_col].to_numpy().astype(float)
         cls_m = compute_classification_metrics(yt, yp, class_values)
-        # Multiclass ordinal labels (e.g. {-1, 0, 1}) don't get a single
-        # auc_roc from compute_classification_metrics. Derive one by
-        # collapsing to "up vs not-up" — the natural directional signal
-        # for §6b symmetric panels — and persist it as auc_roc.
+        # compute_classification_metrics 不会为多分类有序标签，例如 {-1, 0, 1}，
+        # 返回单一 auc_roc。这里将其合并为“上涨与非上涨”，即第 6b 节对称 panel
+        # 的自然方向信号，并将结果持久化为 auc_roc
         if len(class_values) > 2 and "auc_roc" not in cls_m:
             from sklearn.metrics import roc_auc_score
 
@@ -505,7 +490,7 @@ def compute_classification_metrics_from_predictions(
                 cls_m["auc_roc"] = float(roc_auc_score(yb01, yp[valid]))
         fold_results[fold_id] = cls_m
 
-    # Headline = mean across folds for each metric that all folds produced.
+    # Headline：对所有 fold 都生成的各项指标取跨 fold 均值
     headline: dict[str, float] = {"task_type": "classification"}
     if fold_results:
         keys = set().union(*(fm.keys() for fm in fold_results.values()))
@@ -525,36 +510,32 @@ def compute_regression_vs_binary_auc(
     binary_col: str = "y_binary",
     join_keys: tuple[str, ...] = ("symbol", "timestamp"),
 ) -> dict[str, float]:
-    """Compute AUC of a regression score vs a sibling binary direction label.
+    """计算回归分数相对同源二元方向标签的 AUC。
 
-    Used for Cohort B of the AUC backfill: a regression pred-set
-    (``fwd_ret_5d``) gets an AUC computed against the matching binary
-    direction label (``fwd_dir_5d``) joined on (symbol, timestamp). The
-    regression score is treated as a ranking signal — higher score implies
-    "more likely up" — and AUC measures whether high scores rank above
-    low ones with respect to the actual direction.
+    供 AUC backfill 的 Cohort B 使用：将回归预测集 ``fwd_ret_5d`` 与匹配的二元
+    方向标签 ``fwd_dir_5d`` 按 (symbol, timestamp) 连接，再计算 AUC。回归分数
+    视为排序信号，分数越高表示上涨可能性越大；AUC 衡量相对实际方向，高分样本
+    是否排在低分样本之前。
 
-    Parameters
-    ----------
+    参数
+    ----
     predictions : pl.DataFrame
-        Regression pred-set with columns including ``y_score_col`` and
-        ``join_keys``.
+        回归预测集，列中包含 ``y_score_col`` 与 ``join_keys``。
     binary_labels : pl.DataFrame
-        Sibling label parquet with the binary direction column
-        ``binary_col`` ∈ {0, 1} and matching ``join_keys``.
+        同源标签 parquet，包含二元方向列 ``binary_col`` ∈ {0, 1} 以及匹配的
+        ``join_keys``。
     y_score_col : str
-        Continuous score column in ``predictions``.
+        ``predictions`` 中的连续分数列。
     binary_col : str
-        Binary {0, 1} direction column in ``binary_labels``.
+        ``binary_labels`` 中的二元 {0, 1} 方向列。
     join_keys : tuple of str
-        Join keys (default ``(symbol, timestamp)``).
+        连接键，默认为 ``(symbol, timestamp)``。
 
-    Returns
-    -------
+    返回
+    ----
     dict[str, float]
-        ``{"auc_roc": float, "auc_pr": float, "n_obs": int}``. Empty dict
-        if the join produces fewer than 100 rows or the binary column is
-        degenerate.
+        ``{"auc_roc": float, "auc_pr": float, "n_obs": int}``。连接结果少于
+        100 行或二元列退化时返回空字典。
     """
     import numpy as np
     import polars as pl
@@ -578,7 +559,7 @@ def compute_regression_vs_binary_auc(
     if valid.sum() < 100:
         return {}
     yb, ys = yb[valid], ys[valid]
-    # Coerce to {0,1}: treat positive direction as class 1.
+    # 转换为 {0,1}：将正方向视为类别 1
     yb01 = (yb > 0).astype(int)
     if yb01.sum() == 0 or yb01.sum() == len(yb01):
         return {}
@@ -596,13 +577,13 @@ def compute_fold_metrics_from_predictions(
     date_col: str = "timestamp",
     entity_col: str = "symbol",
 ):
-    """Compute per-fold cross-sectional IC from a registered predictions table.
+    """根据已登记预测表计算逐 fold 截面 IC。
 
-    Filters to the best (config, epoch) and groups by fold_id, returning a
-    polars DataFrame with [fold_id, ic_mean, n_test].
+    筛选最佳 (config, epoch)，再按 fold_id 分组，返回包含
+    [fold_id, ic_mean, n_test] 的 polars DataFrame。
 
-    Used by deep_learning / tabular_dl / darts_forecasting runners to assemble
-    a fold_metrics summary at the end of CV.
+    供 deep_learning、tabular_dl、darts_forecasting 运行器在 CV 结束时组装
+    fold_metrics 汇总。
     """
     import polars as pl
     from ml4t.diagnostic.metrics import cross_sectional_ic

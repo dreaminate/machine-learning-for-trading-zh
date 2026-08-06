@@ -1,10 +1,9 @@
-"""Shared utilities for per-case-study model analysis notebooks.
+"""各案例模型分析 notebook 共用的工具函数。
 
-Loads all predictions from the registry, computes cross-sectional IC,
-learning curves, fold-level diagnostics, prediction agreement, bucket
-monotonicity, and regime-conditional analysis.
+本模块从 registry 加载预测结果，并计算横截面 IC、学习曲线、fold 级诊断、
+预测一致性、分桶单调性及条件于市场状态的分析结果。
 
-Usage:
+用法：
     from case_studies.utils.model_analysis import (
         load_predictions,
         model_summary_table,
@@ -25,12 +24,11 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-# Import torch before ml4t.diagnostic. ml4t.diagnostic transitively loads the
-# `cuda` Python package, which dlopens the older system `libcudart.so.12`
-# (12.0.146) and wins the symbol resolution; subsequent torch imports then
-# fail with `undefined symbol: cudaGetDriverEntryPointByVersion`. Loading
-# torch first ensures its bundled CUDA runtime wins. Same pattern as in
-# `case_studies/utils/latent_factors/__init__.py`.
+# 必须先导入 torch，再导入 ml4t.diagnostic。后者会间接加载 Python 的 `cuda`
+# 包，由此 dlopen 系统中较旧的 `libcudart.so.12`（12.0.146）并优先完成符号解析；
+# 随后再导入 torch 会报错 `undefined symbol: cudaGetDriverEntryPointByVersion`。
+# 先加载 torch 可确保优先使用其自带的 CUDA runtime。该处理与
+# `case_studies/utils/latent_factors/__init__.py` 一致。
 import torch  # noqa: F401
 from ml4t.diagnostic.metrics import cross_sectional_ic
 
@@ -39,7 +37,7 @@ from utils.paths import get_case_study_dir
 from .notebook_contracts import degenerate_prediction_sql
 
 # ---------------------------------------------------------------------------
-# Fast metrics from registry (no raw prediction loading needed)
+# 从 registry 快速读取指标（无需加载原始预测）
 # ---------------------------------------------------------------------------
 
 
@@ -48,12 +46,12 @@ def load_metrics_from_registry(
     label: str | None = None,
     families: list[str] | None = None,
 ) -> pl.DataFrame:
-    """Load pre-computed IC metrics directly from the registry.
+    """直接从 registry 读取预先计算的 IC 指标。
 
-    Much faster than loading raw predictions — queries prediction_metrics
-    table which stores ic_mean/ic_std computed during training runs.
+    该路径查询 ``prediction_metrics`` 表，其中保存训练阶段计算的
+    ``ic_mean`` 与 ``ic_std``，速度远快于重新加载原始预测。
 
-    Returns DataFrame with columns:
+    返回包含以下字段的 DataFrame：
         family, config_name, label, checkpoint_value, checkpoint_kind,
         ic_mean, ic_std
     """
@@ -64,8 +62,7 @@ def load_metrics_from_registry(
 
     db = sqlite3.connect(str(db_path))
 
-    # Probe which uncertainty columns exist (older registries may predate the
-    # daily-uncertainty backfill).
+    # 探测可用的不确定性字段；较早的 registry 可能建立于日频不确定性回填之前。
     pm_cols = {row[1] for row in db.execute("PRAGMA table_info(prediction_metrics)").fetchall()}
     unc_cols = [
         c
@@ -90,11 +87,9 @@ def load_metrics_from_registry(
     ]
     extra_cols = "".join(f", pm.{c}" for c in unc_cols)
 
-    # Keep rows that have either the daily-pooled IC (post-backfill) or the
-    # legacy fold-aggregated `ic_mean` (pre-backfill or partial migration).
-    # ``ic_mean_daily`` may be present as a column but null on un-backfilled
-    # rows; the disjunction surfaces both flavors so a partial backfill does
-    # not silently drop rows from the leaderboard.
+    # 保留含日频 pooled IC（回填后）或旧版 fold 聚合 ``ic_mean``（回填前或
+    # 迁移不完整）的记录。``ic_mean_daily`` 字段可能已经存在，但未回填记录仍为空；
+    # 使用 OR 条件可同时覆盖两种格式，避免部分回填时排行榜静默漏掉记录。
     has_daily = "ic_mean_daily" in pm_cols
     primary_filter = (
         "(pm.ic_mean_daily IS NOT NULL OR pm.ic_mean IS NOT NULL)"
@@ -147,7 +142,7 @@ def load_metrics_from_registry(
 
     df = pl.DataFrame(rows, schema=schema, orient="row")
 
-    # Deduplicate (some configs have multiple training runs) — keep best.
+    # 对重复记录去重；部分配置存在多次训练运行，这里保留聚合后的结果。
     agg_exprs = [pl.col("ic_mean").mean(), pl.col("ic_std").mean()]
     for c in unc_cols:
         agg_exprs.append(pl.col(c).mean())
@@ -164,9 +159,9 @@ def load_fold_metrics_from_registry(
     label: str | None = None,
     families: list[str] | None = None,
 ) -> pl.DataFrame:
-    """Load per-fold IC metrics from the fold_metrics registry table.
+    """从 registry 的 ``fold_metrics`` 表读取逐 fold IC 指标。
 
-    Returns DataFrame with columns:
+    返回包含以下字段的 DataFrame：
         family, config_name, label, checkpoint_value, fold_id, ic, ic_std,
         n_entities, rmse, mae
     """
@@ -177,7 +172,7 @@ def load_fold_metrics_from_registry(
 
     db = sqlite3.connect(str(db_path))
 
-    # Check if fold_metrics table exists
+    # 检查 fold_metrics 表是否存在
     tables = db.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='fold_metrics'"
     ).fetchall()
@@ -185,9 +180,9 @@ def load_fold_metrics_from_registry(
         db.close()
         return pl.DataFrame()
 
-    # Only select columns that exist on `fold_metrics` per the live schema
-    # (prediction-side fold_metrics has no n_periods / n_obs — those live on
-    # backtest_fold_metrics). Older callers selected them and crashed.
+    # 仅按当前 schema 选择 ``fold_metrics`` 中实际存在的字段。预测侧
+    # fold_metrics 不含 n_periods/n_obs；这两个字段属于 backtest_fold_metrics。
+    # 旧调用方曾直接选择这些字段并因此报错。
     query = """
         SELECT
             t.family,
@@ -238,7 +233,7 @@ def load_fold_metrics_from_registry(
         orient="row",
     )
 
-    # Deduplicate reruns: keep latest per (config, label, checkpoint, fold)
+    # 对重复运行去重：每组 (config, label, checkpoint, fold) 保留最新记录
     df = df.unique(
         subset=["family", "config_name", "label", "checkpoint_value", "fold_id"],
         keep="last",
@@ -251,9 +246,9 @@ def load_all_metrics(
     case_study_id: str,
     label: str | None = None,
 ) -> pl.DataFrame:
-    """Load pre-computed IC metrics from the registry.
+    """从 registry 读取预先计算的 IC 指标。
 
-    Fast path for leaderboard and learning curves — no raw prediction loading.
+    该快速路径供排行榜和学习曲线使用，无需加载原始预测。
     """
     result = load_metrics_from_registry(case_study_id, label=label)
     if result.height == 0:
@@ -265,9 +260,9 @@ def load_all_metrics(
 def best_model_per_family_fast(
     metrics: pl.DataFrame,
 ) -> pl.DataFrame:
-    """Find the best (config, checkpoint) per family from pre-computed metrics.
+    """根据预计算指标选出各模型族最优的 (config, checkpoint)。
 
-    Much faster than select_best_per_family() which recomputes IC from raw predictions.
+    该方法不必从原始预测重新计算 IC，速度远快于 ``select_best_per_family()``。
     """
     if metrics.height == 0:
         return metrics
@@ -282,7 +277,7 @@ def best_model_per_family_fast(
 
 
 # ---------------------------------------------------------------------------
-# Load predictions from registry
+# 从 registry 加载预测
 # ---------------------------------------------------------------------------
 
 
@@ -295,28 +290,27 @@ def load_predictions(
     checkpoint_value: int | None = None,
     split: str = "validation",
 ) -> pl.DataFrame:
-    """Load predictions from the registry.
+    """从 registry 加载预测结果。
 
-    Queries prediction_sets joined with training_runs, then reads the
-    matching prediction parquets. Filter as narrowly as possible to
-    avoid loading unnecessary data.
+    查询 ``prediction_sets`` 与 ``training_runs`` 的连接结果，再读取匹配的
+    prediction parquet。过滤条件应尽量具体，以免加载无关数据。
 
-    Parameters
+    参数
     ----------
     family : str, optional
-        Model family (e.g., 'linear', 'gbm'). Strongly recommended.
+        模型族，例如 ``linear``、``gbm``。建议明确指定。
     label : str, optional
-        Target label (e.g., 'fwd_ret_21d').
+        目标标签，例如 ``fwd_ret_21d``。
     config_name : str, optional
-        Specific config (e.g., 'ridge_a10000000.0').
+        指定配置，例如 ``ridge_a10000000.0``。
     checkpoint_value : int, optional
-        Specific checkpoint epoch/trees.
+        指定 checkpoint 的 epoch 或树数量。
     split : str
-        'validation' or 'holdout'.
+        ``validation`` 或 ``holdout``。
 
-    Returns
+    返回
     -------
-    pl.DataFrame with columns:
+    包含以下字段的 ``pl.DataFrame``：
         timestamp, symbol, y_true, y_score, fold_id,
         family, config_name, label, checkpoint_value, checkpoint_kind,
         training_hash, prediction_hash
@@ -374,7 +368,7 @@ def load_predictions(
 
         df = pl.read_parquet(parquet_path)
 
-        # Normalize legacy column names to canonical schema
+        # 将旧版字段名统一到标准 schema
         renames = {}
         if "actual" in df.columns and "y_true" not in df.columns:
             renames["actual"] = "y_true"
@@ -385,15 +379,15 @@ def load_predictions(
         if renames:
             df = df.rename(renames)
 
-        # Normalize timestamp dtype: registries hold a mix of tz-naive and
-        # tz-aware (UTC) Datetime[ms]. Cast to tz-naive ms so diagonal_relaxed
-        # concat can determine a single supertype.
+        # 统一 timestamp 类型：registry 中同时存在无时区和含 UTC 时区的
+        # Datetime[ms]。转换为无时区的毫秒时间，使 diagonal_relaxed concat
+        # 能够确定统一的父类型。
         if "timestamp" in df.columns:
             ts_dtype = df.schema["timestamp"]
             if isinstance(ts_dtype, pl.Datetime) and ts_dtype.time_zone is not None:
                 df = df.with_columns(pl.col("timestamp").dt.replace_time_zone(None))
 
-        # Add metadata columns
+        # 补充元数据字段
         df = df.with_columns(
             pl.lit(fam).alias("family"),
             pl.lit(config).alias("config_name"),
@@ -412,7 +406,7 @@ def load_predictions(
 
 
 # ---------------------------------------------------------------------------
-# Model summary table
+# 模型汇总表
 # ---------------------------------------------------------------------------
 
 
@@ -423,21 +417,19 @@ def model_summary_table(
     horizon: int = 1,
     n_boot: int = 1000,
 ) -> pl.DataFrame:
-    """Build summary table comparing all models with daily-pooled uncertainty.
+    """构建模型比较汇总表，并报告基于日频 pooled IC 的不确定性。
 
-    Groups by (family, config_name, checkpoint_value) and reports the daily
-    cross-sectional IC pooled across folds together with naive, HAC and block
-    bootstrap intervals from :func:`compute_ic_uncertainty`. The fold-level
-    `ic_mean` / `ic_std` are still emitted for backward compatibility but
-    SHOULD NOT be used as the primary uncertainty estimate — N≈8–16 folds is
-    too small a sample.
+    按 (family, config_name, checkpoint_value) 分组，跨 fold 汇总日频横截面 IC，
+    同时给出 :func:`compute_ic_uncertainty` 计算的朴素区间、HAC 区间和 block
+    bootstrap 区间。为兼容旧调用方，结果仍输出 fold 级 ``ic_mean``/``ic_std``，
+    但不应将其作为主要不确定性估计：8-16 个 fold 的样本量过小。
 
-    Parameters
+    参数
     ----------
     horizon : int
-        Forward-return horizon (in label-step units). Sets the HAC lag and the
-        bootstrap block length. Defaults to 1; pass the actual horizon (e.g. 21
-        for fwd_ret_21d) for autocorrelation-aware SE.
+        前瞻收益期限，以标签步长为单位。该参数决定 HAC lag 和 bootstrap block
+        长度，默认值为 1。为使标准误考虑自相关，应传入真实期限，例如
+        ``fwd_ret_21d`` 对应 21。
     """
     if all_preds.height == 0:
         return pl.DataFrame()
@@ -474,7 +466,7 @@ def model_summary_table(
             min_obs=5,
         )
 
-        # Daily-pooled IC + uncertainty (HAC + block bootstrap).
+        # 日频 pooled IC 及其不确定性（HAC + block bootstrap）
         daily_ic = cross_sectional_ic_series(
             subset,
             subset,
@@ -527,12 +519,12 @@ def model_summary_table(
 
 
 # ---------------------------------------------------------------------------
-# Learning curve data
+# 学习曲线数据
 # ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
-# Best model selection
+# 最优模型选择
 # ---------------------------------------------------------------------------
 
 
@@ -540,15 +532,15 @@ def select_best_checkpoint(
     all_preds: pl.DataFrame,
     date_col: str = "timestamp",
 ) -> pl.DataFrame:
-    """For each (family, config), find the best checkpoint by mean IC.
+    """按 mean IC 选出各 (family, config) 的最优 checkpoint。
 
-    Returns DataFrame with best checkpoint per config, with IC stats.
+    返回每项配置的最优 checkpoint 及其 IC 统计量。
     """
     summary = model_summary_table(all_preds, date_col)
     if summary.height == 0:
         return summary
 
-    # For each (family, config_name, label), keep the checkpoint with highest IC
+    # 每组 (family, config_name, label) 保留 IC 最高的 checkpoint
     best = (
         summary.sort("ic_mean", descending=True)
         .group_by(["family", "config_name", "label"])
@@ -562,9 +554,9 @@ def select_best_per_family(
     all_preds: pl.DataFrame,
     date_col: str = "timestamp",
 ) -> pl.DataFrame:
-    """For each family, find the single best (config, checkpoint).
+    """选出各模型族唯一最优的 (config, checkpoint)。
 
-    Returns one row per family, sorted by IC.
+    每个模型族返回一行，并按 IC 排序。
     """
     best_configs = select_best_checkpoint(all_preds, date_col)
     if best_configs.height == 0:
@@ -578,7 +570,7 @@ def select_best_per_family(
 
 
 # ---------------------------------------------------------------------------
-# Fold-level performance matrix (Visual #2 from spec)
+# fold 级表现矩阵（规范中的图 2）
 # ---------------------------------------------------------------------------
 
 
@@ -587,17 +579,17 @@ def fold_performance_matrix(
     models: list[dict] | None = None,
     date_col: str = "timestamp",
 ) -> pl.DataFrame:
-    """Build fold × model performance matrix.
+    """构建 fold × model 表现矩阵。
 
-    Parameters
+    参数
     ----------
     models : list[dict], optional
-        List of dicts with 'family', 'config_name', 'checkpoint' keys.
-        If None, uses best checkpoint per (family, config).
+        字典列表，每项包含 ``family``、``config_name``、``checkpoint``。
+        若为 None，则使用各 (family, config) 的最优 checkpoint。
 
-    Returns
+    返回
     -------
-    pl.DataFrame with columns: model_label, fold_id, ic_mean
+    包含 ``model_label``、``fold_id``、``ic_mean`` 字段的 ``pl.DataFrame``。
     """
     if models is None:
         best = select_best_checkpoint(all_preds, date_col)
@@ -644,7 +636,7 @@ def fold_performance_matrix(
 
 
 # ---------------------------------------------------------------------------
-# Prediction bucket monotonicity (Visual #4 from spec)
+# 预测分桶单调性（规范中的图 4）
 # ---------------------------------------------------------------------------
 
 
@@ -653,13 +645,13 @@ def prediction_bucket_monotonicity(
     n_buckets: int = 10,
     date_col: str = "timestamp",
 ) -> pl.DataFrame:
-    """Compute mean realized return by prediction score bucket.
+    """计算各预测分数桶的平均已实现收益。
 
-    For each date, ranks predictions into quantile buckets, then averages
-    realized returns per bucket across all dates. Monotonic increase from
-    low to high buckets indicates ranking ability.
+    每个日期内先按预测值划分分位数桶，再跨日期计算各桶已实现收益的平均值。
+    收益从低分桶到高分桶单调递增，说明模型具有排序能力。
 
-    Returns DataFrame with columns: bucket, mean_return, mean_score, n_obs.
+    返回包含 ``bucket``、``mean_return``、``mean_score``、``n_obs`` 字段的
+    DataFrame。
     """
     dates = preds[date_col].unique().sort().to_list()
     bucket_returns: dict[int, list[float]] = {i: [] for i in range(n_buckets)}
@@ -674,7 +666,7 @@ def prediction_bucket_monotonicity(
             continue
 
         s, r = scores[valid], returns[valid]
-        # Rank into buckets
+        # 按预测值排序并划分到各桶
         ranks = np.argsort(np.argsort(s))  # 0..n-1
         buckets = np.minimum(ranks * n_buckets // len(s), n_buckets - 1)
 
@@ -700,7 +692,7 @@ def prediction_bucket_monotonicity(
 
 
 # ---------------------------------------------------------------------------
-# Prediction correlation matrix (Visual #6 from spec)
+# 预测相关性矩阵（规范中的图 6）
 # ---------------------------------------------------------------------------
 
 
@@ -710,12 +702,11 @@ def prediction_correlation_matrix(
     date_col: str = "timestamp",
     entity_col: str = "symbol",
 ) -> tuple[np.ndarray, list[str]]:
-    """Compute pairwise Spearman correlation between model predictions.
+    """计算模型预测两两之间的 Spearman 相关系数。
 
-    Aligns predictions by (date, entity) and computes rank correlation.
-    Only uses dates where ALL models have predictions.
+    按 (date, entity) 对齐预测后计算秩相关，仅使用所有模型均有预测的日期。
 
-    Returns (correlation_matrix, model_labels).
+    返回 ``(correlation_matrix, model_labels)``。
     """
     if models is None:
         best = select_best_per_family(all_preds, date_col)
@@ -724,7 +715,7 @@ def prediction_correlation_matrix(
             for r in best.iter_rows(named=True)
         ]
 
-    # Extract predictions per model, keyed by (date, entity)
+    # 提取各模型预测，并以 (date, entity) 为键
     model_preds = {}
     labels = []
 
@@ -738,7 +729,7 @@ def prediction_correlation_matrix(
             continue
 
         label = f"{m['family']}/{m['config_name']}"
-        # Create a key for merge
+        # 构造用于合并的键
         keyed = subset.select([date_col, entity_col, "y_score"]).rename({"y_score": label})
         model_preds[label] = keyed
         labels.append(label)
@@ -746,16 +737,16 @@ def prediction_correlation_matrix(
     if len(labels) < 2:
         return np.array([]), labels
 
-    # Merge all on (date, entity)
+    # 按 (date, entity) 合并全部模型
     merged = model_preds[labels[0]]
     for lbl in labels[1:]:
         merged = merged.join(model_preds[lbl], on=[date_col, entity_col], how="inner")
 
-    # Compute pairwise Spearman correlation via polars rank + pearson
+    # 通过 Polars rank + Pearson 计算两两 Spearman 相关系数
     ranked = merged.select([pl.col(lbl).rank().alias(lbl) for lbl in labels])
     n = len(labels)
     corr = np.eye(n)
-    # Use polars corr for each pair (avoids scipy UDF overhead)
+    # 每对模型使用 Polars corr，避免 SciPy UDF 的额外开销
     for i in range(n):
         for j in range(i + 1, n):
             r = ranked.select(pl.corr(labels[i], labels[j])).item()
@@ -767,7 +758,7 @@ def prediction_correlation_matrix(
 
 
 # ---------------------------------------------------------------------------
-# Regime-conditional IC (Visual #8 from spec)
+# 条件于市场状态的 IC（规范中的图 8）
 # ---------------------------------------------------------------------------
 
 
@@ -777,15 +768,16 @@ def regime_conditional_ic(
     regime_values: list | None = None,
     date_col: str = "timestamp",
 ) -> pl.DataFrame:
-    """Compute IC conditioned on a regime variable.
+    """计算条件于市场状态变量的 IC。
 
-    If regime_col is not in the predictions, tries to compute it from y_true
-    (e.g., volatility regime from rolling std of cross-sectional returns).
+    若预测数据中不存在 ``regime_col``，则尝试根据 ``y_true`` 构造，例如利用
+    横截面收益滚动标准差划分波动率状态。
 
-    Returns DataFrame with columns: regime, ic_mean, ic_std, ic_t, n_periods.
+    返回包含 ``regime``、``ic_mean``、``ic_std``、``ic_t``、``n_periods``
+    字段的 DataFrame。
     """
     if regime_col not in preds.columns:
-        # Auto-compute volatility regime from cross-sectional return dispersion
+        # 根据横截面收益离散度自动划分波动率状态
         daily_std = (
             preds.group_by(date_col).agg(pl.col("y_true").std().alias("cs_std")).sort(date_col)
         )
@@ -821,7 +813,7 @@ def regime_conditional_ic(
 
 
 # ---------------------------------------------------------------------------
-# Feature importance loading (Visual #7 from spec)
+# 加载特征重要性（规范中的图 7）
 # ---------------------------------------------------------------------------
 
 
@@ -830,13 +822,13 @@ def load_gbm_feature_importance(
     label: str | None = None,
     top_n: int = 15,
 ) -> pl.DataFrame | None:
-    """Load GBM feature importance from saved booster files.
+    """从保存的 booster 文件加载 GBM 特征重要性。
 
-    Looks for LightGBM booster .txt files in run_log/training/{hash}/boosters/.
-    Extracts gain-based importance per fold.
+    在 ``run_log/training/{hash}/boosters/`` 中查找 LightGBM booster 的
+    ``.txt`` 文件，并提取各 fold 基于 gain 的特征重要性。
 
-    Returns DataFrame with columns: config_name, fold_id, feature, importance.
-    Returns None if no booster files found.
+    返回包含 ``config_name``、``fold_id``、``feature``、``importance`` 字段的
+    DataFrame；未找到 booster 文件时返回 None。
     """
     case_dir = get_case_study_dir(case_study_id)
     db_path = case_dir / "run_log" / "registry.db"
@@ -865,13 +857,13 @@ def load_gbm_feature_importance(
     for t_hash, config_name in rows:
         booster_dir = case_dir / "run_log" / "training" / t_hash / "boosters"
         if not booster_dir.exists():
-            # Also check under run_log/models/{hash}/boosters (older layout)
+            # 同时检查旧版目录 run_log/models/{hash}/boosters
             booster_dir = case_dir / "run_log" / "models" / t_hash / "boosters"
         if not booster_dir.exists():
             continue
 
         for booster_file in sorted(booster_dir.glob("*.txt")):
-            # Extract fold from filename: fold_0.txt or {config}_fold0.txt
+            # 从文件名提取 fold：fold_0.txt 或 {config}_fold0.txt
             name = booster_file.stem
             fold_str = name.split("fold")[-1].lstrip("_") if "fold" in name else "0"
             try:
@@ -898,14 +890,14 @@ def load_gbm_feature_importance(
 
     df = pl.DataFrame(results)
 
-    # Normalize per (config, fold) to [0, 1]
+    # 在各 (config, fold) 内归一化到 [0, 1]
     df = df.with_columns(
         (pl.col("importance") / pl.col("importance").max().over(["config_name", "fold_id"])).alias(
             "importance_norm"
         )
     )
 
-    # Filter to top_n features by mean importance across folds
+    # 按跨 fold 平均重要性筛选前 top_n 个特征
     top_features = (
         df.group_by("feature")
         .agg(pl.col("importance_norm").mean().alias("mean_imp"))
@@ -922,10 +914,10 @@ def load_linear_coefficients(
     label: str | None = None,
     top_n: int = 15,
 ) -> pl.DataFrame | None:
-    """Load linear model coefficients from registry training dirs.
+    """从 registry 训练目录加载线性模型系数。
 
-    Returns DataFrame with columns: config_name, fold, feature, coefficient.
-    Returns None if no coefficient files found.
+    返回包含 ``config_name``、``fold``、``feature``、``coefficient`` 字段的
+    DataFrame；未找到系数文件时返回 None。
     """
     case_dir = get_case_study_dir(case_study_id)
     db_path = case_dir / "run_log" / "registry.db"
@@ -963,7 +955,7 @@ def load_linear_coefficients(
 
     result = pl.concat(frames)
 
-    # Filter to top_n features by mean |coefficient| across folds (exclude intercept)
+    # 按跨 fold 平均 |coefficient| 筛选前 top_n 个特征，不含截距项
     top_features = (
         result.filter(pl.col("feature") != "_intercept_")
         .group_by("feature")
@@ -982,10 +974,10 @@ def load_gbm_learning_curves(
     case_study_id: str,
     label: str | None = None,
 ) -> pl.DataFrame | None:
-    """Load GBM learning curves from registry training dirs.
+    """从 registry 训练目录加载 GBM 学习曲线。
 
-    Returns DataFrame with columns: config, iteration, ic_mean, ic_std.
-    Returns None if no learning curve files found.
+    返回包含 ``config``、``iteration``、``ic_mean``、``ic_std`` 字段的
+    DataFrame；未找到学习曲线文件时返回 None。
     """
     case_dir = get_case_study_dir(case_study_id)
     db_path = case_dir / "run_log" / "registry.db"
@@ -1028,13 +1020,13 @@ def load_gbm_fold_metrics(
     case_study_id: str,
     label: str | None = None,
 ) -> pl.DataFrame | None:
-    """Load GBM per-fold IC metrics from the registry fold_metrics table.
+    """从 registry 的 ``fold_metrics`` 表加载 GBM 逐 fold IC 指标。
 
-    First checks the fold_metrics DB table (populated during training for all CS).
-    Falls back to parquet files in training dirs if the table is empty.
+    首先检查训练各案例时写入的 ``fold_metrics`` 数据库表；若表为空，则回退到
+    训练目录中的 parquet 文件。
 
-    Returns DataFrame with columns: config_name, fold_id, ic_mean.
-    Returns None if no fold metrics found.
+    返回包含 ``config_name``、``fold_id``、``ic_mean`` 字段的 DataFrame；
+    未找到 fold 指标时返回 None。
     """
     case_dir = get_case_study_dir(case_study_id)
     db_path = case_dir / "run_log" / "registry.db"
@@ -1043,7 +1035,7 @@ def load_gbm_fold_metrics(
 
     db = sqlite3.connect(str(db_path))
 
-    # Primary source: fold_metrics table in registry DB
+    # 首选数据源：registry 数据库中的 fold_metrics 表
     try:
         query = """
             SELECT t.config_name, fm.fold_id, fm.ic AS ic_mean
@@ -1077,7 +1069,7 @@ def load_gbm_fold_metrics(
         df = df.with_columns(pl.lit(case_study_id).alias("dataset"))
         return df
 
-    # Fallback: parquet files in training dirs
+    # 后备数据源：训练目录中的 parquet 文件
     db = sqlite3.connect(str(db_path))
     t_query = "SELECT training_hash, config_name FROM training_runs WHERE family = 'gbm'"
     t_params: list = []
@@ -1110,7 +1102,7 @@ def load_gbm_fold_metrics(
 
 
 # ---------------------------------------------------------------------------
-# Daily-IC time series + indistinguishable-config detection
+# 日频 IC 时间序列与统计不可区分配置识别
 # ---------------------------------------------------------------------------
 
 
@@ -1118,12 +1110,11 @@ def load_daily_metrics_series(
     case_study_id: str,
     prediction_hash: str,
 ) -> pl.DataFrame:
-    """Load the per-fold daily IC (and AUC if present) parquet for one prediction set.
+    """加载单个预测集逐 fold 的日频 IC parquet；若有 AUC 也一并加载。
 
-    Returns the frame at `run_log/predictions/{hash}/daily_metrics.parquet`
-    (shipped with the downloaded case-study artifacts). Use this for
-    rolling-IC plots and re-running the bootstrap on the daily series
-    without re-touching raw predictions. Empty DataFrame if missing.
+    返回下载案例工件中 ``run_log/predictions/{hash}/daily_metrics.parquet``
+    对应的数据。该数据可用于绘制滚动 IC，或直接在日频序列上重新运行 bootstrap，
+    无需再次读取原始预测。文件不存在时返回空 DataFrame。
     """
     case_dir = get_case_study_dir(case_study_id)
     path = case_dir / "run_log" / "predictions" / prediction_hash / "daily_metrics.parquet"
@@ -1139,14 +1130,13 @@ def indistinguishable_groups(
     lo_col: str = "ic_ci_lo",
     hi_col: str = "ic_ci_hi",
 ) -> pl.DataFrame:
-    """Cluster rows whose HAC CIs overlap into indistinguishable groups.
+    """将 HAC 置信区间重叠的记录归入统计不可区分组。
 
-    A simple sweep on the IC point estimate that emits a ``group`` integer per
-    row: rows are in the same group iff their CIs intersect with the running
-    upper bound. Useful for annotating leaderboards with "configs in group N
-    are statistically indistinguishable at this CI level".
+    按 IC 点估计进行一次顺序扫描，并为每行生成整数 ``group``：当一行的置信区间
+    与当前组边界相交时，将其归入同一组。该结果可用于在排行榜中标注“第 N 组内的
+    配置在当前置信水平下无法统计区分”。
 
-    Returns the input frame augmented with a ``group`` column.
+    返回输入 DataFrame，并新增 ``group`` 字段。
     """
     if metrics.height == 0 or any(c not in metrics.columns for c in (ic_col, lo_col, hi_col)):
         return metrics

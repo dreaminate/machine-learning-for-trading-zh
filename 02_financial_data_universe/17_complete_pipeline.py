@@ -13,45 +13,40 @@
 # ---
 
 # %% [markdown]
-# # Complete Data Pipeline: Multi-Source Acquisition to ML-Ready Data
+# # 完整数据流程：从多源获取到 ML 就绪数据
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
-# Wire together the chapter's components — multi-provider acquisition,
-# OHLC validation, source attribution, and efficient storage — into two
-# end-to-end pipelines: an equity pipeline that stitches WikiPrices
-# (1990-2018) with Yahoo (2018-now), and a crypto pipeline that consumes
-# the local Binance hourly perpetuals panel. The notebook then shows how
-# `ml4t.data.DataManager` collapses the same logic into a few lines.
+# ## 研究目的
+# 将本章的多 provider 获取、OHLC 验证、来源归因与高效存储组合为两条端到端流程：
+# 一条股票流程拼接 1990—2018 年 WikiPrices 与 2018 年至今的 Yahoo；一条加密资产流程
+# 使用本地 Binance 小时频永续合约面板。最后说明 `ml4t.data.DataManager` 如何用少量代码
+# 实现相同逻辑。
 #
-# ## Learning Objectives
-# - Build a multi-source equity pipeline and validate at every boundary.
-# - Detect 24/7 coverage gaps and add session features for crypto data.
-# - Tag every row with its source so multi-source data is auditable.
-# - Replace the explicit pipeline with the `DataManager` + `Universe` +
-#   `HiveStorage` higher-level API that ships with `ml4t.data`.
+# ## 学习目标
+# - 构造多源股票数据流程，并在每个边界执行验证。
+# - 识别加密资产全天候数据缺口，并添加交易时段特征。
+# - 为每行标记来源，使多源数据可审计。
+# - 使用 `ml4t.data` 提供的高层 `DataManager` + `Universe` + `HiveStorage` API
+#   替代显式流程。
 #
-# ## Book reference
-# Chapter 2, §2.3 (multi-source stitching + production pipelines). The
-# pipeline outputs feed the ETF and crypto-perps case studies.
+# ## 对应章节
+# 第 2 章 §2.3 多源拼接与生产流程。流程输出供 ETF 和加密永续合约案例使用。
 #
-# ## Prerequisites
-# - WikiPrices parquet under
+# ## 前置条件
+# - WikiPrices Parquet 位于
 #   `ML4T_DATA_PATH/equities/market/us_equities/us_equities.parquet`.
-# - Crypto-perps hourly parquet loadable via `data.load_crypto_perps`.
-# - Live YahooFinance access (the equity pipeline calls it for the
-#   2018-now leg — same convention as `16_provider_comparison`).
+# - 可通过 `data.load_crypto_perps` 读取加密永续合约小时频 Parquet。
+# - 能够实时访问 YahooFinance；股票流程用它获取 2018 年至今的数据，与
+#   `16_provider_comparison` 采用相同约定。
 #
-# ## Note on universe choice
-# WikiPrices covers individual US stocks (~3,200 tickers, 1962-2018) but
-# **not** index ETFs. For the equity pipeline below the demo universe
-# uses three large-caps (AAPL, MSFT, JPM) so the WikiPrices-Yahoo stitch
-# is non-trivial; the ETF rotation case study itself uses Yahoo-only
-# from 2008 onwards (see `case_studies/etfs/`).
+# ## 股票池选择说明
+# WikiPrices 覆盖约 3,200 只美国个股，时间为 1962—2018 年，但**不包含**指数 ETF。
+# 因此，下方股票流程以 AAPL、MSFT、JPM 三只大盘股为示例，使 WikiPrices 与 Yahoo
+# 的拼接具有实际意义。ETF 轮动案例自 2008 年起只使用 Yahoo，见 `case_studies/etfs/`。
 
 # %%
-"""Complete Data Pipeline — Multi-source acquisition to ML-ready data."""
+"""完整数据流程：从多源获取到 ML 就绪数据。"""
 
 from datetime import datetime
 from pathlib import Path
@@ -65,58 +60,53 @@ from data import load_crypto_perps
 from utils import DATA_DIR
 from utils.paths import get_output_dir
 
-# Reproducibility: a fixed AS_OF_DATE keeps outputs stable between book editions.
+# 固定 `AS_OF_DATE`，使不同图书版本之间输出稳定，保证可复现性。
 AS_OF_DATE = "2025-01-15"
 print(f"Data path: {DATA_DIR}")
 
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产环境默认值；CI 中由 Papermill 注入覆盖值
 
 # %% [markdown]
 # ---
 #
-# ## 1. Pipeline Architecture
+# ## 1. 流程架构
 #
-# A production pipeline has three stages:
+# 生产数据流程包含三个阶段：
 #
-# | Stage | Inputs | Outputs |
+# | 阶段 | 输入 | 输出 |
 # |-------|--------|---------|
-# | **Acquire** | Yahoo Finance, WikiPrices, Binance | raw OHLCV per source |
-# | **Process** | raw OHLCV | validated, normalized, tagged frames |
-# | **Store** | tagged frames | partitioned Parquet keyed by symbol/date |
+# | **获取** | Yahoo Finance、WikiPrices、Binance | 各来源原始 OHLCV |
+# | **处理** | 原始 OHLCV | 已验证、标准化并带来源标签的 DataFrame |
+# | **存储** | 带标签 DataFrame | 按证券代码与日期分区的 Parquet |
 #
-# Four design principles drive the rest of the notebook:
+# 后续设计遵循四项原则：
 #
-# 1. **Provider independence** — the orchestrator shouldn't care which
-#    source each row came from.
-# 2. **Validate at boundaries** — every entry/exit point checks OHLC
-#    invariants, gap thresholds, and duplicate timestamps.
-# 3. **Source attribution** — every row carries a `source` column so
-#    downstream debugging stays sane.
-# 4. **Incremental updates** — re-runs fetch only what is new (the
-#    `DataManager` API in §5 handles this transparently).
+# 1. **Provider 独立**：编排层不应依赖每行数据的具体来源；
+# 2. **边界验证**：每个输入与输出点都检查 OHLC 不变量、缺口阈值和重复时间戳；
+# 3. **来源归因**：每行都包含 `source` 列，便于下游调试；
+# 4. **增量更新**：重复运行只获取新增数据，第 5 节 `DataManager` API 会透明处理。
 
 # %% [markdown]
 # ---
 #
-# ## 2. Equity Pipeline (Stocks: AAPL / MSFT / JPM)
+# ## 2. 股票流程：AAPL / MSFT / JPM
 #
-# ### Requirements
+# ### 要求
 #
-# - **Universe**: AAPL, MSFT, JPM (chosen because they have full
-#   WikiPrices coverage; pure ETFs like SPY only have Yahoo data here).
-# - **History**: 1990-present (~35 years).
-# - **Frequency**: Daily.
-# - **Adjustments**: Split + dividend (total return).
+# - **股票池**：AAPL、MSFT、JPM。三者具有完整 WikiPrices 覆盖；SPY 一类 ETF 在此只有
+#   Yahoo 数据。
+# - **历史**：1990 年至今，约 35 年。
+# - **频率**：日频。
+# - **复权**：拆股与分红总收益复权。
 
 
 # %% [markdown]
-# ### Combine Multi-Source Data
+# ### 合并多源数据
 #
-# Wiki Prices ends at 2018-03-27; Yahoo Finance continues from there.
-# This function stitches the two sources at the boundary, tagging each
-# row with its origin for downstream auditability.
+# Wiki Prices 截止于 2018-03-27，之后由 Yahoo Finance 接续。该函数在边界处拼接两个
+# 数据源，并为每行标记来源，便于下游审计。
 
 
 # %%
@@ -126,7 +116,7 @@ def _combine_pipeline_sources(
     symbol: str,
     wiki_end: str = "2018-03-27",
 ) -> pl.DataFrame:
-    """Combine Wiki Prices and Yahoo Finance data at the provider boundary."""
+    """在 provider 边界处合并 Wiki Prices 与 Yahoo Finance 数据。"""
     if historical is None and recent is None:
         raise ValueError(f"No data available for {symbol}")
 
@@ -136,23 +126,18 @@ def _combine_pipeline_sources(
     if recent is None:
         return historical.with_columns(pl.lit("wiki").alias("source"))
 
-    # Both sources - combine with proper boundary
+    # 两个来源均存在时，按正确边界合并
     wiki_end_dt = datetime.strptime(wiki_end, "%Y-%m-%d").date()
 
     historical = historical.filter(pl.col("timestamp").dt.date() <= wiki_end_dt)
     recent = recent.filter(pl.col("timestamp").dt.date() > wiki_end_dt)
 
-    # Back-adjust the historical Wiki series for any splits that occurred AFTER
-    # the Wiki cutoff (e.g., AAPL 4-for-1 on 2020-08-31). Wiki's adjusted prices
-    # only back-adjust splits available within its own coverage window; Yahoo's
-    # adjusted prices retroactively account for every later split. Without this
-    # rescale, the stitch produces a visible step at the source boundary. We
-    # rescale historical OHLC by the ratio of (Yahoo first close) / (Wiki last
-    # close); both series are already dividend-adjusted, so this isolates the
-    # post-boundary split factor. Volume scales inversely to price (a 4-for-1
-    # split divides price by 4 and multiplies volume by 4), so the historical
-    # volume column is divided by the same factor to stay consistent with
-    # Yahoo's retroactively-split-adjusted volume on the recent side.
+    # 对 Wiki 截止日之后发生的拆股向历史方向补做复权，例如 AAPL 在 2020-08-31 的 4:1 拆股。
+    # Wiki 复权价只处理自身覆盖期内已知的拆股，Yahoo 则向历史追溯处理后续全部拆股。若不重新
+    # 缩放，拼接序列会在来源边界出现明显阶跃。使用“Yahoo 首个收盘价 / Wiki 最后收盘价”
+    # 缩放历史 OHLC；两条序列都已经处理分红，因此该比例隔离了边界后的拆股因子。成交量与
+    # 价格反向缩放，例如 4:1 拆股使价格除以 4、成交量乘以 4；因此历史成交量需除以同一比例，
+    # 才能与 Yahoo 向历史追溯调整的近期成交量保持一致。
     if len(historical) > 0 and len(recent) > 0:
         wiki_last_close = historical.sort("timestamp")["close"][-1]
         yahoo_first_close = recent.sort("timestamp")["close"][0]
@@ -180,18 +165,17 @@ def _combine_pipeline_sources(
 
 
 # %% [markdown]
-# ### Validate Pipeline Data
+# ### 验证流程数据
 #
-# Check OHLC invariants, detect zero/negative prices, flag date gaps
-# beyond five calendar days, and catch duplicate timestamps.
+# 检查 OHLC 不变量、零价格或负价格、超过五个日历日的日期缺口，以及重复时间戳。
 
 
 # %%
 def _validate_pipeline_data(df: pl.DataFrame, symbol: str) -> dict[str, Any]:
-    """Run data quality validation checks on OHLCV data."""
+    """对 OHLCV 数据执行数据质量检查。"""
     issues = []
 
-    # OHLC invariants
+    # OHLC 不变量
     ohlc_valid = (
         (df["high"] >= df["low"]).all()
         and (df["high"] >= df["open"]).all()
@@ -202,11 +186,11 @@ def _validate_pipeline_data(df: pl.DataFrame, symbol: str) -> dict[str, Any]:
     if not ohlc_valid:
         issues.append("OHLC invariant violations")
 
-    # Zero/negative prices
+    # 零价格与负价格
     if (df["close"] <= 0).any():
         issues.append("Zero or negative prices")
 
-    # Date gaps
+    # 日期缺口
     dates = df["timestamp"].sort().to_list()
     max_gap_days = max(
         (dates[i] - dates[i - 1]).days for i in range(1, len(dates)) if len(dates) > 1
@@ -215,7 +199,7 @@ def _validate_pipeline_data(df: pl.DataFrame, symbol: str) -> dict[str, Any]:
     if max_gap_days > 5:
         issues.append(f"Date gap of {max_gap_days} days")
 
-    # Duplicate dates
+    # 重复日期
     if df["timestamp"].n_unique() != len(df):
         issues.append(f"Duplicate dates: {len(df) - df['timestamp'].n_unique()}")
 
@@ -230,22 +214,22 @@ def _validate_pipeline_data(df: pl.DataFrame, symbol: str) -> dict[str, Any]:
 
 
 # %% [markdown]
-# ### Fetch Historical Data from Wiki Prices
+# ### 从 Wiki Prices 读取历史数据
 #
-# Reads adjusted OHLCV from the Wiki Prices parquet, adapting to whichever
-# column-naming schema the on-disk file uses (`symbol`/`asset`/`ticker`).
+# 从 Wiki Prices Parquet 读取复权 OHLCV，并自动适配磁盘文件使用的 `symbol`、`asset`
+# 或 `ticker` 列名 schema。
 
 
 # %%
 def _fetch_wiki_historical(
     wiki_path: Path, symbol: str, start_date: str, end_date: str
 ) -> pl.DataFrame | None:
-    """Fetch historical data from Wiki Prices parquet with schema auto-detection."""
+    """自动识别 schema，并从 Wiki Prices Parquet 读取历史数据。"""
     schema = set(pl.scan_parquet(wiki_path).collect_schema().names())
     start_dt = datetime.strptime(start_date, "%Y-%m-%d").date()
     end_dt = datetime.strptime(end_date, "%Y-%m-%d").date()
 
-    # Determine entity and time column names from on-disk schema
+    # 根据磁盘 schema 确定实体列和时间列名称
     if "symbol" in schema:
         entity_col, time_col = "symbol", "timestamp"
     elif "asset" in schema:
@@ -277,20 +261,19 @@ def _fetch_wiki_historical(
 
 
 # %% [markdown]
-# ### Process a Single ETF Symbol
+# ### 处理单个股票代码
 #
-# Drives one symbol through fetch, combine, validate, and tag. Returns
-# a result dict with the data and validation report.
+# 让单个代码依次经过读取、合并、验证和来源标记，返回数据与验证报告字典。
 
 
 # %%
 def _process_etf_symbol(
     pipeline: "ETFMomentumPipeline", symbol: str, start_date: str = "1990-01-01"
 ) -> dict[str, Any]:
-    """Process a single symbol through the complete pipeline."""
+    """让单个代码通过完整流程。"""
     print(f"\n{symbol}:")
 
-    # Stage 1: Fetch
+    # 阶段 1：读取
     historical = pipeline.fetch_historical(symbol, start_date)
     recent = pipeline.fetch_recent(symbol, "2018-03-28")
 
@@ -298,13 +281,13 @@ def _process_etf_symbol(
     yahoo_rows = len(recent) if recent is not None else 0
     print(f"  Fetched: Wiki={wiki_rows:,}, Yahoo={yahoo_rows:,}")
 
-    # Stage 2: Combine
+    # 阶段 2：合并
     try:
         combined = pipeline.combine_sources(historical, recent, symbol)
     except ValueError as e:
         return {"symbol": symbol, "error": str(e)}
 
-    # Stage 3: Validate
+    # 阶段 3：验证
     validation = _validate_pipeline_data(combined, symbol)
     if validation["issues"]:
         for issue in validation["issues"]:
@@ -313,7 +296,7 @@ def _process_etf_symbol(
     else:
         print(f"  Validated: {len(combined):,} rows, no issues")
 
-    # Stage 4: Add metadata
+    # 阶段 4：添加元数据
     combined = combined.with_columns(
         [pl.lit(symbol).alias("symbol"), pl.lit(datetime.now()).alias("processed_at")]
     )
@@ -325,17 +308,16 @@ def _process_etf_symbol(
 
 
 # %% [markdown]
-# ### Run ETF Pipeline
+# ### 运行 ETF 流程
 #
-# Iterates over the symbol universe, processing each through fetch/combine/validate,
-# then prints a summary of processed symbols, total rows, and validation issues.
+# 遍历股票池，使每个代码依次经过读取、合并与验证，再汇总已处理代码数、总行数和验证问题。
 
 
 # %%
 def _run_etf_pipeline(
     pipeline: "ETFMomentumPipeline", symbols: list[str] | None = None
 ) -> dict[str, Any]:
-    """Run the complete ETF pipeline for all symbols."""
+    """为全部代码运行完整 ETF 流程。"""
     symbols = symbols or pipeline.UNIVERSE
     print("=" * 60)
     print("ETF Momentum Pipeline")
@@ -356,19 +338,17 @@ def _run_etf_pipeline(
 
 
 # %% [markdown]
-# ### ETF Momentum Pipeline
+# ### ETF 动量流程
 #
-# Orchestrates multi-source fetch (Wiki Prices + Yahoo Finance),
-# data combination, validation, and metadata tagging for each symbol.
+# 为每个代码编排 Wiki Prices + Yahoo Finance 多源读取、数据合并、验证与元数据标记。
 
 
 # %%
 class ETFMomentumPipeline:
-    """Equity pipeline: combines WikiPrices (1962-2018) with Yahoo Finance (2018-present).
+    """股票流程：合并 1962—2018 年 WikiPrices 与 2018 年至今的 Yahoo Finance。
 
-    Demo universe uses individual stocks because WikiPrices does not include
-    index ETFs. The book's ETF rotation case study uses Yahoo-only data from
-    2008 onwards (see `case_studies/etfs/`).
+    WikiPrices 不包含指数 ETF，因此示例股票池使用个股。本书 ETF 轮动案例自 2008 年起
+    只使用 Yahoo 数据，见 `case_studies/etfs/`。
     """
 
     UNIVERSE = ["AAPL", "MSFT", "JPM"]
@@ -376,7 +356,7 @@ class ETFMomentumPipeline:
     END_DATE = AS_OF_DATE
 
     def __init__(self, wiki_path: Path | None = None, storage_path: Path | None = None):
-        """Initialize pipeline with data sources."""
+        """使用指定数据源初始化流程。"""
         from utils import ML4T_DATA_PATH
 
         self.wiki_path = (
@@ -388,13 +368,13 @@ class ETFMomentumPipeline:
         self.stats = {"symbols_processed": 0, "total_rows": 0, "validation_errors": 0}
 
     def fetch_historical(self, symbol: str, start_date: str) -> pl.DataFrame | None:
-        """Fetch data from Wiki Prices (pre-2018)."""
+        """从 Wiki Prices 读取 2018 年以前的数据。"""
         if not self.wiki_path.exists():
             raise FileNotFoundError(f"Wiki Prices parquet not found at {self.wiki_path}")
         return _fetch_wiki_historical(self.wiki_path, symbol, start_date, self.WIKI_END_DATE)
 
     def fetch_recent(self, symbol: str, start_date: str) -> pl.DataFrame | None:
-        """Fetch data from Yahoo Finance (2018-present)."""
+        """从 Yahoo Finance 读取 2018 年至今的数据。"""
         df = self.yahoo_provider.fetch_ohlcv(
             symbol=symbol, start=start_date, end=self.END_DATE, frequency="1d"
         )
@@ -403,25 +383,25 @@ class ETFMomentumPipeline:
     def combine_sources(
         self, historical: pl.DataFrame | None, recent: pl.DataFrame | None, symbol: str
     ) -> pl.DataFrame:
-        """Combine Wiki Prices and Yahoo Finance data."""
+        """合并 Wiki Prices 与 Yahoo Finance 数据。"""
         return _combine_pipeline_sources(historical, recent, symbol, self.WIKI_END_DATE)
 
     def process_symbol(self, symbol: str, start_date: str = "1990-01-01") -> dict[str, Any]:
-        """Process a single symbol through the complete pipeline."""
+        """让单个代码通过完整流程。"""
         return _process_etf_symbol(self, symbol, start_date)
 
     def run(self, symbols: list[str] | None = None) -> dict[str, Any]:
-        """Run the complete pipeline for all symbols."""
+        """为全部代码运行完整流程。"""
         return _run_etf_pipeline(self, symbols)
 
 
 # %%
-# Run the equity pipeline on the demo universe
+# 在示例股票池上运行股票流程
 etf_pipeline = ETFMomentumPipeline()
 etf_results = etf_pipeline.run()
 
 # %%
-# Visualize the stitched data — one panel per symbol
+# 可视化拼接数据，每个代码一个面板
 fig, axes = plt.subplots(1, 3, figsize=(18, 5))
 for ax, (symbol, result) in zip(axes, etf_results.items(), strict=True):
     df = result["data"]
@@ -451,26 +431,25 @@ plt.show()
 # %% [markdown]
 # ---
 #
-# ## 3. Case Study 2: Crypto Funding Rate Pipeline
+# ## 3. 案例 2：加密资产资金费率流程
 #
-# ### Requirements
+# ### 要求
 #
-# - **Universe**: BTCUSDT, ETHUSDT (perpetual futures)
-# - **History**: 2020-present
-# - **Frequency**: Hourly OHLCV
-# - **Coverage**: 24/7 (no market hours)
+# - **合约池**：BTCUSDT、ETHUSDT 永续合约；
+# - **历史**：2020 年至今；
+# - **频率**：小时频 OHLCV；
+# - **覆盖**：全年无休，没有固定交易时段。
 
 
 # %% [markdown]
-# ### Validate 24/7 Coverage
+# ### 验证全天候覆盖
 #
-# Crypto markets run continuously, so we check for hourly gaps rather than
-# the weekday/holiday gaps expected in equity data.
+# 加密市场连续运行，因此检查小时缺口，而不是股票数据中预期的周末和节假日缺口。
 
 
 # %%
 def _validate_crypto_coverage(df: pl.DataFrame, symbol: str) -> dict[str, Any]:
-    """Validate 24/7 coverage for crypto data."""
+    """验证加密资产数据的全天候覆盖。"""
     issues = []
     df = df.sort("timestamp")
 
@@ -505,15 +484,14 @@ def _validate_crypto_coverage(df: pl.DataFrame, symbol: str) -> dict[str, Any]:
 
 
 # %% [markdown]
-# ### Add Session Features
+# ### 添加交易时段特征
 #
-# Derive time-of-day and day-of-week columns used downstream for
-# funding-window analysis and weekend/weekday volume comparisons.
+# 派生日内时点与星期几字段，供下游分析资金费窗口，以及比较周末与工作日成交量。
 
 
 # %%
 def _add_crypto_session_features(df: pl.DataFrame) -> pl.DataFrame:
-    """Add time-based features for crypto data."""
+    """为加密资产数据添加时间特征。"""
     return df.with_columns(
         [
             pl.col("timestamp").dt.hour().alias("hour_utc"),
@@ -526,17 +504,16 @@ def _add_crypto_session_features(df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### Process a Single Crypto Symbol
+# ### 处理单个加密合约
 #
-# Drives one symbol through fetch, coverage validation, feature enrichment,
-# and source tagging. Returns a result dict with data and validation report.
+# 让单个合约依次经过读取、覆盖验证、特征补充和来源标记，返回数据与验证报告字典。
 
 
 # %%
 def _process_crypto_symbol(
     pipeline: "CryptoFundingRatePipeline", symbol: str, start_date: str = "2020-01-01"
 ) -> dict[str, Any]:
-    """Process a single crypto symbol through the pipeline."""
+    """让单个加密合约通过流程。"""
     print(f"\n{symbol}:")
 
     df = pipeline.fetch_ohlcv(symbol, start_date)
@@ -558,15 +535,14 @@ def _process_crypto_symbol(
 
 
 # %% [markdown]
-# ### Fetch Crypto OHLCV
+# ### 读取加密资产 OHLCV
 #
-# Filters the pre-loaded hourly crypto DataFrame for a single symbol
-# starting from the requested date.
+# 从预加载的小时频加密资产 DataFrame 中，筛选指定日期后的单个合约。
 
 
 # %%
 def _fetch_crypto_ohlcv(crypto_data: pl.DataFrame, symbol: str, start_date: str) -> pl.DataFrame:
-    """Filter the hourly crypto panel for one symbol from `start_date`."""
+    """从 `start_date` 起筛选小时频加密资产面板中的单个合约。"""
     start_dt = datetime.strptime(start_date, "%Y-%m-%d")
     df = crypto_data.filter(
         (pl.col("symbol") == symbol) & (pl.col("timestamp").dt.date() >= start_dt.date())
@@ -577,10 +553,9 @@ def _fetch_crypto_ohlcv(crypto_data: pl.DataFrame, symbol: str, start_date: str)
 
 
 # %% [markdown]
-# ### Run Crypto Pipeline
+# ### 运行加密资产流程
 #
-# Iterates over the crypto symbol universe, processing each through fetch,
-# validation, and feature enrichment, then prints a summary.
+# 遍历加密合约池，使每个合约依次经过读取、验证与特征补充，再打印汇总。
 
 
 # %%
@@ -589,7 +564,7 @@ def _run_crypto_pipeline(
     symbols: list[str] | None = None,
     start_date: str = "2023-01-01",
 ) -> dict:
-    """Run the complete crypto pipeline for all symbols."""
+    """为全部合约运行完整加密资产流程。"""
     symbols = symbols or pipeline.UNIVERSE
     print("=" * 60)
     print("Crypto Funding Rate Pipeline")
@@ -609,54 +584,53 @@ def _run_crypto_pipeline(
 
 
 # %% [markdown]
-# ### Crypto Funding Rate Pipeline
+# ### 加密资产资金费率流程
 #
-# Orchestrates fetch, validation, and feature enrichment for hourly crypto
-# perpetual-futures data loaded from local parquet storage.
+# 对本地 Parquet 中的小时频加密永续合约数据编排读取、验证与特征补充。
 
 
 # %%
 class CryptoFundingRatePipeline:
     """
-    Data pipeline for Crypto Funding Rate strategy.
+    加密资产资金费率策略的数据流程。
 
-    Uses pre-downloaded hourly crypto data from local storage.
+    使用本地存储中预先下载的小时频加密资产数据。
     """
 
     UNIVERSE = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"]
     END_DATE = AS_OF_DATE
 
     def __init__(self, storage_path: Path | None = None):
-        """Initialize pipeline."""
+        """初始化流程。"""
         self.storage_path = storage_path or get_output_dir(2, "crypto_pipeline")
         self.crypto_data = load_crypto_perps(frequency="1h")
         print(f"Loaded {len(self.crypto_data):,} crypto records")
         self.stats = {"symbols_processed": 0, "total_rows": 0, "hours_of_data": 0}
 
     def fetch_ohlcv(self, symbol: str, start_date: str) -> pl.DataFrame | None:
-        """Fetch OHLCV data from local parquet."""
+        """从本地 Parquet 读取 OHLCV。"""
         return _fetch_crypto_ohlcv(self.crypto_data, symbol, start_date)
 
     def process_symbol(self, symbol: str, start_date: str = "2020-01-01") -> dict[str, Any]:
-        """Process a single crypto symbol."""
+        """处理单个加密合约。"""
         return _process_crypto_symbol(self, symbol, start_date)
 
     def run(self, symbols: list[str] | None = None, start_date: str = "2023-01-01") -> dict:
-        """Run the complete pipeline."""
+        """运行完整流程。"""
         return _run_crypto_pipeline(self, symbols, start_date)
 
 
 # %%
-# Run the crypto pipeline
+# 运行加密资产流程
 crypto_pipeline = CryptoFundingRatePipeline()
 crypto_results = crypto_pipeline.run(symbols=["BTCUSDT", "ETHUSDT"], start_date="2024-01-01")
 
 # %%
-# Visualize crypto data patterns: price series + hourly/daily volume profile
+# 可视化加密资产数据模式：价格序列、小时与星期成交量分布
 btc_data = crypto_results["BTCUSDT"]["data"]
 fig, axes = plt.subplots(1, 3, figsize=(16, 5))
 
-# Panel 1: last 30 days of close
+# 面板 1：最近 30 天收盘价
 recent_data = btc_data.tail(24 * 30)
 axes[0].plot(
     recent_data["timestamp"].to_list(),
@@ -669,7 +643,7 @@ axes[0].set_ylabel("Close ($)")
 axes[0].set_title("BTCUSDT: last 30 days")
 axes[0].tick_params(axis="x", rotation=45)
 
-# Panel 2: average volume by hour, with funding windows highlighted
+# 面板 2：按小时统计平均成交量，并突出资金费窗口
 hourly_volume = (
     btc_data.group_by("hour_utc").agg(pl.col("volume").mean().alias("avg_volume")).sort("hour_utc")
 )
@@ -685,7 +659,7 @@ axes[1].set_ylabel("Average volume")
 axes[1].set_xlabel("Hour (UTC)")
 axes[1].set_title("Volume by hour (funding windows in red)")
 
-# Panel 3: average volume by weekday (weekend in red)
+# 面板 3：按星期统计平均成交量；周末使用红色
 daily_volume = (
     btc_data.group_by("day_of_week")
     .agg(pl.col("volume").mean().alias("avg_volume"))
@@ -705,11 +679,11 @@ plt.show()
 # %% [markdown]
 # ---
 #
-# ## 4. Storage Best Practices
+# ## 4. 存储最佳实践
 #
-# ### Partitioned Parquet Storage
+# ### 分区 Parquet 存储
 #
-# For large datasets, partition by time and symbol:
+# 大型数据集应按时间和证券代码分区：
 #
 # ```
 # output/
@@ -722,13 +696,13 @@ plt.show()
 #         └── ...
 # ```
 #
-# **Benefits**:
-# - **Partition pruning**: Only read needed date ranges
-# - **Incremental writes**: Add new data without rewriting
-# - **Parallel reads**: Process multiple partitions concurrently
+# **优点**：
+# - **分区裁剪**：只读取需要的日期范围；
+# - **增量写入**：添加新数据时无需重写全量历史；
+# - **并行读取**：可同时处理多个分区。
 
 # %%
-# Save pipeline outputs (example)
+# 流程输出路径示例
 print("Storage Example:")
 print(f"  ETF output: {etf_pipeline.storage_path}")
 print(f"  Crypto output: {crypto_pipeline.storage_path}")
@@ -736,11 +710,10 @@ print(f"  Crypto output: {crypto_pipeline.storage_path}")
 # %% [markdown]
 # ---
 #
-# ## 5. Simplifying with DataManager
+# ## 5. 使用 DataManager 简化流程
 #
-# The pipelines above show every step explicitly. In practice, ml4t-data's
-# `DataManager` and `Universe` classes handle most of this boilerplate.
-# Here's how the ETF pipeline looks using the higher-level API:
+# 上述流程显式展示了每一步。实际使用中，`ml4t-data` 的 `DataManager` 与 `Universe`
+# 可以处理大部分样板代码。下方展示使用高层 API 实现 ETF 流程的方法：
 
 # %%
 from ml4t.data import DataManager
@@ -750,16 +723,16 @@ from ml4t.data.universe import Universe
 from ml4t.data.update_manager import GapDetector
 from ml4t.data.validation import OHLCVValidator
 
-# One-line universe instead of hardcoded list
+# 用一行定义股票池，代替硬编码列表
 Universe.add_custom("etf_momentum", ["SPY", "QQQ", "IWM", "TLT", "GLD"])
 print(f"Universe: {Universe.get('etf_momentum')}")
 
-# DataManager with storage — fetch, store, and validate in one step
+# 配置带存储的 DataManager，在一个步骤中完成读取、存储与验证
 dm_config = StorageConfig(base_path=get_output_dir(2, "dm_pipeline"), compression="zstd")
 dm_storage = HiveStorage(config=dm_config)
 dm = DataManager(storage=dm_storage, enable_validation=True)
 
-# Fetch and store all symbols
+# 读取并存储全部代码
 for symbol in Universe.get("etf_momentum"):
     key = dm.load(symbol, "2024-01-01", AS_OF_DATE, provider="yahoo")
     meta = dm.get_metadata(symbol)
@@ -767,7 +740,7 @@ for symbol in Universe.get("etf_momentum"):
     print(f"  {symbol}: {rows} rows → {key}")
 
 # %%
-# Validate and check gaps — compare to the manual validate_data() above
+# 执行验证和缺口检查，并与上方手工 `validate_data()` 对照
 validator = OHLCVValidator(max_return_threshold=0.5)
 gap_detector = GapDetector(exclude_weekends=True)
 
@@ -784,50 +757,34 @@ for symbol in Universe.get("etf_momentum"):
         print(f"  {symbol}: {len(df)} rows, {status}, {gap_status}")
 
 # %% [markdown]
-# The DataManager version replaces ~100 lines of manual provider instantiation,
-# data combination, and validation with a few lines. Under the hood it uses
-# the same providers and validation — see notebooks `17_data_management` and
-# `18_incremental_updates` for the full walkthrough.
+# DataManager 版本用几行代码替代约 100 行 provider 实例化、数据合并与验证逻辑；底层仍使用
+# 相同 provider 和验证器。完整说明见 `17_data_management` 与 `18_incremental_updates`。
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# Two end-to-end pipelines wired through the validation/storage stack
-# from chapter §2.3.
+# 以下结果概括了通过第 2 章 §2.3 验证与存储栈构造的两条端到端流程。
 #
-# ### Quantitative Findings
-# - **Equity stitch (AAPL/MSFT/JPM, 1990-now)**: each symbol's stitched
-#   panel is ~8,800 daily rows — 7,113-7,114 from WikiPrices
-#   (1990 → 2018-03-27) + 1,711 from Yahoo (2018-03-28 → 2025-01-15),
-#   for 26,474 total rows across the three symbols. The validator
-#   flags 3 issues — one >5-day gap per symbol corresponding to the
-#   2001-09-10 → 09-17 NYSE closure following 9/11 — which is the
-#   expected behaviour for the calendar-day gap heuristic on
-#   pre-2018 data.
-# - **Equity-pipeline ETF caveat**: the *case study* universe
-#   (SPY/QQQ/IWM/TLT/GLD) is index ETFs, which are **not** in WikiPrices.
-#   Running the same pipeline on those tickers produces 0 WikiPrices
-#   rows + Yahoo-only data starting 2018-03-28 — the multi-source
-#   stitch is real for stocks, vacuous for ETFs.
-# - **Crypto pipeline (BTCUSDT, ETHUSDT from 2024-01-01)**: 17,544 hours
-#   per symbol, 100 % coverage of the expected 24/7 window, zero
-#   duplicate timestamps.
-# - **DataManager equivalent** (§5): the 5-symbol Yahoo-only fetch +
-#   HiveStorage write + OHLCVValidator + GapDetector loop reproduces
-#   the manual pipeline above in ~20 lines instead of ~150.
+# ### 定量结果
+# - **股票拼接（AAPL/MSFT/JPM，1990 年至今）**：每只股票的拼接面板约有 8,800 个日频行，
+#   其中 WikiPrices 在 1990 年至 2018-03-27 提供 7,113 至 7,114 行，Yahoo 在
+#   2018-03-28 至 2025-01-15 提供 1,711 行；三只股票共 26,474 行。验证器标记 3 个问题，
+#   即每只股票各有一个超过五天的缺口，对应 9·11 后纽交所从 2001-09-10 至 09-17 的休市。
+#   这是日历日缺口启发式在 2018 年前数据上的预期行为。
+# - **股票流程中的 ETF 限制**：案例股票池 SPY/QQQ/IWM/TLT/GLD 均为指数 ETF，
+#   **不在** WikiPrices 中。对这些代码运行同一流程时，WikiPrices 返回 0 行，只得到
+#   2018-03-28 以后的 Yahoo 数据。多源拼接对个股有实际意义，对这些 ETF 则没有。
+# - **加密资产流程（BTCUSDT、ETHUSDT，自 2024-01-01）**：每个合约 17,544 小时，
+#   预期全天候窗口覆盖率为 100%，没有重复时间戳。
+# - **DataManager 等价实现**：第 5 节以约 20 行代码实现五个代码的 Yahoo 读取、
+#   HiveStorage 写入、OHLCVValidator 与 GapDetector 循环，而手工流程约需 150 行。
 #
-# ### Implications for Practitioners
-# - **Tag the source**: a `source` column makes provider mismatches
-#   debuggable and migrations safe.
-# - **Match validators to cadence**: equity validators reject >5-day
-#   gaps as anomalies; crypto validators expect every hour and reject
-#   any >1.5 h gap.
-# - **Promote to DataManager once the pipeline stabilises**: explicit
-#   class-based pipelines are great for teaching, but the production
-#   path is the higher-level API (storage + validation + universe
-#   built in).
+# ### 实务含义
+# - **标记数据来源**：`source` 列使 provider 不匹配问题可调试，也降低迁移风险。
+# - **验证器必须匹配数据频率**：股票验证器把超过五天的缺口视为异常；加密资产验证器预期
+#   每小时都有数据，并拒绝超过 1.5 小时的缺口。
+# - **流程稳定后升级为 DataManager**：显式类流程适合教学；生产环境应使用内置存储、验证
+#   与股票池管理的高层 API。
 #
-# **Next**: `18_data_management` walks the `DataManager`, `Universe`,
-# and `HiveStorage` API in depth; `19_incremental_updates` shows the
-# gap-detection + update-strategy patterns that make daily refreshes
-# cheap.
+# **下一步**：`18_data_management` 将深入介绍 `DataManager`、`Universe` 与 `HiveStorage`
+# API；`19_incremental_updates` 将说明降低日常刷新成本的缺口检测和更新策略模式。

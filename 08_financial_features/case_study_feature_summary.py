@@ -14,40 +14,37 @@
 # ---
 
 # %% [markdown]
-# # Cross-Case-Study Feature Evaluation Summary
+# # 跨案例特征评估摘要
 #
-# **Chapter 8: Feature Engineering**
-# **Section Reference**: 8.6 - Combining Features and Controlling Search
-# **Docker image**: `ml4t`
+# **第 8 章：特征工程**
+# **对应正文**：第 8.6 节 - 组合特征并控制搜索
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
+# ## 目的
 #
-# This notebook is the cross-case-study inventory and presentation layer: it
-# aggregates engineered features and the best registry IC per case study across
-# all 9 asset classes. It surfaces:
-# - **Feature counts and families**: how large each case study's feature space is
-# - **Best IC per case study** (from the model registry): how predictive the
-#   strongest family is, by asset class
-# - **Cross-asset patterns**: which feature families generalize vs which are asset-specific
+# 本 notebook 是跨案例清单和展示层：汇总 9 个资产类别中各案例的工程特征，
+# 以及 registry 中每个案例的最佳 IC。主要展示：
+# - **特征数量与家族**：各案例特征空间规模
+# - **各案例最佳 IC**（来自模型 registry）：不同资产类别中最强特征家族的预测力
+# - **跨资产形态**：哪些特征家族可以泛化，哪些只适用于特定资产
 #
-# The HAC-adjusted significance and BH-FDR survival counts themselves are computed
-# upstream, in each case study's `13_model_analysis.py`; this notebook reads and
-# presents their results rather than recomputing them.
+# HAC 调整显著性与 BH-FDR 保留数量由各案例上游的 `13_model_analysis.py` 计算；
+# 本 notebook 只读取并展示结果，不重复计算。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# 1. Compare feature predictability across diverse asset classes
-# 2. Read off each case study's best registry IC and feature-space size
-# 3. Identify feature families that generalize vs those that are asset-specific
-# 4. Understand how universe size (breadth) interacts with IC magnitude
+# 1. 比较不同资产类别的特征预测力
+# 2. 查看各案例的最佳 registry IC 与特征空间规模
+# 3. 识别可泛化特征家族与资产特有家族
+# 4. 理解 universe 规模（breadth）与 IC 幅度的关系
 #
-# ## Prerequisites
+# ## 前置条件
 #
-# - Case study feature notebooks must have produced `data/features/financial.parquet`
-# - If feature data is missing for some case studies, they show as "no features"
+# - 案例特征 notebooks 必须已经生成 `data/features/financial.parquet`
+# - 某些案例缺少特征数据时，显示为“no features”
 
 # %%
-"""Cross-case-study feature evaluation summary."""
+"""跨案例特征评估摘要。"""
 
 import warnings
 
@@ -61,15 +58,14 @@ warnings.filterwarnings("ignore")
 from utils.paths import get_case_study_dir
 
 # %% tags=["parameters"]
-# Scale parameters (Papermill overrides for testing; readers see production values)
-START_DATE = None  # use full dataset
+# 规模参数；Papermill 在测试时覆盖，读者看到生产值
+START_DATE = None  # 使用完整数据集
 
 # %% [markdown]
-# ## 1. Load Feature Data
+# ## 1. 加载特征数据
 #
-# Scan all case study `data/features/` directories for the `financial.parquet`
-# produced by the feature engineering notebooks. We introspect schemas to count
-# features and compare across case studies.
+# 扫描全部案例 `data/features/` 目录，查找特征工程 notebooks 生成的
+# `financial.parquet`。通过 schema introspection 统计特征并进行跨案例比较。
 
 # %%
 CASE_STUDIES = [
@@ -96,16 +92,15 @@ DISPLAY_NAMES = {
     "us_equities_panel": "US Equities",
 }
 
-# Columns that are identifiers, not features
+# 标识字段，不属于特征
 _ID_COLS = {"timestamp", "symbol", "product", "stock_id", "instrument_id", "date", "asset"}
 
 
 def load_feature_info(case_study_id: str) -> dict | None:
-    """Load feature summary by introspecting financial.parquet schema."""
+    """通过检查 financial.parquet schema 加载特征摘要。"""
     case_dir = get_case_study_dir(case_study_id)
-    # Case studies materialize features under <case_dir>/features/ (the
-    # naming-conventions doc lists this under data/features/, but the
-    # current case-study layout writes directly under features/).
+    # 案例将特征物化到 `<case_dir>/features/`
+    # 命名约定文档写作 data/features/，但当前案例布局直接写入 features/
     features_path = case_dir / "features" / "financial.parquet"
     if not features_path.exists():
         return None
@@ -114,7 +109,7 @@ def load_feature_info(case_study_id: str) -> dict | None:
     feature_names = [c for c in schema.names() if c not in _ID_COLS]
     n_features = len(feature_names)
 
-    # Group features into families by prefix (e.g. "mom_", "vol_", "carry_")
+    # 按前缀将特征归入家族，例如 `mom_`、`vol_`、`carry_`
     family_counts: dict[str, int] = {}
     for name in feature_names:
         parts = name.split("_")
@@ -129,7 +124,7 @@ def load_feature_info(case_study_id: str) -> dict | None:
 
 
 # %%
-# Load all feature info
+# 加载全部特征信息
 all_results: dict[str, dict] = {}
 evaluated: dict[str, dict] = {}
 awaiting: list[str] = []
@@ -149,11 +144,10 @@ if awaiting:
     print(f"  No features: {', '.join(DISPLAY_NAMES.get(cs, cs) for cs in awaiting)}")
 
 # %% [markdown]
-# ## 2. Feature Count Comparison
+# ## 2. 特征数量比较
 #
-# How many features and feature families does each case study engineer? (The
-# multiple-testing survival counts are produced upstream in each case study's
-# `13_model_analysis.py`; here we inventory the feature space.)
+# 各案例构建了多少特征和特征家族？多重检验保留数量由各案例上游
+# `13_model_analysis.py` 生成；这里仅统计特征空间。
 
 # %%
 if evaluated:
@@ -177,10 +171,10 @@ else:
     print("No feature data available yet. Run case study feature notebooks first.")
 
 # %% [markdown]
-# ## 3. Feature Count Comparison
+# ## 3. 特征数量比较
 #
-# How does feature set size vary across case studies? More features provide
-# a richer signal space but also increase the multiple testing burden.
+# 不同案例的特征集规模有何差异？特征越多，信号空间越丰富，
+# 但多重检验负担也越大。
 
 # %%
 if evaluated:
@@ -208,16 +202,15 @@ else:
     print("No feature data available.")
 
 # %% [markdown]
-# ## 4. Feature Family Distribution
+# ## 4. 特征家族分布
 #
-# Which feature families are used across asset classes? This heatmap shows
-# the number of features per family per case study, revealing cross-asset
-# patterns (e.g., momentum features everywhere) vs asset-specific features
-# (e.g., carry only in futures/FX).
+# 哪些特征家族跨资产类别使用？热力图展示每个案例各家族的特征数量，
+# 区分跨资产形态，例如动量几乎处处使用，与资产特有特征，
+# 例如 carry 只用于 futures/FX。
 
 # %%
 if evaluated:
-    # Collect all family names across case studies
+    # 汇总全部案例中的特征家族名称
     all_families: set[str] = set()
     for cs in evaluated:
         all_families.update(evaluated[cs]["family_counts"].keys())
@@ -259,18 +252,16 @@ else:
     print("No feature data available.")
 
 # %% [markdown]
-# ## 5. Representative Features Across Case Studies
+# ## 5. 各案例代表性特征
 #
-# A sample of each case study's feature space — the first few feature names in
-# schema order — to illustrate the engineered inputs. This is an inventory view,
-# not an IC ranking (per-feature IC is computed in each case study's evaluation
-# notebook).
+# 按 schema 顺序抽取各案例最前面的若干特征名，展示工程输入。
+# 这是清单视图，不是 IC 排名；逐特征 IC 由各案例评估 notebook 计算。
 
 # %%
 if evaluated:
     top_features_all = []
     for cs in evaluated:
-        # Show first 5 feature names per case study
+        # 展示每个案例最前面的 5 个特征名
         for feat_name in evaluated[cs]["feature_names"][:5]:
             top_features_all.append(
                 {
@@ -286,10 +277,10 @@ else:
     print("No feature data available.")
 
 # %% [markdown]
-# ## 6. Correlation Structure Summary
+# ## 6. 相关结构摘要
 #
-# Feature redundancy across case studies. How many feature pairs
-# have correlation above 0.7? High redundancy wastes model capacity.
+# 比较各案例的特征冗余：有多少特征对相关性高于 0.7？
+# 高冗余会浪费模型容量。
 
 # %%
 if evaluated:
@@ -310,25 +301,25 @@ else:
     print("No feature data available.")
 
 # %% [markdown]
-# ## 7. Breadth vs IC: The Fundamental Law Perspective
+# ## 7. Breadth 与 IC：Fundamental Law 视角
 #
-# The Fundamental Law of Active Management says:
+# 主动管理 Fundamental Law 指出：
 #
 # $$IR \approx IC \times \sqrt{BR}$$
 #
-# where $BR$ is the number of independent bets (roughly the universe size).
-# A case study with IC = 0.01 and 3,000 stocks achieves IR = 0.55,
-# while IC = 0.03 with 20 pairs gives IR = 0.13. Breadth matters enormously.
+# 其中 $BR$ 为独立下注次数，大致对应 universe 规模。
+# 如果 IC = 0.01 且有 3,000 只股票，IR = 0.55；
+# 如果 IC = 0.03 但只有 20 个交易对，IR = 0.13。Breadth 影响很大。
 
 # %%
 from case_studies.utils.analytics import DATASET_META, load_best_ic_per_family
 
 if evaluated:
-    # Load best IC per family from registry to combine with universe metadata
+    # 从 registry 加载各家族最佳 IC，并与 universe 元数据合并
     best_ic_df = load_best_ic_per_family()
 
     if not best_ic_df.is_empty():
-        # Get best IC per case study (across all families)
+        # 获取各案例跨全部家族的最佳 IC
         best_per_cs = (
             best_ic_df.sort("ic_mean", descending=True, nulls_last=True)
             .group_by("case_study")
@@ -365,7 +356,7 @@ else:
     print("No feature data available.")
 
 # %%
-# Visualize breadth vs IC
+# 展示 breadth 与 IC
 if evaluated and "breadth_data" in dir() and breadth_data:
     fig = go.Figure()
     for brow in breadth_data:
@@ -392,18 +383,14 @@ if evaluated and "breadth_data" in dir() and breadth_data:
     fig.show()
 
 # %% [markdown]
-# ## What the Panels Above Show
+# ## 上述图表说明什么
 #
-# The notebook aggregates whatever is present in each case study's
-# `data/features/financial.parquet` and the model registry. The substantive
-# findings — which feature families have predictive content for which label
-# and horizon, how many features survive HAC + BH-FDR, and how breadth
-# interacts with IC magnitude — are produced by the per-case-study evaluation
-# notebooks (`13_model_analysis.py` in each case study). This summary
-# notebook is a cross-case-study inventory and presentation layer; it does
-# not itself compute IC or run multiple-testing correction.
+# 本 notebook 汇总各案例 `data/features/financial.parquet` 与模型 registry
+# 中现有内容。实质性结论，包括哪些特征家族对哪些标签和期限有预测信息、
+# 多少特征通过 HAC + BH-FDR、breadth 如何与 IC 幅度相互作用，
+# 均由各案例的 `13_model_analysis.py` 评估 notebook 生成。
+# 本摘要只是跨案例清单与展示层，不自行计算 IC 或执行多重检验校正。
 #
-# **Next**: See `09_model_based_features/case_study_temporal_summary` for the
-# temporal/model-based feature companion view.
-# **Book**: Chapter 8.6 discusses combining features and controlling the
-# search space to avoid data mining.
+# **下一步**：阅读 `09_model_based_features/case_study_temporal_summary`，
+# 查看时间与模型特征的配套视图。
+# **正文**：第 8.6 节讨论组合特征和控制搜索空间，以避免数据挖掘偏差。

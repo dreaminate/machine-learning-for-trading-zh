@@ -1,31 +1,30 @@
-# ML4T Unified Environment — Multi-Architecture
-# Single Dockerfile builds for both linux/amd64 (x86) and linux/arm64 (Apple Silicon).
+# ML4T 统一环境：多架构构建
+# 同一 Dockerfile 同时支持 linux/amd64（x86）与 linux/arm64（Apple Silicon）。
 #
-# Architecture strategy (via Docker BuildKit TARGETARCH):
-#   amd64: CUDA 12.8 PyTorch wheels (~5.4GB) + signatory/esig + LightGBM CUDA
-#   arm64: CPU-only PyTorch (~200MB), skip signatory/esig (no ARM wheels)
+# 架构策略（通过 Docker BuildKit TARGETARCH）：
+#   amd64：CUDA 12.8 PyTorch wheel（约 5.4GB）+ signatory/esig + LightGBM CUDA
+#   arm64: 仅 CPU 的 PyTorch（约 200MB），跳过无 ARM wheel 的 signatory/esig
 #
-# Usage:
-#   docker compose up ml4t                    # Start Jupyter Lab (CPU)
-#   docker compose up ml4t-gpu                # Start with GPU passthrough
-#   docker compose run --rm ml4t ml4t-status  # Check environment
+# 用法：
+#   docker compose up ml4t                    # 启动 Jupyter Lab（CPU）
+#   docker compose up ml4t-gpu                # 启用 GPU passthrough
+#   docker compose run --rm ml4t ml4t-status  # 检查环境
 #
-# See envs/README.md for detailed setup instructions
+# 详细安装说明见 envs/README.md
 
 FROM ubuntu:24.04
 
-# Prevent interactive prompts during package installation
+# 安装包时禁用交互式提示
 ENV DEBIAN_FRONTEND=noninteractive
 ENV TZ=UTC
 
-# System tooling only — Python 3.14 comes from uv (python-build-standalone),
-# not from the OS. This avoids the deadsnakes PPA's intermittent network
-# flakiness on GitHub runners.
+# 此处只安装系统工具。Python 3.14 由 uv（python-build-standalone）提供，不使用
+# 操作系统版本，以规避 deadsnakes PPA 在 GitHub runner 上偶发的网络问题。
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential ca-certificates curl git libhdf5-dev pkg-config wget \
     && rm -rf /var/lib/apt/lists/*
 
-# Install TA-Lib from source
+# 从源码安装 TA-Lib
 RUN curl -L https://github.com/ta-lib/ta-lib/releases/download/v0.6.4/ta-lib-0.6.4-src.tar.gz | tar xz \
     && cd ta-lib-0.6.4 \
     && ./configure --prefix=/usr \
@@ -33,15 +32,15 @@ RUN curl -L https://github.com/ta-lib/ta-lib/releases/download/v0.6.4/ta-lib-0.6
     && make install \
     && cd .. && rm -rf ta-lib-0.6.4
 
-# Install uv for fast package management
+# 安装 uv，用于快速管理包
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
-# Create non-root user
+# 创建非 root 用户
 RUN useradd -m -s /bin/bash ml4t
 
-# Install Python 3.14 via uv (python-build-standalone) and create venv at
-# /opt/ml4t. /opt/ml4t is on PATH later, so /opt/ml4t/bin/python becomes the
-# default `python` for downstream RUN steps. No system Python needed.
+# 通过 uv（python-build-standalone）安装 Python 3.14，并在 /opt/ml4t 创建虚拟环境。
+# 后续把 /opt/ml4t 加入 PATH，因此 /opt/ml4t/bin/python 会成为后续 RUN 步骤的默认
+# ``python``，无需系统 Python。
 ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python
 RUN uv python install 3.14 \
     && uv venv --seed --python 3.14 /opt/ml4t \
@@ -50,9 +49,9 @@ RUN uv python install 3.14 \
 
 ARG TARGETARCH
 
-# Install PyTorch FIRST (rarely changes - maximize cache reuse)
-# amd64: CUDA 12.8 wheels (~5.4GB) bundle CUDA runtime, work on CPU-only machines too
-# arm64: CPU-only wheels (~200MB) — no NVIDIA GPU on Apple Silicon
+# 优先安装 PyTorch；该层很少变化，可最大限度复用缓存
+# amd64：CUDA 12.8 wheel（约 5.4GB）自带 CUDA runtime，也可在纯 CPU 机器上运行
+# arm64：仅 CPU wheel（约 200MB）；Apple Silicon 不提供 NVIDIA GPU
 RUN /opt/ml4t/bin/pip install --no-cache-dir pip setuptools wheel && \
     if [ "$TARGETARCH" = "arm64" ]; then \
       /opt/ml4t/bin/pip install --no-cache-dir torch torchvision torchaudio; \
@@ -62,8 +61,8 @@ RUN /opt/ml4t/bin/pip install --no-cache-dir pip setuptools wheel && \
     fi
 RUN /opt/ml4t/bin/pip freeze | grep -E '^(torch|torchaudio|torchvision)==' > /tmp/ml4t-constraints.txt
 
-# Install ml4t libraries from PyPI
-# --pre allows pre-release versions
+# 从 PyPI 安装 ml4t 库
+# --pre 允许预发布版本
 RUN /opt/ml4t/bin/pip install --no-cache-dir --pre \
     "ml4t-data>=0.1.0b15" \
     "ml4t-diagnostic>=0.1.0b19" \
@@ -72,9 +71,9 @@ RUN /opt/ml4t/bin/pip install --no-cache-dir --pre \
     "ml4t-backtest>=0.1.0b16" \
     "ml4t-models>=0.1.0a1"
 
-# amd64 only: Install CUDA toolkit (nvcc + headers) for building LightGBM with CUDA
-# Minimal install: nvcc-12.6 + runtime dev headers (12.4 not packaged for Ubuntu 24.04)
-# CUDA is backward-compatible: 12.6 nvcc compiles for 12.4+ runtime
+# 仅 amd64：安装 CUDA toolkit（nvcc 与 headers），用于构建 LightGBM CUDA
+# 最小安装为 nvcc-12.6 与 runtime 开发头文件；Ubuntu 24.04 不提供 12.4 包
+# CUDA 向后兼容：12.6 nvcc 可面向 12.4 及以上 runtime 编译
 RUN if [ "$TARGETARCH" = "amd64" ]; then \
       apt-get update && \
       apt-get install -y --no-install-recommends gnupg && \
@@ -86,41 +85,40 @@ RUN if [ "$TARGETARCH" = "amd64" ]; then \
     fi
 ENV PATH="${PATH:+${PATH}:}/usr/local/cuda-12.6/bin"
 
-# NOW copy pyproject.toml (changes here only rebuild deps, not PyTorch)
-# Uses root pyproject.toml — single source of truth for all dependencies.
+# 此时再复制 pyproject.toml；修改依赖只会重建依赖层，不会重建 PyTorch 层
+# 使用仓库根目录 pyproject.toml，作为全部依赖的 SSOT
 WORKDIR /build
 COPY pyproject.toml /build/
 
-# Remove packages that need special handling from pyproject copy:
-# - lightgbm: installed separately with CUDA build on amd64
-# - torch: already installed from CUDA wheels above
-# Packages stripped here are installed separately or via special build steps
+# 从 pyproject 副本中移除需要特殊处理的包：
+# - lightgbm：在 amd64 上单独构建 CUDA 版本；
+# - torch：已由上方 CUDA wheel 安装。
+# 此处移除的包会单独安装，或通过专用构建步骤处理。
 RUN sed -i '/"lightgbm/d; /"torch>=/d' /build/pyproject.toml
 
-# signatory/esig/gensim: moved to py312 image (Python 3.12, x86 only)
-# Use: docker compose --profile py312 run --rm py312 python ...
+# signatory/esig/gensim 已迁移到 py312 镜像（Python 3.12，仅 x86）
+# 用法：docker compose --profile py312 run --rm py312 python ...
 
-# Install remaining dependencies from pyproject.toml without replacing the
-# preinstalled PyTorch stack needed for CUDA/signatory compatibility.
-# Use uv for resolution (handles packages that mark Requires-Python <3.14
-# but actually work fine, like dowhy and granite-tsfm).
-# --override lets uv resolve freely while keeping torch CUDA pins.
-# Force cvxpy>=1.5 for numpy 2.x C API compat (riskfolio-lib pins 1.4).
-# --prerelease=if-necessary-or-explicit mirrors the [tool.uv] policy used by
-# uv.lock, so the image resolves the same STABLE versions we test against rather
-# than gratuitous prereleases (e.g. scipy 1.18rc, pydantic 2.14a, matplotlib 3.11rc).
+# 安装 pyproject.toml 中的其余依赖，同时保留预装的 PyTorch 栈，满足 CUDA/signatory
+# 兼容要求。使用 uv 解析依赖；它可处理 dowhy、granite-tsfm 等标记
+# Requires-Python <3.14 但实际可用的包。
+# --override 允许 uv 自由解析，同时保持 torch CUDA 版本固定。
+# 强制 cvxpy>=1.5，以兼容 NumPy 2.x C API；riskfolio-lib 固定的是 1.4。
+# --prerelease=if-necessary-or-explicit 与 uv.lock 使用的 [tool.uv] 策略一致，确保镜像
+# 解析到测试所用的稳定版本，而非无必要的预发布版，例如 scipy 1.18rc、
+# pydantic 2.14a、matplotlib 3.11rc。
 RUN echo 'cvxpy>=1.5' >> /tmp/ml4t-constraints.txt && \
     uv pip install --python /opt/ml4t/bin/python --no-cache \
     --prerelease=if-necessary-or-explicit \
     --override /tmp/ml4t-constraints.txt /build
 
-# LightGBM: two deterministic paths, no fallbacks within a platform
-# - amd64: CUDA build from source. Mandatory. Build fails if CUDA doesn't work.
-# - arm64 (macOS): pip wheel. No GPU available, no pretense of one.
+# LightGBM 有两条确定性安装路径，各平台内不设回退：
+# - amd64：必须从源码构建 CUDA 版本；CUDA 不可用时构建失败；
+# - arm64（macOS）：安装 pip wheel；该平台无 NVIDIA GPU，不声明 GPU 支持。
 #
-# amd64: build from source with CUDA, verify the CUDA codepath compiled
-# NOTE: Full CUDA verification (lgb.train device=cuda) requires a GPU at runtime.
-# At build time we only verify the library imports and reports CUDA support.
+# amd64：从源码构建 CUDA 版本，并验证 CUDA 代码路径已编译
+# 注意：完整 CUDA 验证（lgb.train device=cuda）需要运行时 GPU；构建阶段只验证库可
+# import 且报告 CUDA 支持。
 RUN if [ "$TARGETARCH" = "amd64" ]; then \
       set -e && \
       apt-get update && apt-get install -y --no-install-recommends \
@@ -136,33 +134,33 @@ import lightgbm as lgb; \
 print(f'LightGBM {lgb.__version__}'); \
 print('CUDA build: OK (runtime verification requires GPU)')"; \
     fi
-# arm64: standard pip wheel (no GPU on macOS)
+# arm64：标准 pip wheel；macOS 上无 NVIDIA GPU
 RUN if [ "$TARGETARCH" = "arm64" ]; then \
       /opt/ml4t/bin/pip install --no-cache-dir "lightgbm>=4.6"; \
     fi
 
-# Install optional dependency groups (bayesian, advanced, mlops)
-# Skip rapids (requires specific CUDA version matching)
+# 安装可选依赖组（bayesian、advanced、mlops）
+# 跳过 rapids，因为它要求匹配特定 CUDA 版本
 RUN /opt/ml4t/bin/pip install --no-cache-dir \
     "pymc>=5.14" "arviz>=0.18" \
     "opacus>=1.4" \
     "feast>=0.61" "mlflow>=2.16" \
     || echo "WARNING: Some optional deps failed"
 
-# Python 3.14 compatibility: protobuf 4.x uses metaclass tp_new (crashes).
-# Force protobuf 5+ which uses the pure-Python descriptor pool.
+# Python 3.14 兼容性：protobuf 4.x 使用 metaclass tp_new，会导致崩溃。
+# 强制 protobuf 5+，使用纯 Python descriptor pool。
 RUN /opt/ml4t/bin/pip install --no-cache-dir "protobuf>=5.0"
 
 WORKDIR /app
 ENV PATH="/opt/ml4t/bin:$PATH"
 ENV PYTHONPATH="/app"
 
-# For GPU users: CUDA libraries are bundled in PyTorch wheel
-# nvidia-container-toolkit passes through /dev/nvidia* and sets these:
+# 对 GPU 用户，PyTorch wheel 已捆绑 CUDA 库；nvidia-container-toolkit 会透传
+# /dev/nvidia* 并设置以下变量：
 # - NVIDIA_VISIBLE_DEVICES
-# - LD_LIBRARY_PATH (for libnvidia-ml.so, etc.)
+# - LD_LIBRARY_PATH（供 libnvidia-ml.so 等使用）
 
-# Jupyter configuration - disable token authentication
+# Jupyter 配置：禁用 token 认证
 ENV JUPYTER_ENABLE_LAB=yes
 RUN mkdir -p /etc/jupyter && \
     echo "c.ServerApp.token = ''" >> /etc/jupyter/jupyter_server_config.py && \
@@ -170,23 +168,23 @@ RUN mkdir -p /etc/jupyter && \
     echo "c.ServerApp.allow_origin = '*'" >> /etc/jupyter/jupyter_server_config.py && \
     echo "c.ServerApp.disable_check_xsrf = True" >> /etc/jupyter/jupyter_server_config.py
 
-# NOTE: jupyterlab-plotly extension is required for Plotly widget rendering
-# It is installed automatically by plotly pip package - do NOT delete it
+# 注意：Plotly widget 渲染依赖 jupyterlab-plotly 扩展。plotly pip 包会自动安装，
+# 不要删除。
 
-# Disable catboost-widget extension (causes "require is not defined" errors in JupyterLab 4.x)
-# The widget is bundled with catboost but not compatible with modern JupyterLab
+# 禁用 catboost-widget 扩展；它会在 JupyterLab 4.x 中触发 "require is not defined"。
+# 该 widget 随 catboost 提供，但不兼容现代 JupyterLab。
 RUN mkdir -p /etc/jupyter/labconfig && \
     echo '{"disabledExtensions": {"catboost-widget": true}}' > /etc/jupyter/labconfig/page_config.json
 
-# Test infrastructure — pytest + helpers so CI doesn't need runtime pip install
+# 测试基础设施：预装 pytest 与辅助包，CI 运行时无需再执行 pip install
 RUN /opt/ml4t/bin/pip install --no-cache-dir \
     "pytest>=8.0" "pytest-timeout>=2.3"
 
-# Copy import test script
+# 复制 import 测试脚本
 COPY envs/test_all_imports.py /opt/ml4t/bin/test_imports.py
 RUN chmod +x /opt/ml4t/bin/test_imports.py
 
-# Health check script - reports GPU status
+# 健康检查脚本：报告 GPU 状态
 RUN echo '#!/bin/bash\n\
 echo "============================================"\n\
 echo "ML4T Environment Status"\n\
@@ -208,11 +206,11 @@ echo "Run: ml4t-test-imports     # Test all chapter imports"\n\
 echo "Run: ml4t-test-imports 15  # Test specific chapter"\n\
 echo "============================================"' > /usr/local/bin/ml4t-status && chmod +x /usr/local/bin/ml4t-status
 
-# Import test wrapper
+# import 测试包装脚本
 RUN echo '#!/bin/bash\npython /opt/ml4t/bin/test_imports.py "$@"' > /usr/local/bin/ml4t-test-imports && \
     chmod +x /usr/local/bin/ml4t-test-imports
 
-# Default command
-# Note: --allow-root removed; docker-compose.yml passes host UID:GID
-# Token/password disabled via /etc/jupyter/jupyter_server_config.py
+# 默认命令
+# 注意：已移除 --allow-root；docker-compose.yml 会传入宿主机 UID:GID
+# token/password 已通过 /etc/jupyter/jupyter_server_config.py 禁用
 CMD ["jupyter", "lab", "--ip=0.0.0.0", "--no-browser"]

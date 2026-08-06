@@ -1,20 +1,11 @@
-# Reader scripts
+# 读者脚本
 
-The few standalone command-line tools a reader runs, from the repository root
-(`uv run python scripts/<name>.py`). These are programs you **execute**; the
-importable library code the notebooks build on lives in [`utils/`](../utils).
+这里放的是少数读者会从仓库根目录直接运行的独立命令行工具（`uv run python scripts/<name>.py`）。这些是你要 **执行** 的程序；notebook 依赖的可导入库代码在 [`utils/`](../utils) 中。
 
-- **`verify_installation.py`** — run this first, right after installing: it imports
-  the core dependencies and reports whether CUDA, matplotlib, and Plotly are working.
-- **`download_artifacts.py`** — pulls the pre-computed model predictions and backtest
-  results so the Chapter 11–20 case-study notebooks run without retraining from scratch.
-- **`sync_notebooks.py`** — regenerates a notebook's `.ipynb` from its Jupytext `.py`
-  source (or the reverse); pass `--check` to only report which pairs have drifted.
-- **`sanitize_notebook_paths.py`** — strips machine-specific absolute paths out of
-  committed notebook outputs and metadata; a CI check fails if any slip through.
-- **`notebook_provenance.py`** — the pre-commit gate: it stamps each executed notebook
-  with the git hash of its `.py` source and blocks commits of stale or test-mode runs.
+- **`verify_installation.py`**：安装后首先运行；它会导入核心依赖，并报告 CUDA、matplotlib 和 Plotly 是否可用。
+- **`download_artifacts.py`**：拉取预计算模型预测和回测结果，使第 11-20 章案例研究 notebook 无需从零重新训练即可运行。
+- **`sync_notebooks.py`**：从 Jupytext `.py` 源文件重新生成 notebook 的 `.ipynb`（或反向同步）；传入 `--check` 只报告哪些成对文件发生漂移。
+- **`sanitize_notebook_paths.py`**：从已提交 notebook 输出和 metadata 中剥离机器特定绝对路径；如果有路径漏进提交，CI 会失败。
+- **`notebook_provenance.py`**：pre-commit gate；它给每个已执行 notebook 盖上对应 `.py` 源文件的 git hash，并阻止提交过期或 test-mode 运行结果。
 
-> Internal registry-maintenance tooling (backfills, schema migrations, one-off data
-> repairs) is intentionally **not** in this repository — it lives in the separate
-> maintainer workspace.
+> 内部 registry 维护工具（backfills、schema migrations、一次性数据修复）有意不放在本仓库中；它们位于维护者单独的 workspace。

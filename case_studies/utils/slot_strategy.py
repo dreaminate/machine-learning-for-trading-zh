@@ -1,44 +1,37 @@
-"""Persistent-slot signal-exit strategy for intraday execution.
+"""用于日内执行的持久 slot 信号退出策略。
 
-The slot mechanism is the operationally-defensible variant of the canonical
-``eq_w_topk`` selection used in chapters 11-19. It is designed for
-microstructure case studies (nasdaq100) where:
+slot 机制是第 11 至 19 章规范 ``eq_w_topk`` 选股方法的可执行变体，主要面向
+nasdaq100 等市场微观结构案例，适用于以下情况：
 
-  - predictions arrive at one cadence (e.g. 1-min) but execution rebalances
-    on a coarser cadence (e.g. 15-min)
-  - per-symbol score distributions are heterogeneous (a 0.6 score for AAPL
-    is not equivalent to a 0.6 score for AMZN), so entry uses a per-symbol
-    rolling quantile rather than cross-sectional rank
-  - the chapter narrative needs a *signal-based exit* — close positions
-    when the score crosses back below a stay-threshold — which neither
-    ``eq_w_topk`` nor ``risk_controls.position`` (Ch19) expresses
+  - 预测按较高频率到达，例如 1 分钟；执行则按较低频率再平衡，例如 15 分钟
+  - 各证券的分数分布存在异质性。AAPL 的 0.6 分与 AMZN 的 0.6 分不可直接等同，
+    因此入场依据逐证券滚动分位数，而不是截面排序
+  - 章节需要表达 *signal-based exit*：当分数重新跌破持有阈值时平仓；
+    ``eq_w_topk`` 和第 19 章的 ``risk_controls.position`` 都无法表达该机制
 
-Mechanism:
-  1. Align predictions to price-grid timestamps via backward asof (freshest
-     prediction within ``pred_freshness_max_min``).
-  2. Compute per-symbol rolling entry threshold at quantile ``long_q``
-     (delegates to ``signals.per_symbol_rolling_percentile_signal``).
-  3. Optionally compute per-symbol rolling stay threshold at quantile
-     ``exit_signal_q`` < ``long_q``.
-  4. Walk bars in time order maintaining ``open_slots: dict[sym -> entry_bar]``.
-     At each bar:
-       (a) close slots whose age >= ``hold_bars`` (max-hold backstop)
-       (b) close slots whose current score < stay_threshold (signal-exit)
-       (c) close slots hitting ``take_profit`` / ``stop_loss`` vs entry price
-       (d) open new slots from the top ``max_slots - len(open_slots)`` entries
-           sorted by score descending
-       (e) emit ``weight_per_slot`` for every currently-held (ts, sym)
+机制如下：
+  1. 通过 backward asof 将预测对齐到价格网格时间戳，选取
+     ``pred_freshness_max_min`` 范围内最新的预测。
+  2. 在 ``long_q`` 分位数上计算逐证券滚动入场阈值，具体委托给
+     ``signals.per_symbol_rolling_percentile_signal``。
+  3. 可选择在 ``exit_signal_q`` 分位数上计算逐证券滚动持有阈值，要求
+     ``exit_signal_q`` < ``long_q``。
+  4. 按时间顺序遍历 bar，并维护 ``open_slots: dict[sym -> entry_bar]``。
+     每根 bar 依次执行：
+       (a) 关闭持有时长 >= ``hold_bars`` 的 slot，作为最长持有期后备约束
+       (b) 关闭当前分数 < stay_threshold 的 slot，即 signal-exit
+       (c) 关闭相对入场价触发 ``take_profit`` 或 ``stop_loss`` 的 slot
+       (d) 按分数从高到低，从前 ``max_slots - len(open_slots)`` 个候选中开新 slot
+       (e) 为每个当前持有的 (ts, sym) 输出 ``weight_per_slot``
 
-  Take-profit and stop-loss are per-slot exit legs evaluated against each
-  slot's entry price. They are an intrinsic property of the slot mechanism's
-  event-driven holding period (entry -> exit on the FIRST trigger), distinct
-  from Ch19 ``risk_controls.position`` overlays which act on a continuously
-  rebalanced weight series. The sandbox finding (nasdaq100 v4) is that
-  signal-exit OR take-profit each help out-of-sample but stacking them does
-  not, so callers sweep them as mutually exclusive exit variants.
+  Take-profit 和 stop-loss 是逐 slot 退出规则，以各 slot 的入场价为基准评估。
+  它们属于 slot 机制的事件驱动持有期，即入场后在第一个触发条件出现时退出；
+  这与第 19 章作用于连续再平衡权重序列的 ``risk_controls.position`` overlay
+  不同。nasdaq100 v4 sandbox 的结果表明，signal-exit 或 take-profit 单独使用
+  均能改善 OOS 表现，但叠加后没有改善，因此调用方将二者作为互斥退出变体 sweep。
 
-The output schema ``[timestamp, symbol, weight]`` is what
-``backtest_runner._run_engine`` consumes as ``weights``.
+输出 schema 为 ``[timestamp, symbol, weight]``，可直接作为
+``backtest_runner._run_engine`` 的 ``weights`` 输入。
 """
 
 from __future__ import annotations
@@ -65,14 +58,13 @@ def _run_slot_simulation(
     take_profit: float | None = None,
     stop_loss: float | None = None,
 ) -> tuple[pl.DataFrame, dict]:
-    """Pure-mechanism slot simulator with optional signal-exit and TP/SL.
+    """纯机制 slot 模拟器，可选择启用 signal-exit 和 TP/SL。
 
-    Walks ``all_bars_sorted`` in order. Returns long-only weights frame and
-    a stats dict with per-exit-cause counts. Exit priority per bar:
-    max-hold, then signal-exit, then take-profit, then stop-loss. TP/SL
-    compare the current bar's price to the slot's entry price and require
-    ``price_by_ts_sym``; absent a current/entry price the TP/SL legs are
-    skipped (the slot still honours max-hold/signal-exit).
+    按顺序遍历 ``all_bars_sorted``，返回 long-only 权重 DataFrame 和按退出原因
+    计数的统计字典。每根 bar 的退出优先级依次为 max-hold、signal-exit、
+    take-profit、stop-loss。TP/SL 将当前 bar 价格与 slot 入场价比较，因此需要
+    ``price_by_ts_sym``。若当前价或入场价缺失，则跳过 TP/SL，但该 slot 仍执行
+    max-hold 与 signal-exit。
     """
     if max_slots <= 0:
         raise ValueError(f"max_slots must be positive, got {max_slots}")
@@ -99,7 +91,7 @@ def _run_slot_simulation(
     n_exits_sl = 0
 
     for i, ts in enumerate(all_bars_sorted):
-        # 1. Expire slots — max-hold, then signal-exit, then TP, then SL
+        # 1. 关闭 slot：依次检查 max-hold、signal-exit、TP、SL
         to_close: list[tuple[str, str]] = []
         for sym, slot in open_slots.items():
             if i - slot["entry_i"] >= hold_bars:
@@ -137,7 +129,7 @@ def _run_slot_simulation(
             else:
                 n_exits_sl += 1
 
-        # 2. New entries — sorted by score desc, capacity-limited
+        # 2. 新开仓：按分数降序排列，并受 slot 容量限制
         candidates = signals_by_ts.get(ts, [])
         if candidates:
             fresh = [(s, sc) for s, sc in candidates if s not in open_slots]
@@ -148,7 +140,7 @@ def _run_slot_simulation(
                 open_slots[sym] = {"entry_i": i, "entry_px": entry_px}
                 n_entries += 1
 
-        # 3. Emit weights for currently-held symbols
+        # 3. 为当前持有证券输出权重
         for sym in open_slots:
             rows.append({"timestamp": ts, "symbol": sym, "weight": weight_per_slot})
 
@@ -181,16 +173,14 @@ def _align_predictions_to_bars(
     time_col: str,
     asset_col: str,
 ) -> pl.DataFrame:
-    """Backward-asof align predictions to a (symbol, timestamp) bar grid.
+    """通过 backward asof 将预测对齐到 (symbol, timestamp) bar 网格。
 
-    ``bar_grid`` carries the rebalance schedule. For each (sym, bar_ts) row,
-    pull the freshest prediction with timestamp <= bar_ts and stale by at
-    most ``pred_freshness_max_min`` minutes. Predictions older than the
-    tolerance are dropped, leaving rows with null ``y_score`` which are
-    then filtered out.
+    ``bar_grid`` 包含再平衡计划。对每个 (sym, bar_ts) 行，读取 timestamp <= bar_ts
+    且距当前时间不超过 ``pred_freshness_max_min`` 分钟的最新预测。超过容忍范围的
+    旧预测会被丢弃，留下 ``y_score`` 为 null 的行，随后将这些行过滤掉。
 
-    When ``pred_freshness_max_min`` is None, the asof tolerance is
-    unbounded (typical when predictions and prices share the same cadence).
+    ``pred_freshness_max_min`` 为 None 时，asof 容忍范围不设上限，通常用于预测
+    与价格频率一致的情况。
     """
     bars = bar_grid.select([asset_col, time_col]).sort([asset_col, time_col])
     preds = predictions.select([asset_col, time_col, score_col]).sort([asset_col, time_col])
@@ -212,8 +202,8 @@ def _signals_to_lookup(
     time_col: str,
     asset_col: str,
 ) -> dict[datetime, list[tuple[str, float]]]:
-    """Convert ``per_symbol_rolling_percentile_signal`` output (signal==1 rows)
-    to ``dict[ts -> list[(sym, score)]]`` for the slot simulator.
+    """将 ``per_symbol_rolling_percentile_signal`` 的输出，即 signal==1 的行，
+    转为 slot 模拟器使用的 ``dict[ts -> list[(sym, score)]]``。
     """
     fired = signals_df.filter(pl.col("signal") == 1).select([time_col, asset_col, score_col])
     out: dict[datetime, list[tuple[str, float]]] = {}
@@ -245,34 +235,31 @@ def build_persistent_slot_weights_hybrid(
     asset_col: str = "symbol",
     price_col: str = "close",
 ) -> tuple[pl.DataFrame, dict]:
-    """Library entry point for the persistent-slot signal-exit selection method.
+    """持久 slot signal-exit 选择方法的库入口。
 
-    Pipeline:
-      1. Align ``predictions`` to ``prices`` grid via backward-asof.
-      2. Compute per-symbol rolling entry threshold at ``long_q``; entry signal
-         where y_score > threshold.
-      3. If ``exit_signal_q`` is set (< ``long_q``), compute per-symbol rolling
-         stay threshold at that quantile.
-      4. Run slot simulation with ``max_slots`` capacity and ``hold_bars`` cap,
-         plus optional ``take_profit`` / ``stop_loss`` per-slot exit legs
-         (evaluated on the bar-close return vs the slot's entry price).
-      5. Apply ``direction`` sign — ``short_only`` flips the weight sign.
+    流水线：
+      1. 通过 backward-asof 将 ``predictions`` 对齐到 ``prices`` 网格。
+      2. 在 ``long_q`` 上计算逐证券滚动入场阈值；y_score > threshold 时产生入场信号。
+      3. 若设置 ``exit_signal_q`` 且其小于 ``long_q``，则在该分位数上计算逐证券
+         滚动持有阈值。
+      4. 运行 slot 模拟，容量为 ``max_slots``，最长持有期为 ``hold_bars``；
+         可选逐 slot ``take_profit`` / ``stop_loss`` 退出规则，以 bar 收盘价相对
+         slot 入场价的收益评估。
+      5. 应用 ``direction`` 符号；``short_only`` 会翻转权重符号。
 
-    ``take_profit`` / ``stop_loss`` are decimals (0.005 = 0.5%). They free the
-    slot on trigger so the weight series stops emitting the symbol until a fresh
-    entry signal — the slot-native re-entry semantics that engine-level
-    ``risk_controls.position`` rules cannot express against a dense target
-    series. The nasdaq100 v4 sandbox finding is that signal-exit OR take-profit
-    each help out-of-sample but stacking them does not, so callers pass at most
-    one of ``exit_signal_q`` / ``take_profit`` per configuration.
+    ``take_profit`` / ``stop_loss`` 使用小数表示，例如 0.005 等于 0.5%。触发后
+    释放 slot，权重序列停止输出该证券，直至出现新的入场信号。这是 slot 原生的
+    再入场语义，engine 级 ``risk_controls.position`` 无法在稠密目标序列上表达。
+    nasdaq100 v4 sandbox 的结果表明，signal-exit 或 take-profit 单独使用均能改善
+    OOS 表现，但叠加后没有改善，因此每项配置至多传入 ``exit_signal_q`` 或
+    ``take_profit`` 其中之一。
 
-    Returns ``(weights_df, stats_dict)``. ``weights_df`` has schema
-    ``[timestamp, symbol, weight]`` matching ``_run_engine`` input.
+    返回 ``(weights_df, stats_dict)``。``weights_df`` 的 schema 为
+    ``[timestamp, symbol, weight]``，与 ``_run_engine`` 输入一致。
 
-    Note: long_short is not supported — slot books are inherently
-    single-direction (a symbol cannot occupy a long and short slot
-    simultaneously). The cross-asset long-short story belongs to
-    ``eq_w_topk`` / ``quintile_long_short``.
+    注意：不支持 long_short。slot 账本本质上是单向的，同一证券不能同时占用 long
+    与 short slot。跨资产 long-short 应由 ``eq_w_topk`` 或
+    ``quintile_long_short`` 表达。
     """
     if direction not in ("long_only", "short_only"):
         raise ValueError(

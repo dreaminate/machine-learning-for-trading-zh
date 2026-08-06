@@ -1,13 +1,13 @@
-"""Data quality and filtering utilities for data loading.
+"""数据加载使用的数据质量与筛选工具。
 
-This module provides centralized functions for:
-- Coverage summaries (rows, symbols, date range)
-- OHLC invariant checks
-- Null rate analysis
-- Gap detection in time series
-- Symbol subsetting for test-mode execution
+本模块集中提供以下功能：
+- 覆盖范围汇总，包括记录数、标的数与日期区间；
+- OHLC 不变量检查；
+- 空值率分析；
+- 时间序列缺口识别；
+- 测试模式下的标的子集抽取。
 
-Usage:
+用法：
     >>> from utils.data_quality import describe_coverage, check_ohlc_invariants
     >>> coverage = describe_coverage(df, time_col="timestamp", asset_col="symbol")
     >>> invariants = check_ohlc_invariants(df)
@@ -31,10 +31,10 @@ def apply_max_symbols(
     symbol_col: str = "symbol",
     seed: int = 42,
 ) -> pl.DataFrame | pl.LazyFrame:
-    """Limit data to a random subset of symbols for fast-path testing.
+    """将数据限制为随机标的子集，供快速路径测试使用。
 
-    Selects a reproducible random sample of symbols using a fixed seed.
-    Returns data unchanged if max_symbols <= 0 or >= total symbols.
+    使用固定 seed 抽取可复现的标的样本。若 ``max_symbols <= 0`` 或不小于
+    标的总数，则原样返回数据。
     """
     if max_symbols <= 0:
         return data
@@ -57,15 +57,15 @@ def describe_coverage(
     time_col: str = "timestamp",
     asset_col: str = "symbol",
 ) -> dict:
-    """Return coverage summary for a dataset.
+    """返回数据集覆盖范围汇总。
 
-    Args:
-        df: DataFrame with time and asset columns
-        time_col: Name of the timestamp/date column
-        asset_col: Name of the asset identifier column
+    参数：
+        df: 包含时间与资产字段的 DataFrame。
+        time_col: timestamp 或日期字段名。
+        asset_col: 资产标识字段名。
 
-    Returns:
-        Dictionary with rows, assets, time_min, time_max, unique_times
+    返回：
+        包含 rows、assets、time_min、time_max、unique_times 的字典。
     """
     return {
         "rows": df.height,
@@ -82,7 +82,7 @@ def print_coverage(
     asset_col: str = "symbol",
     dataset_name: str = "Dataset",
 ) -> None:
-    """Print formatted coverage summary."""
+    """按格式输出覆盖范围汇总。"""
     cov = describe_coverage(df, time_col, asset_col)
     print(f"=== {dataset_name} Coverage ===")
     print(f"  Rows: {cov['rows']:,}")
@@ -99,41 +99,40 @@ def check_ohlc_invariants(
     close_col: str = "close",
     volume_col: str = "volume",
 ) -> pl.DataFrame:
-    """Check OHLC data quality invariants.
+    """检查 OHLC 数据质量不变量。
 
-    Validates:
+    校验项目：
     - high >= low
     - high >= open
     - high >= close
     - low <= open
     - low <= close
-    - volume >= 0 (if volume column exists)
+    - 若存在 volume 字段，则 volume >= 0。
 
-    For each check, only rows where all relevant columns are non-null are
-    considered. This prevents null comparisons from distorting percentages
-    (important for TAQ data where trade columns may be null for no-trade bars).
+    每项检查只使用相关字段均非空的记录，避免空值比较扭曲百分比。TAQ 数据尤其需要
+    这一处理，因为无成交 bar 的成交字段可能为空。
 
-    Args:
-        df: DataFrame with OHLC columns
-        open_col, high_col, low_col, close_col: Column names for OHLC
-        volume_col: Column name for volume (optional)
+    参数：
+        df: 包含 OHLC 字段的 DataFrame。
+        open_col, high_col, low_col, close_col: 对应 OHLC 的字段名。
+        volume_col: 可选成交量字段名。
 
-    Returns:
-        DataFrame with check names and valid_pct columns
+    返回：
+        包含检查名称与 valid_pct 字段的 DataFrame。
     """
     results = []
     total_rows = df.height
     cols = set(df.columns)
 
     def _check_invariant(name: str, condition: pl.Expr, required_cols: list[str]) -> None:
-        """Check an invariant on rows where all required columns are non-null."""
-        # Filter to rows where all required columns are non-null
+        """在所有必需字段均非空的记录上检查一项不变量。"""
+        # 仅保留全部必需字段均非空的记录
         not_null_filter = pl.all_horizontal([pl.col(c).is_not_null() for c in required_cols])
         applicable = df.filter(not_null_filter)
         n_applicable = applicable.height
 
         if n_applicable == 0:
-            return  # Skip if no applicable rows
+            return  # 没有适用记录时跳过
 
         valid_pct = applicable.select(condition.mean()).item() * 100
         results.append(
@@ -145,7 +144,7 @@ def check_ohlc_invariants(
             }
         )
 
-    # Define checks with their required columns
+    # 定义各项检查及其必需字段
     if {high_col, low_col}.issubset(cols):
         _check_invariant(
             "high_gte_low",
@@ -203,10 +202,10 @@ def print_ohlc_invariants(
     volume_col: str = "volume",
     show_coverage: bool = False,
 ) -> None:
-    """Print OHLC invariant check results.
+    """输出 OHLC 不变量检查结果。
 
-    Args:
-        show_coverage: If True, show how many rows each check applies to
+    参数：
+        show_coverage: 为 True 时显示各项检查覆盖的记录数。
     """
     result = check_ohlc_invariants(df, open_col, high_col, low_col, close_col, volume_col)
     print("=== OHLC Invariants ===")
@@ -222,14 +221,14 @@ def null_rate(
     df: pl.DataFrame,
     cols: Sequence[str] | None = None,
 ) -> pl.DataFrame:
-    """Calculate null rates for specified columns.
+    """计算指定字段的空值率。
 
-    Args:
-        df: DataFrame to analyze
-        cols: Columns to check (default: all columns)
+    参数：
+        df: 待分析 DataFrame。
+        cols: 待检查字段；默认检查全部字段。
 
-    Returns:
-        DataFrame with column names and null_pct
+    返回：
+        包含字段名与 null_pct 的 DataFrame。
     """
     if cols is None:
         cols = df.columns
@@ -254,12 +253,12 @@ def print_null_rates(
     cols: Sequence[str] | None = None,
     threshold: float = 0.0,
 ) -> None:
-    """Print null rates for columns exceeding threshold.
+    """输出空值率超过阈值的字段。
 
-    Args:
-        df: DataFrame to analyze
-        cols: Columns to check (default: all columns)
-        threshold: Only print columns with null_pct > threshold
+    参数：
+        df: 待分析 DataFrame。
+        cols: 待检查字段；默认检查全部字段。
+        threshold: 仅输出 ``null_pct > threshold`` 的字段。
     """
     result = null_rate(df, cols)
     result = result.filter(pl.col("null_pct") > threshold)
@@ -277,32 +276,32 @@ def gap_summary(
     group_col: str | None = "symbol",
     expected_delta: timedelta | None = None,
 ) -> pl.DataFrame:
-    """Identify gaps in time series data.
+    """识别时间序列数据中的时间缺口。
 
-    Args:
-        df: DataFrame with time series data
-        time_col: Name of timestamp column
-        group_col: Column to group by (e.g., symbol). None for ungrouped.
-        expected_delta: Expected time between rows (e.g., timedelta(hours=1))
+    参数：
+        df: 时间序列 DataFrame。
+        time_col: timestamp 字段名。
+        group_col: 分组字段，例如 symbol；None 表示不分组。
+        expected_delta: 相邻记录的预期时间间隔，例如 ``timedelta(hours=1)``。
 
-    Returns:
-        DataFrame with gap statistics per group (if grouped) or overall
+    返回：
+        分组时返回逐组缺口统计，否则返回整体统计。
     """
     df_sorted = df.sort([group_col, time_col] if group_col else [time_col])
 
-    # Calculate time differences
+    # 计算时间差
     if group_col:
         df_gaps = df_sorted.with_columns(pl.col(time_col).diff().over(group_col).alias("time_diff"))
     else:
         df_gaps = df_sorted.with_columns(pl.col(time_col).diff().alias("time_diff"))
 
-    # If expected_delta provided, filter to gaps exceeding it
+    # 提供 expected_delta 时，只保留超过预期间隔的缺口
     if expected_delta is not None:
         df_gaps = df_gaps.filter(
             (pl.col("time_diff") > expected_delta) | pl.col("time_diff").is_null()
         )
 
-    # Aggregate
+    # 聚合统计
     if group_col:
         return (
             df_gaps.filter(pl.col("time_diff").is_not_null())
@@ -332,17 +331,17 @@ def per_asset_stats(
     price_col: str = "close",
     volume_col: str | None = "volume",
 ) -> pl.DataFrame:
-    """Calculate per-asset summary statistics.
+    """计算逐资产汇总统计量。
 
-    Args:
-        df: DataFrame with time series data
-        time_col: Timestamp column name
-        asset_col: Asset identifier column name
-        price_col: Price column for mean calculation
-        volume_col: Volume column (optional)
+    参数：
+        df: 时间序列 DataFrame。
+        time_col: timestamp 字段名。
+        asset_col: 资产标识字段名。
+        price_col: 用于计算均值的价格字段。
+        volume_col: 可选成交量字段。
 
-    Returns:
-        DataFrame with rows, start, end, avg_price per asset
+    返回：
+        包含各资产 rows、start、end、avg_price 的 DataFrame。
     """
     aggs = [
         pl.len().alias("rows"),
@@ -358,7 +357,7 @@ def per_asset_stats(
 
 
 # ---------------------------------------------------------------------------
-# Modeling pipeline quality gates
+# 建模流水线质量闸门
 # ---------------------------------------------------------------------------
 
 
@@ -368,9 +367,9 @@ def validate_prices(
     asset_col: str = "symbol",
     time_col: str = "timestamp",
 ) -> list[str]:
-    """Check price columns for negative values, infinities, and NaN.
+    """检查价格字段中的负值、无穷值与 NaN。
 
-    Returns a list of warning/error strings. Empty list = all clean.
+    返回 warning/error 字符串列表；空列表表示全部通过。
     """
     issues: list[str] = []
     cols_present = [c for c in price_cols if c in df.columns]
@@ -381,7 +380,7 @@ def validate_prices(
         n_nan = df.filter(pl.col(col).is_nan()).height
 
         if n_neg > 0:
-            # Show which assets have negative prices
+            # 显示存在负价格的资产
             neg_assets = df.filter(pl.col(col) < 0).select(asset_col).unique().to_series().to_list()
             issues.append(
                 f"CRITICAL: {col} has {n_neg} negative values "
@@ -400,14 +399,14 @@ def validate_labels(
     label_col: str,
     max_abs_return: float = 0.5,
 ) -> list[str]:
-    """Check forward return labels for data quality issues.
+    """检查前瞻收益标签的数据质量问题。
 
-    Args:
-        df: DataFrame containing the label column
-        label_col: Name of the forward return column
-        max_abs_return: Maximum plausible absolute return (e.g., 0.5 = 50%)
+    参数：
+        df: 包含标签字段的 DataFrame。
+        label_col: 前瞻收益字段名。
+        max_abs_return: 合理的最大绝对收益，例如 0.5 表示 50%。
 
-    Returns list of warning/error strings.
+    返回 warning/error 字符串列表。
     """
     issues: list[str] = []
     vals = df[label_col].drop_nulls()
@@ -436,14 +435,14 @@ def validate_features(
     feature_cols: Sequence[str],
     max_abs_value: float = 1e6,
 ) -> list[str]:
-    """Check feature columns for infinities, all-null, and extreme values.
+    """检查特征字段中的无穷值、全空字段与极端值。
 
-    Args:
-        df: DataFrame containing feature columns
-        feature_cols: List of feature column names to validate
-        max_abs_value: Threshold for flagging extreme values
+    参数：
+        df: 包含特征字段的 DataFrame。
+        feature_cols: 待校验特征字段名列表。
+        max_abs_value: 标记极端值的阈值。
 
-    Returns list of warning/error strings.
+    返回 warning/error 字符串列表。
     """
     issues: list[str] = []
     n_rows = df.height
@@ -504,46 +503,46 @@ def validate_modeling_inputs(
     max_abs_feature: float = 1e6,
     fail_on_critical: bool = True,
 ) -> dict:
-    """Run all data quality checks before modeling.
+    """建模前运行全部数据质量检查。
 
-    This is the gate between data preparation (labels + features) and
-    model training. Call this at the start of evaluation notebooks.
+    这是数据准备（标签与特征）和模型训练之间的质量闸门，应在评估 notebook
+    开始处调用。
 
-    Args:
-        features_df: Feature DataFrame
-        label_df: Label DataFrame with forward returns
-        feature_cols: Feature column names to validate
-        label_col: Forward return column name
-        join_cols: Columns used to join features and labels
-        price_cols: Price columns to check (if present in features_df)
-        asset_col: Asset identifier column name
-        max_abs_return: Max plausible absolute return for labels
-        max_abs_feature: Max plausible absolute feature value
-        fail_on_critical: If True, raise ValueError on CRITICAL issues
+    参数：
+        features_df: 特征 DataFrame。
+        label_df: 包含前瞻收益的标签 DataFrame。
+        feature_cols: 待校验特征字段名。
+        label_col: 前瞻收益字段名。
+        join_cols: 连接特征与标签使用的字段。
+        price_cols: 若 features_df 中存在，则检查这些价格字段。
+        asset_col: 资产标识字段名。
+        max_abs_return: 标签合理的最大绝对收益。
+        max_abs_feature: 特征合理的最大绝对值。
+        fail_on_critical: 为 True 时，发现 CRITICAL 问题即抛出 ValueError。
 
-    Returns:
-        Dict with 'issues' (list of strings), 'n_critical', 'n_warning'
+    返回：
+        包含 ``issues`` 字符串列表、``n_critical``、``n_warning`` 的字典。
 
-    Raises:
-        ValueError: If fail_on_critical=True and any CRITICAL issues found
+    异常：
+        ValueError: ``fail_on_critical=True`` 且存在 CRITICAL 问题时抛出。
     """
     all_issues: list[str] = []
 
-    # 1. Price checks (if price columns present)
+    # 1. 若存在价格字段，则执行价格检查
     if price_cols:
         all_issues.extend(validate_prices(features_df, price_cols, asset_col=asset_col))
 
-    # 2. Label checks
+    # 2. 标签检查
     all_issues.extend(validate_labels(label_df, label_col, max_abs_return))
 
-    # 3. Feature checks
+    # 3. 特征检查
     all_issues.extend(validate_features(features_df, feature_cols, max_abs_feature))
 
-    # Summarize
+    # 汇总结果
     n_critical = sum(1 for i in all_issues if i.startswith("CRITICAL"))
     n_warning = sum(1 for i in all_issues if i.startswith("WARNING"))
 
-    # Print results
+    # 输出结果
     if all_issues:
         print(f"Data Quality Gate: {n_critical} CRITICAL, {n_warning} WARNING")
         for issue in all_issues:

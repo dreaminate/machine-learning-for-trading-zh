@@ -1,25 +1,23 @@
 #!/usr/bin/env python3
-"""Generate pipeline intermediates for the test-data repo.
+"""为测试数据仓库生成流水线中间产物。
 
-Runs all 9 case study pipelines through specified stages
-via Papermill with test overrides, capturing outputs to the specified directory.
+通过 Papermill 与测试参数覆盖，运行 9 个案例的指定阶段，并把输出写入目标目录。
 
-The outputs are committed to ml4t/third-edition-test-data so that downstream
-chapters (Ch11+) can read pre-computed labels/features/predictions without
-re-running the full pipeline.
+生成结果会提交到 ``ml4t/third-edition-test-data``，使第 11 章及后续章节能够直接
+读取预先计算的标签、特征与预测，无需重复运行完整流水线。
 
-Usage:
+用法：
     cd ~/ml4t/third_edition/code
     ML4T_DATA_PATH=~/ml4t/test-data/data \
     uv run python tests/generate_intermediates.py \
         --output ~/ml4t/test-data/intermediates
 
-    # Run only through features (stages 01-03)
+    # 只运行到特征阶段（01-03）
     uv run python tests/generate_intermediates.py \
         --output ~/ml4t/test-data/intermediates \
         --through-stage 3
 
-    # Include DL stages (slow)
+    # 包含深度学习阶段（耗时较长）
     uv run python tests/generate_intermediates.py \
         --output ~/ml4t/test-data/intermediates \
         --through-stage 12 --no-skip-dl
@@ -55,7 +53,7 @@ CASE_STUDIES = [
     "us_equities_panel",
 ]
 
-# Stage patterns to skip when --skip-dl is active (DL/latent/causal are heavy)
+# 启用 --skip-dl 时跳过的阶段模式（DL、latent 与 causal 阶段计算量较大）
 DL_STAGE_PATTERNS = re.compile(
     r"\d{2}_("
     r"dl_|deep_learning|tabular_dl|latent_factors|pca|ipca|cae|sdf|sae|"
@@ -65,11 +63,11 @@ DL_STAGE_PATTERNS = re.compile(
 
 
 # ---------------------------------------------------------------------------
-# Config seeding — replicate conftest.py seeded_output_dir logic
+# 配置播种：复现 conftest.py 中 seeded_output_dir 的逻辑
 # ---------------------------------------------------------------------------
 
-# Per-model-type overrides applied to copied preset YAMLs.
-# Goal: minimal workload that still exercises the training loop + registry.
+# 按模型类型修改复制后的 preset YAML。目标是在覆盖训练循环与 registry 的前提下，
+# 尽量降低计算量。
 _TEST_PRESET_PATCHES: dict[str, dict] = {
     "lgb": {"max_iterations": 2, "checkpoint_interval": 1},
     "lstm": {"n_epochs": 2, "checkpoint_interval": 1},
@@ -89,7 +87,7 @@ _TRIM_FAMILIES = {"linear", "gbm"}
 
 
 def _patch_presets_for_testing(config_dir: Path) -> None:
-    """Patch copied preset YAMLs with reduced-workload values for testing."""
+    """以低计算量参数修改复制后的 preset YAML，供测试使用。"""
     for model_type, overrides in _TEST_PRESET_PATCHES.items():
         model_dir = config_dir / model_type
         if not model_dir.exists():
@@ -104,7 +102,7 @@ def _patch_presets_for_testing(config_dir: Path) -> None:
 
 
 def _trim_label_configs(cs_config_dir: Path) -> None:
-    """Trim label config YAMLs to at most _MAX_CONFIGS_PER_FAMILY for sweep families."""
+    """将扫描模型族的标签配置裁剪到每族不超过 ``_MAX_CONFIGS_PER_FAMILY`` 个。"""
     for label_yaml in cs_config_dir.glob("fwd_*.yaml"):
         data = yaml.safe_load(label_yaml.read_text())
         if data is None or not isinstance(data, dict):
@@ -124,14 +122,14 @@ def _trim_label_configs(cs_config_dir: Path) -> None:
 
 
 def seed_configs(output_dir: Path) -> None:
-    """Copy case study configs and global model presets into output_dir.
+    """把案例配置和全局模型 preset 复制到 ``output_dir``。
 
-    Replicates the logic of conftest.py's seeded_output_dir fixture so that
-    notebooks executed via generate_intermediates.py find patched configs.
+    该函数复现 ``conftest.py`` 中 ``seeded_output_dir`` fixture 的逻辑，使通过
+    ``generate_intermediates.py`` 执行的 notebook 能找到测试版配置。
     """
     cs_root = REPO_ROOT / "case_studies"
 
-    # Copy per-case-study config files (setup.yaml, training menus, backtest presets, etc.)
+    # 复制逐案例配置文件（setup.yaml、训练菜单、回测 preset 等）
     for cs_id in CASE_STUDIES:
         src_config_dir = cs_root / cs_id / "config"
         if not src_config_dir.exists():
@@ -142,8 +140,8 @@ def seed_configs(output_dir: Path) -> None:
         shutil.copytree(src_config_dir, dst_config_dir)
         _trim_label_configs(dst_config_dir)
 
-    # Copy global model presets so load_configs() can find them.
-    # load_configs() resolves presets at {case_dir.parent}/config/{model_type}/*.yaml
+    # 复制全局模型 preset，供 load_configs() 查找。其解析路径为
+    # {case_dir.parent}/config/{model_type}/*.yaml
     global_config_src = cs_root / "config"
     global_config_dst = output_dir / "config"
     if global_config_src.exists() and not global_config_dst.exists():
@@ -154,10 +152,10 @@ def seed_configs(output_dir: Path) -> None:
 
 
 def discover_stages(cs_dir: Path, through_stage: int, skip_dl: bool) -> list[Path]:
-    """Auto-discover pipeline stages in a case study directory.
+    """自动发现案例目录中的流水线阶段。
 
-    Returns sorted list of .py notebook paths up through the specified stage number.
-    Skips DL/latent/causal stages when skip_dl is True.
+    返回排序后的 ``.py`` notebook 路径，阶段编号不超过指定上限。
+    ``skip_dl=True`` 时跳过 DL、latent 和 causal 阶段。
     """
     stages = []
     for notebook in sorted(cs_dir.glob("[0-9][0-9]_*.py")):
@@ -213,11 +211,11 @@ def main():
     output_dir = args.output.expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # Seed configs (setup.yaml, label configs, model presets) into output dir
-    # so notebooks find patched configs when ML4T_OUTPUT_DIR is set.
+    # 将 setup.yaml、标签配置和模型 preset 播种到输出目录，使 notebook 在设置
+    # ML4T_OUTPUT_DIR 后能够找到测试版配置。
     seed_configs(output_dir)
 
-    # Set ML4T_OUTPUT_DIR so all pipeline writes go to our output directory
+    # 设置 ML4T_OUTPUT_DIR，使流水线的所有写入都落到目标输出目录
     os.environ["ML4T_OUTPUT_DIR"] = str(output_dir)
     os.environ["MPLBACKEND"] = "Agg"
     os.environ["PLOTLY_RENDERER"] = "json"
@@ -252,12 +250,12 @@ def main():
             rel_path = notebook.relative_to(REPO_ROOT).with_suffix("")
             overrides = get_overrides(str(rel_path))
 
-            # Skip if overrides say so
+            # 参数覆盖标记跳过时，不执行该阶段
             if overrides.get("skip"):
                 reason = overrides.get("skip_reason", "marked skip")
                 print(f"  {stage}: SKIP ({reason})")
                 results[f"{cs}::{stage}"] = "skipped"
-                # Pipeline stages (01-05) cascade their skip
+                # 流水线前置阶段（01-05）被跳过后，后续阶段也应级联跳过
                 stage_num = int(stage[:2])
                 if stage_num <= 5:
                     cs_failed = True
@@ -289,7 +287,7 @@ def main():
 
     total_elapsed = time.time() - total_start
 
-    # Summary
+    # 汇总结果
     print(f"\n{'=' * 60}")
     print(f"Summary ({total_elapsed:.0f}s total)")
     print(f"{'=' * 60}")
@@ -304,11 +302,11 @@ def main():
             if v == "failed":
                 print(f"  - {k}")
 
-    # Show output size
+    # 显示输出大小
     total_bytes = sum(f.stat().st_size for f in output_dir.rglob("*") if f.is_file())
     print(f"\nOutput: {output_dir} ({total_bytes / 1e6:.1f} MB)")
 
-    # Write metadata for staleness tracking
+    # 写入元数据，用于跟踪中间产物是否陈旧
     metadata = {
         "generated_at": datetime.now(UTC).isoformat(),
         "through_stage": args.through_stage,

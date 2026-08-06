@@ -1,4 +1,4 @@
-"""Shared case-study helpers for latent-factor notebook runs."""
+"""供潜在因子 notebook 运行共用的案例辅助函数。"""
 
 from __future__ import annotations
 
@@ -40,12 +40,11 @@ class LatentFactorCaseStudyContext:
     max_folds: int = 0
 
     def model_kwargs_for_label(self, label: str) -> dict[str, dict[str, Any]]:
-        """Return preset+setup-merged model_kwargs for a specific label.
+        """返回指定标签合并 preset 与 setup 后的 model_kwargs。
 
-        The primary-label kwargs are pre-merged in ``model_kwargs``. Variant
-        labels can declare different preset menus / hyperparameters under
-        ``case_studies/config/{model}/{label}.yaml``, so re-resolve per label
-        and re-apply the global setup overrides.
+        主标签的关键字参数已预先合并到 ``model_kwargs``。变体标签可在
+        ``case_studies/config/{model}/{label}.yaml`` 中声明不同的 preset 菜单
+        或超参数，因此需要逐标签重新解析，并再次应用全局 setup 覆盖项。
         """
         if label == self.primary_label:
             return self.model_kwargs
@@ -169,8 +168,8 @@ def run_case_study_variants(
 
     results: dict[str, dict[str, Any]] = {}
     for variant_label in context.variant_labels:
-        # Skip variants whose training menu has no latent_factors family
-        # (e.g., classification variants that intentionally exclude LF/DL).
+        # 跳过训练菜单中没有 latent_factors 模型族的变体
+        # 例如有意排除 LF/DL 的分类标签变体
         try:
             load_configs(context.case_study_id, variant_label, "latent_factors")
         except ConfigError:
@@ -182,9 +181,8 @@ def run_case_study_variants(
         modeling_dataset = load_modeling_dataset(
             context.case_study_id, variant_label, max_symbols=context.max_symbols
         )
-        # Honour the same max_folds truncation the primary run uses, so a
-        # `max_folds=2` smoke test does not silently retrain variants on the
-        # full split set.
+        # 采用与主运行相同的 max_folds 截断，避免 `max_folds=2` 的 smoke test
+        # 在完整 split 集上静默重训变体
         variant_splits = (
             modeling_dataset.splits[: context.max_folds]
             if context.max_folds
@@ -196,10 +194,9 @@ def run_case_study_variants(
             models=[model_name],
             n_factors=n_factors,
             n_epochs=n_epochs,
-            # Re-resolve per-label preset kwargs: variants can declare
-            # different model menus or hyperparameters under
-            # `case_studies/config/{family}/{label}.yaml`, and reusing the
-            # primary-label kwargs would silently override them.
+            # 逐标签重新解析 preset 参数。变体可在
+            # `case_studies/config/{family}/{label}.yaml` 中声明不同的模型菜单或
+            # 超参数；复用主标签参数会静默覆盖这些设置
             model_kwargs=context.model_kwargs_for_label(variant_label),
             case_study_id=context.case_study_id,
             label_col=variant_label,
@@ -216,9 +213,8 @@ def run_case_study_variants(
             entity_col=modeling_dataset.entity_cols[0]
             if modeling_dataset.entity_cols
             else "symbol",
-            # Forward macro_panel so SDF variants train with macro inputs;
-            # without this the variant SDF runs would silently degrade to a
-            # macro-less fit while the primary uses the full panel.
+            # 传入 macro_panel，使 SDF 变体使用宏观输入训练；否则主标签使用完整
+            # panel，而变体 SDF 会静默退化为不含宏观变量的拟合
             macro_panel=context.macro_panel,
             persistent_entities=context.persistent_entities,
         )

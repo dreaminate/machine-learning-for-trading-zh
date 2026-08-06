@@ -1,19 +1,17 @@
 #!/usr/bin/env python3
-"""Download pre-computed model artifacts from GitHub releases.
+"""从 GitHub Release 下载预计算模型文件。
 
-These artifacts contain registry databases, model predictions, and backtest
-results that allow readers to run strategy notebooks (Ch16-20) and insight
-notebooks (Ch11-15) without first training all models.
+文件包括 registry 数据库、模型预测和回测结果。读者无需先训练全部模型，即可运行
+第 16-20 章策略 notebook 和第 11-15 章分析 notebook。
 
-The artifacts are published as a GitHub release asset and are added as the
-case-study chapters roll out; until that release lands, the notebooks still
-run end to end from scratch (the artifacts only skip retraining).
+这些文件随案例章节发布，作为 GitHub Release asset 提供。在对应 Release 发布前，
+notebook 仍可从头完整运行；预计算文件只用于跳过重复训练。
 
-Usage:
-    python scripts/download_artifacts.py                    # all case studies
-    python scripts/download_artifacts.py --cs etfs          # single case study
-    python scripts/download_artifacts.py --cs etfs --force  # re-download
-    python scripts/download_artifacts.py --list             # show available
+用法：
+    python scripts/download_artifacts.py                    # 全部案例研究
+    python scripts/download_artifacts.py --cs etfs          # 单个案例研究
+    python scripts/download_artifacts.py --cs etfs --force  # 强制重新下载
+    python scripts/download_artifacts.py --list             # 列出可用文件
 """
 
 import argparse
@@ -27,7 +25,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# GitHub release configuration
+# GitHub Release 配置
 GITHUB_REPO = "stefan-jansen/machine-learning-for-trading"
 RELEASE_TAG = "v3.0.0-artifacts"
 BASE_URL = f"https://github.com/{GITHUB_REPO}/releases/download/{RELEASE_TAG}"
@@ -54,7 +52,7 @@ RELEASE_HINT = (
 
 
 def _get_github_token() -> str | None:
-    """Get GitHub token from env or gh CLI."""
+    """从环境变量或 gh CLI 获取 GitHub token。"""
     token = os.environ.get("GITHUB_TOKEN")
     if token:
         return token
@@ -66,7 +64,7 @@ def _get_github_token() -> str | None:
 
 
 def _download_with_gh(asset_name: str, dest: Path, desc: str) -> bool:
-    """Download using gh CLI (handles auth automatically)."""
+    """使用 gh CLI 下载，由 gh 自动处理认证。"""
     dest.parent.mkdir(parents=True, exist_ok=True)
     try:
         subprocess.run(
@@ -98,7 +96,7 @@ def _download_with_gh(asset_name: str, dest: Path, desc: str) -> bool:
 
 
 def download_file(url: str, dest: Path, desc: str) -> bool:
-    """Download a file with progress reporting. Uses token auth if available."""
+    """下载文件并报告进度；可用时使用 token 认证。"""
     token = _get_github_token()
     try:
         req = urllib.request.Request(url)
@@ -143,7 +141,7 @@ def download_file(url: str, dest: Path, desc: str) -> bool:
 
 
 def extract_tarball(tarball: Path, extract_to: Path) -> int:
-    """Extract tarball and return number of files extracted."""
+    """解压 tarball，并返回解出的文件数量。"""
     count = 0
     with tarfile.open(tarball, "r:gz") as tar:
         tar.extractall(path=extract_to, filter="data")
@@ -152,13 +150,13 @@ def extract_tarball(tarball: Path, extract_to: Path) -> int:
 
 
 def has_artifacts(cs_id: str) -> bool:
-    """Check if a case study already has artifacts."""
+    """检查案例研究是否已有预计算文件。"""
     cs_dir = REPO_ROOT / "case_studies" / cs_id / "run_log"
     return (cs_dir / "registry.db").exists()
 
 
 def download_case_study(cs_id: str, force: bool = False) -> bool:
-    """Download and extract artifacts for one case study."""
+    """下载并解压单个案例研究的预计算文件。"""
     if has_artifacts(cs_id) and not force:
         print(f"  {cs_id}: already has artifacts (use --force to re-download)")
         return True
@@ -174,7 +172,7 @@ def download_case_study(cs_id: str, force: bool = False) -> bool:
     n = extract_tarball(tmp_path, REPO_ROOT)
     print(f"{n} files")
 
-    # Clean up tarball
+        # 清理 tarball
     tmp_path.unlink()
     return True
 
@@ -197,7 +195,7 @@ def main():
 
     cs_list = [args.cs] if args.cs else CASE_STUDIES
 
-    # Validate
+    # 校验参数
     for cs in cs_list:
         if cs not in CASE_STUDIES:
             print(f"Unknown case study: {cs}")
@@ -207,7 +205,7 @@ def main():
     print(f"Downloading artifacts for {len(cs_list)} case study(ies)")
     print(f"Source: {BASE_URL}\n")
 
-    # Ensure cache dir
+    # 确保缓存目录存在
     (REPO_ROOT / ".cache").mkdir(exist_ok=True)
 
     success = 0
@@ -215,7 +213,7 @@ def main():
         if download_case_study(cs_id, force=args.force):
             success += 1
 
-    # Clean up cache dir
+        # 清理缓存目录
     cache = REPO_ROOT / ".cache"
     if cache.exists() and not any(cache.iterdir()):
         cache.rmdir()

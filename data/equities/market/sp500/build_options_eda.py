@@ -1,14 +1,13 @@
-"""Build ``sp500/options_eda/year=YYYY.parquet`` — source files for the
-Chapter 2 option-chain, Greeks, continuous-maturity, and Chapter 8
-cross-instrument feature notebooks.
+"""构建 ``sp500/options_eda/year=YYYY.parquet`` 源文件。
 
-- Symbols: AAPL, MSFT, GOOGL, AMZN, JPM, BA, XOM, KO (8 S&P 500
-  constituents across sectors and IV regimes)
-- Dates: 2019-2020, partitioned by year so readers can download one year
-  at a time
-- Schema: full raw AlgoSeek option chain (all Greeks + IV diagnostics)
+该数据供第 2 章的期权链、Greeks、连续期限分析，以及第 8 章的跨资产特征 notebook 使用。
 
-Run from repo root:
+- 标的：AAPL、MSFT、GOOGL、AMZN、JPM、BA、XOM、KO，共 8 只 S&P 500
+  成分股，覆盖不同板块和 IV 状态；
+- 日期：2019-2020 年，按年分区，读者可逐年下载；
+- Schema：完整的 AlgoSeek 原始期权链，包含全部 Greeks 与 IV 诊断字段。
+
+从仓库根目录运行：
 
     uv run python data/equities/market/sp500/build_options_eda.py
 """

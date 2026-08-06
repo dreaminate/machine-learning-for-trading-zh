@@ -1,19 +1,17 @@
 #!/usr/bin/env python3
-"""
-Download NASDAQ ITCH sample data for market microstructure analysis.
+"""下载用于市场微观结构分析的 NASDAQ ITCH 样本数据。
 
-Downloads tick-level order book data from NASDAQ's public server.
-Files are ~4-6 GB compressed each.
+脚本从 NASDAQ 公共服务器下载 tick 级订单簿数据，每个压缩文件约 4-6 GB。
 
-No API key required - data is freely available from:
+数据可免费获取，无需 API key：
 https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/
 
-Usage:
-    python scripts/download_itch_sample.py --list      # List available files
-    python scripts/download_itch_sample.py             # Download default (2020-01-30)
-    python scripts/download_itch_sample.py --date 01302019  # Download specific date
+用法：
+    python scripts/download_itch_sample.py --list      # 列出可用文件
+    python scripts/download_itch_sample.py             # 下载默认日期 2020-01-30
+    python scripts/download_itch_sample.py --date 01302019  # 下载指定日期
 
-Note: Files are 4-6 GB each and require parsing (see Chapter 4 notebooks).
+说明：每个文件约 4-6 GB，下载后还需解析；参见第 4 章 notebook。
 """
 
 import argparse
@@ -60,10 +58,10 @@ def main():
     print("   Requires parsing before use (see Chapter 4 notebooks)")
     print()
 
-    # Initialize provider
+    # 初始化 provider
     provider = ITCHSampleProvider(download_path=output_dir)
 
-    # List available files
+    # 列出可用文件
     if args.list:
         print("Available sample files:")
         print()
@@ -80,7 +78,7 @@ def main():
     print(f"File: {args.date}.NASDAQ_ITCH50.gz")
     print()
 
-    # Download
+    # 下载数据
     print(f"Downloading ITCH sample for {args.date}...")
     print("(This may take 30-60 minutes depending on connection speed)")
     print()

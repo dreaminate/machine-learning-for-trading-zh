@@ -1,13 +1,11 @@
-"""Gate: a committed notebook must be its current .py executed in production.
+"""门禁：已提交 notebook 必须由当前 ``.py`` 源文件按生产参数执行得到。
 
-Stamped notebooks carry ``metadata.ml4t_provenance`` recording the git blob of the
-paired ``.py`` they were executed from and whether the run used production
-parameters. This test fails if any *stamped* notebook is stale (its ``.py`` changed
-since execution) or was committed from a TEST-mode run.
+已盖 stamp 的 notebook 在 ``metadata.ml4t_provenance`` 中记录配对 ``.py`` 的 git
+blob，以及运行是否使用生产参数。如果任一已盖 stamp 的 notebook 已过期（执行后
+``.py`` 又发生变化），或来自 TEST 模式运行，本测试就会失败。
 
-Unstamped notebooks are not failed here (adoption is gradual — stamp notebooks as
-they are re-run through the canonical path). See
-``scripts/notebook_provenance.py`` for the stamp/check tool. To stamp::
+未盖 stamp 的 notebook 暂不判定失败，因为该机制逐步采用；notebook 通过规范路径
+重新运行后再补 stamp。stamp 与检查工具见 ``scripts/notebook_provenance.py``。盖章命令：
 
     uv run python scripts/notebook_provenance.py stamp <nb.ipynb> --executor <env>
 """

@@ -14,58 +14,57 @@
 # ---
 
 # %% [markdown]
-# # pandas vs Polars: DataFrame Library Benchmark
+# # pandas 与 Polars：DataFrame 库基准测试
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# **Purpose**: Compare pandas and Polars for financial data operations typical in
-# ML for trading pipelines. This run measures the pinned environment (pandas
-# 2.3.3, Polars 1.41+); the version-detection cell below reports whether the
-# pandas-3.0 performance features (Copy-on-Write, PyArrow strings) are active.
+# **目的**：比较 pandas 与 Polars 在量化机器学习管线常见金融数据操作上的性能。
+# 本次测试针对锁定的运行环境（pandas 2.3.3、Polars 1.41+）；下方版本检测单元会
+# 说明 pandas 3.0 的性能特性（Copy-on-Write、PyArrow string）是否启用。
 #
-# **Learning Objectives**:
-# - Understand performance characteristics of each library for different operations
-# - Know when to use pandas vs Polars based on operation type and data scale
-# - Recognize what pandas 3.0's Copy-on-Write and PyArrow strings change, and
-#   detect whether the running pandas has them enabled
-# - Measure memory efficiency for large financial datasets
+# **学习目标**：
+# - 理解两个库在不同操作上的性能特征；
+# - 根据操作类型和数据规模选择 pandas 或 Polars；
+# - 理解 pandas 3.0 的 Copy-on-Write 与 PyArrow string 带来的变化，并判断当前
+#   pandas 是否启用这些特性；
+# - 测量大规模金融数据集的内存效率。
 #
-# **Book Reference**: Chapter 2, Section 2.4 (Storing Data) — engine choice
-# trade-offs alongside file and database benchmarks.
+# **对应章节**：第 2 章 §2.4（数据存储），结合文件与数据库基准结果讨论 DataFrame
+# 引擎的选型取舍。
 #
-# **Prerequisites**: Familiarity with pandas/Polars basics; existing storage benchmarks.
+# **前置知识**：pandas/Polars 基础，以及前述存储基准测试。
 #
-# ## Key Categories Tested
+# ## 测试类别
 #
-# | Category | Operations | Financial Use Case |
-# |----------|-----------|-------------------|
-# | A: Rolling | SMA, EMA, rolling std, Sharpe | Time-series features |
-# | B: GroupBy | OHLCV resampling, cross-sectional stats | Bar construction |
-# | C: Window | Z-scores, percentile ranks, lags | Normalized features |
-# | D: Filtering | Multi-condition predicates | Options chain filtering |
-# | E: Joins | ASOF (trade-quote), anti-joins | Tick data matching |
-# | F: Lazy/Streaming | Parquet scan, predicate pushdown | Large file processing |
-# | G: Memory | Peak usage, allocation patterns | Resource constraints |
-# | H: Strings | Contains, extract, replace | Ticker manipulation |
+# | 类别 | 操作 | 金融应用场景 |
+# |------|------|--------------|
+# | A：Rolling | SMA、EMA、rolling std、Sharpe | 时间序列特征 |
+# | B：GroupBy | OHLCV 重采样、截面统计 | bar 构建 |
+# | C：Window | Z-score、分位数排名、滞后项 | 标准化特征 |
+# | D：Filtering | 多条件谓词 | 期权链筛选 |
+# | E：Join | ASOF（成交与报价）、anti-join | 逐笔数据匹配 |
+# | F：Lazy/Streaming | Parquet scan、predicate pushdown | 大文件处理 |
+# | G：Memory | 峰值用量、内存分配模式 | 资源约束分析 |
+# | H：String | contains、extract、replace | 标的代码处理 |
 #
-# ## Quick Start
+# ## 快速开始
 #
 # ```bash
-# # Development (S scale)
+# # 开发测试（S 规模）
 # BENCHMARK_SCALE=S docker compose run --rm ml4t python 02_financial_data_universe/22_pandas_polars_benchmark.py
 #
-# # Standard benchmark (L scale)
+# # 标准基准测试（L 规模）
 # BENCHMARK_SCALE=L docker compose run --rm ml4t python 02_financial_data_universe/22_pandas_polars_benchmark.py
 #
-# # Scale test (XL scale)
+# # 扩展性测试（XL 规模）
 # BENCHMARK_SCALE=XL docker compose run --rm ml4t python 02_financial_data_universe/22_pandas_polars_benchmark.py
 # ```
 
 # %% [markdown]
-# ## Setup and Version Detection
+# ## 环境准备与版本检测
 
 # %%
-"""Pandas vs Polars Benchmark — systematic performance comparison across financial data operations."""
+"""系统比较 pandas 与 Polars 在金融数据操作上的性能。"""
 
 import gc
 import warnings
@@ -98,24 +97,23 @@ warnings.filterwarnings("ignore")
 
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产规模默认值；CI 通过 Papermill 注入覆盖参数。
 SEED = 42
 
 # %%
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ### Version and Feature Detection
+# ### 版本与特性检测
 #
-# pandas 3.0 introduces changes that affect performance, and the cell below
-# reports whether the *installed* pandas has them turned on (this pinned run is
-# pandas 2.3.3, so they are not):
-# - **Copy-on-Write (CoW)**: default in 3.0 — internal views with copy-on-modify semantics
-# - **PyArrow-backed strings**: default string dtype in 3.0 — better memory and string operations
-# - **New `pd.col()` API**: cleaner column references in assign/groupby
+# pandas 3.0 引入了多项影响性能的变化。下面的单元检查当前安装版本是否启用这些特性；
+# 锁定环境使用 pandas 2.3.3，因此默认未启用：
+# - **Copy-on-Write（CoW）**：3.0 中默认启用，内部 view 采用修改时复制语义；
+# - **PyArrow 后端 string**：3.0 的默认字符串 dtype，可改善内存占用和字符串操作；
+# - **新的 `pd.col()` API**：在 assign/groupby 中提供更清晰的列引用方式。
 
 # %%
-# Version detection
+# 检测版本。
 PANDAS_VERSION = pd.__version__
 POLARS_VERSION = pl.__version__
 
@@ -125,17 +123,17 @@ print("=" * 70)
 print(f"\npandas version: {PANDAS_VERSION}")
 print(f"Polars version: {POLARS_VERSION}")
 
-# pandas 3.0 feature detection
+# 检测 pandas 3.0 特性。
 PANDAS_MAJOR = int(PANDAS_VERSION.split(".")[0])
 IS_PANDAS_3 = PANDAS_MAJOR >= 3
 
-# Check Copy-on-Write status (enabled by default in pandas 3.0)
+# 检查 Copy-on-Write 状态；pandas 3.0 默认启用。
 try:
     COW_ENABLED = pd.options.mode.copy_on_write
 except AttributeError:
     COW_ENABLED = False
 
-# Check for PyArrow string dtype (default in pandas 3.0)
+# 检查 PyArrow string dtype；pandas 3.0 默认采用该 dtype。
 try:
     test_series = pd.Series(["test"])
     PYARROW_STRINGS = "pyarrow" in str(test_series.dtype) or test_series.dtype == "string"
@@ -146,7 +144,7 @@ print("\npandas 3.0 features:")
 print(f"  Copy-on-Write: {'enabled' if COW_ENABLED else 'disabled'}")
 print(f"  PyArrow strings: {'yes' if PYARROW_STRINGS else 'no'}")
 
-# Configure Polars streaming (opt-in to new engine in 1.37+)
+# 配置 Polars streaming；1.37 及以上版本需要显式启用新引擎。
 POLARS_STREAMING = False
 try:
     pl.Config.set_engine_affinity(engine="streaming")
@@ -156,10 +154,9 @@ except Exception:
     print("\nPolars streaming engine: not available (requires 1.37+)")
 
 # %% [markdown]
-# ## Data Generation
+# ## 生成测试数据
 #
-# We use the same synthetic OHLCV and tick data generators as the storage benchmarks
-# to ensure comparable results across all benchmarks.
+# 使用与存储基准测试相同的合成 OHLCV 和逐笔数据生成器，使各组结果保持可比。
 
 # %%
 scale_cfg = get_scale_config(ACTIVE_SCALE)
@@ -168,18 +165,18 @@ print(f"OHLCV: {N_SYMBOLS} symbols × {N_ROWS_PER_SYMBOL:,} rows/symbol")
 
 print("\n=== Generating synthetic data ===\n")
 
-# Generate OHLCV data (Polars native)
+# 生成 Polars 原生 OHLCV 数据。
 ohlcv_pl = generate_ohlcv_data(n_symbols=N_SYMBOLS, n_rows=N_ROWS_PER_SYMBOL)
 total_rows = len(ohlcv_pl)
 print(f"OHLCV: {total_rows:,} rows ({estimate_memory_mb(ohlcv_pl):.1f} MB)")
 
-# Convert to pandas (triggers CoW in pandas 3.0)
+# 转换为 pandas；在 pandas 3.0 中会触发 CoW 语义。
 ohlcv_pd = ohlcv_pl.to_pandas()
 print(f"pandas memory: {ohlcv_pd.memory_usage(deep=True).sum() / 1e6:.1f} MB")
 
-# Generate tick data for join benchmarks
+# 生成 Join 基准测试所需的逐笔数据。
 trades_pl, quotes_pl = generate_tick_data(
-    n_symbols=min(N_SYMBOLS, 50),  # Limit symbols for tick data
+    n_symbols=min(N_SYMBOLS, 50),  # 将逐笔数据的标的数量限制在 50 个以内。
     seed=42,
 )
 n_trades = len(trades_pl)
@@ -187,44 +184,44 @@ n_quotes = len(quotes_pl)
 print(f"Trades: {n_trades:,} rows")
 print(f"Quotes: {n_quotes:,} rows")
 
-# Convert tick data to pandas
+# 将逐笔数据转换为 pandas。
 trades_pd = trades_pl.to_pandas()
 quotes_pd = quotes_pl.to_pandas()
 
-# Store results
+# 保存测试结果。
 results = []
 
 
 # %% [markdown]
-# ## Helper Functions
+# ## 辅助函数
 #
-# Force materialization to ensure fair timing comparisons. Both libraries
-# use lazy evaluation in some contexts (Polars explicitly, pandas via CoW).
+# 强制物化结果，保证计时口径一致。两个库在部分场景中都会延迟实际计算：Polars
+# 显式采用 lazy evaluation，pandas 则可能通过 CoW 延后复制。
 
 
 # %%
 def force_eval_pandas(df: pd.DataFrame) -> None:
-    """Force pandas DataFrame evaluation by touching all data."""
-    # Numeric columns: sum
+    """访问全部数据，强制 pandas DataFrame 完成计算。"""
+    # 对数值列求和。
     numeric_cols = df.select_dtypes(include=[np.number]).columns
     if len(numeric_cols) > 0:
         _ = df[numeric_cols].sum().sum()
-    # String columns: length (only actual string types)
+    # 对实际字符串列计算长度。
     str_cols = df.select_dtypes(include=["object", "string"]).columns
-    for col in str_cols[:2]:  # Limit to avoid slow string ops
+    for col in str_cols[:2]:  # 限制列数，避免字符串操作主导计时。
         try:
             if df[col].dtype == "object" or "string" in str(df[col].dtype):
                 _ = df[col].astype(str).str.len().sum()
         except Exception:
-            pass  # Skip if not actually string-like
+            pass  # 实际类型不支持字符串操作时跳过。
 
 
 # %%
 def force_eval_polars(df: pl.DataFrame | pl.LazyFrame) -> pl.DataFrame:
-    """Force Polars DataFrame evaluation."""
+    """强制 Polars DataFrame 完成计算。"""
     if isinstance(df, pl.LazyFrame):
         df = df.collect()
-    # Touch numeric columns
+    # 访问数值列。
     numeric_cols = [c for c in df.columns if df[c].dtype in (pl.Float64, pl.Int64)]
     if numeric_cols:
         _ = df.select([pl.col(c).sum() for c in numeric_cols[:5]]).to_dict()
@@ -232,8 +229,8 @@ def force_eval_polars(df: pl.DataFrame | pl.LazyFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### Benchmark Runner
-# Time an operation on both libraries and collect results.
+# ### 基准测试执行器
+# 对两个库的同一操作计时并汇总结果。
 
 
 # %%
@@ -244,19 +241,19 @@ def benchmark_operation(
     polars_func,
     n_runs: int = TIMING_RUNS,
 ) -> dict:
-    """Benchmark an operation on both libraries.
+    """比较同一操作在两个库中的执行性能。
 
-    Returns dict with timing results for both libraries.
+    返回包含两个库计时结果的字典。
     """
-    # pandas benchmark
+    # pandas 基准测试。
     gc.collect()
     pd_time, pd_result = time_operation(pandas_func, n_runs=n_runs)
 
-    # Polars benchmark
+    # Polars 基准测试。
     gc.collect()
     pl_time, pl_result = time_operation(polars_func, n_runs=n_runs)
 
-    # Calculate speedup
+    # 计算 Polars 相对 pandas 的加速倍数。
     speedup = pd_time / pl_time if pl_time > 0 else float("inf")
 
     result = {
@@ -273,10 +270,10 @@ def benchmark_operation(
 
 
 # %% [markdown]
-# ## Category A: Rolling Calculations
+# ## A 类：Rolling 计算
 #
-# Rolling window operations are fundamental to time-series feature engineering.
-# We test single-window, multi-horizon, and compound calculations (Sharpe ratio).
+# rolling window 是时间序列特征工程的基础操作。本节测试单窗口、多周期以及 Sharpe
+# ratio 等复合计算。
 
 # %%
 print("\n" + "=" * 70)
@@ -286,21 +283,21 @@ print("=" * 70)
 rolling_results = []
 
 # %% [markdown]
-# ### A1: Simple Rolling Mean (20-day SMA)
+# ### A1：简单 Rolling Mean（20 日 SMA）
 #
-# Basic moving average - the foundation of many trading signals.
+# 移动平均线是许多交易信号的基础。
 
 
 # %%
 def pd_rolling_mean():
     result = ohlcv_pd.groupby("symbol")["close"].rolling(20).mean().reset_index(drop=True)
-    _ = result.sum()  # Force evaluation
+    _ = result.sum()  # 强制执行计算。
     return result
 
 
 # %%
 def pl_rolling_mean():
-    """Compute 20-day rolling mean per symbol using Polars window expressions."""
+    """使用 Polars window expression 计算各标的 20 日 rolling mean。"""
     result = ohlcv_pl.with_columns(pl.col("close").rolling_mean(20).over("symbol").alias("sma_20"))
     _ = result.select(pl.col("sma_20").sum()).item()
     return result
@@ -310,9 +307,9 @@ r = benchmark_operation("rolling_mean_20", "A_rolling", pd_rolling_mean, pl_roll
 rolling_results.append(r)
 
 # %% [markdown]
-# ### A2: Rolling Standard Deviation (Volatility)
+# ### A2：Rolling Standard Deviation（波动率）
 #
-# Volatility estimation - critical for risk management and signal normalization.
+# 波动率估计是风险管理和信号标准化的核心环节。
 
 
 # %%
@@ -324,7 +321,7 @@ def pd_rolling_std():
 
 # %%
 def pl_rolling_std():
-    """Compute 20-day rolling standard deviation per symbol for volatility estimation."""
+    """使用 Polars 计算各标的 20 日 rolling standard deviation。"""
     result = ohlcv_pl.with_columns(pl.col("close").rolling_std(20).over("symbol").alias("vol_20"))
     _ = result.select(pl.col("vol_20").sum()).item()
     return result
@@ -334,10 +331,9 @@ r = benchmark_operation("rolling_std_20", "A_rolling", pd_rolling_std, pl_rollin
 rolling_results.append(r)
 
 # %% [markdown]
-# ### A3: Multi-Horizon Rolling (1, 5, 21, 63, 126, 252 days)
+# ### A3：多周期 Rolling（1、5、21、63、126、252 日）
 #
-# Real feature engineering requires multiple lookback windows simultaneously.
-# This tests the ability to compute many windows in a single pass.
+# 实际特征工程往往需要同时计算多个回看窗口。本项测试比较单次处理多个窗口的能力。
 
 # %%
 HORIZONS = [1, 5, 21, 63, 126, 252]
@@ -353,8 +349,8 @@ def pd_multi_horizon():
 
 # %%
 def pl_multi_horizon():
-    """Compute returns at six horizons in a single with_columns call using Polars expressions."""
-    # Polars: all horizons in single with_columns call
+    """通过一次 `with_columns` 调用计算六个周期的收益率。"""
+    # Polars 可在一次 `with_columns` 调用中计算全部周期。
     result = ohlcv_pl.with_columns(
         [pl.col("close").pct_change(h).over("symbol").alias(f"ret_{h}") for h in HORIZONS]
     )
@@ -366,9 +362,9 @@ r = benchmark_operation("multi_horizon_returns", "A_rolling", pd_multi_horizon, 
 rolling_results.append(r)
 
 # %% [markdown]
-# ### A4: Rolling Sharpe Ratio
+# ### A4：滚动 Sharpe Ratio
 #
-# Compound calculation: rolling mean / rolling std. Tests chained operations.
+# 复合计算：rolling mean 除以 rolling std，用于测试链式操作。
 
 
 # %%
@@ -382,7 +378,7 @@ def pd_rolling_sharpe():
 
 # %%
 def pl_rolling_sharpe():
-    """Compute 63-day rolling Sharpe ratio via chained Polars window expressions."""
+    """通过链式 Polars window expression 计算 63 日 rolling Sharpe ratio。"""
     result = ohlcv_pl.with_columns(
         pl.col("close").pct_change().over("symbol").alias("returns")
     ).with_columns(
@@ -401,9 +397,9 @@ r = benchmark_operation("rolling_sharpe_63", "A_rolling", pd_rolling_sharpe, pl_
 rolling_results.append(r)
 
 # %% [markdown]
-# ### A5: Exponential Moving Average
+# ### A5：指数移动平均
 #
-# EMA with span=20 - popular for trend-following signals.
+# span=20 的 EMA，常用于趋势跟踪信号。
 
 
 # %%
@@ -417,7 +413,7 @@ def pd_ewm():
 
 # %%
 def pl_ewm():
-    """Compute exponential moving average (span=20) per symbol using Polars ewm_mean."""
+    """使用 Polars `ewm_mean` 计算各标的 span=20 指数移动平均。"""
     result = ohlcv_pl.with_columns(
         pl.col("close").ewm_mean(span=20, adjust=False).over("symbol").alias("ema_20")
     )
@@ -431,9 +427,9 @@ rolling_results.append(r)
 results.extend(rolling_results)
 
 # %% [markdown]
-# ## Category B: GroupBy Aggregations
+# ## B 类：GroupBy 聚合
 #
-# GroupBy operations are essential for cross-sectional analysis and resampling.
+# GroupBy 是截面分析和重采样的基础操作。
 
 # %%
 print("\n" + "=" * 70)
@@ -443,9 +439,9 @@ print("=" * 70)
 groupby_results = []
 
 # %% [markdown]
-# ### B1: OHLCV Resampling (1-min to daily)
+# ### B1：OHLCV 重采样（1 分钟频率转日频）
 #
-# Aggregate minute bars to daily bars - common in bar construction pipelines.
+# 将分钟 bar 聚合为日频 bar，是 bar 构建管线中的常见操作。
 
 
 # %%
@@ -469,7 +465,7 @@ def pd_resample():
 
 # %%
 def pl_resample():
-    """Resample OHLCV to daily bars using Polars group_by with first/last/min/max/sum aggregations."""
+    """使用 Polars `group_by` 与 first/last/min/max/sum 将 OHLCV 重采样为日频 bar。"""
     result = ohlcv_pl.group_by([pl.col("timestamp").dt.date().alias("timestamp"), "symbol"]).agg(
         [
             pl.col("open").first(),
@@ -487,9 +483,9 @@ r = benchmark_operation("ohlcv_resample_daily", "B_groupby", pd_resample, pl_res
 groupby_results.append(r)
 
 # %% [markdown]
-# ### B2: Cross-Sectional Statistics by Date
+# ### B2：按日期计算截面统计量
 #
-# Compute market-wide statistics for each timestamp.
+# 计算每个时间戳对应的全市场统计量。
 
 
 # %%
@@ -506,7 +502,7 @@ def pd_cross_sectional():
 
 # %%
 def pl_cross_sectional():
-    """Compute cross-sectional statistics (mean, std, min, max) per timestamp using Polars."""
+    """使用 Polars 计算各时间戳的截面 mean、std、min 与 max。"""
     result = ohlcv_pl.group_by("timestamp").agg(
         [
             pl.col("close").mean().alias("close_mean"),
@@ -527,9 +523,9 @@ r = benchmark_operation(
 groupby_results.append(r)
 
 # %% [markdown]
-# ### B3: Symbol-Level Statistics
+# ### B3：标的层面统计量
 #
-# Per-symbol summary statistics across all time periods.
+# 计算各标的覆盖完整时间区间的汇总统计量。
 
 
 # %%
@@ -548,7 +544,7 @@ def pd_symbol_stats():
 
 # %%
 def pl_symbol_stats():
-    """Compute per-symbol summary statistics (close, volume, high, low) using Polars group_by."""
+    """使用 Polars `group_by` 计算各标的 close、volume、high 与 low 汇总统计量。"""
     result = ohlcv_pl.group_by("symbol").agg(
         [
             pl.col("close").mean().alias("close_mean"),
@@ -572,10 +568,9 @@ groupby_results.append(r)
 results.extend(groupby_results)
 
 # %% [markdown]
-# ## Category C: Window Functions
+# ## C 类：Window Function
 #
-# Window functions compute values relative to other rows in a group.
-# These are essential for cross-sectional normalization.
+# window function 根据同组其他记录计算当前值，是截面标准化的基础工具。
 
 # %%
 print("\n" + "=" * 70)
@@ -585,9 +580,9 @@ print("=" * 70)
 window_results = []
 
 # %% [markdown]
-# ### C1: Cross-Sectional Z-Score
+# ### C1：截面 Z-score
 #
-# Normalize returns relative to cross-section at each timestamp.
+# 在每个时间戳的截面内对收益率进行标准化。
 
 
 # %%
@@ -602,7 +597,7 @@ def pd_zscore():
 
 # %%
 def pl_zscore():
-    """Compute cross-sectional z-score of returns at each timestamp using Polars .over() windows."""
+    """使用 Polars `.over()` window 计算各时间戳的收益率截面 Z-score。"""
     result = ohlcv_pl.with_columns(
         pl.col("close").pct_change().over("symbol").alias("returns")
     ).with_columns(
@@ -619,9 +614,9 @@ r = benchmark_operation("cross_sectional_zscore", "C_window", pd_zscore, pl_zsco
 window_results.append(r)
 
 # %% [markdown]
-# ### C2: Percentile Rank
+# ### C2：分位数排名
 #
-# Rank each symbol's return within the cross-section.
+# 对各标的收益率在同一时点截面内进行排名。
 
 
 # %%
@@ -635,7 +630,7 @@ def pd_rank():
 
 # %%
 def pl_rank():
-    """Compute percentile rank of returns within each timestamp cross-section using Polars."""
+    """使用 Polars 计算收益率在各时间戳截面内的分位数排名。"""
     result = (
         ohlcv_pl.with_columns(pl.col("close").pct_change().over("symbol").alias("returns"))
         .with_columns(pl.col("returns").rank().over("timestamp").alias("rank_raw"))
@@ -651,9 +646,9 @@ r = benchmark_operation("percentile_rank", "C_window", pd_rank, pl_rank)
 window_results.append(r)
 
 # %% [markdown]
-# ### C3: Lagged Values
+# ### C3：滞后值
 #
-# Create multiple lag columns (1, 5, 21 days) - common for autoregressive features.
+# 创建 1、5、21 日滞后列，供自回归特征使用。
 
 # %%
 LAGS = [1, 5, 21]
@@ -669,7 +664,7 @@ def pd_lags():
 
 # %%
 def pl_lags():
-    """Create multiple lag columns (1, 5, 21 days) per symbol using Polars shift with .over()."""
+    """使用 Polars `shift` 与 `.over()` 创建各标的 1、5、21 日滞后列。"""
     result = ohlcv_pl.with_columns(
         [pl.col("close").shift(lag).over("symbol").alias(f"close_lag_{lag}") for lag in LAGS]
     )
@@ -683,10 +678,9 @@ window_results.append(r)
 results.extend(window_results)
 
 # %% [markdown]
-# ## Category D: Filtering
+# ## D 类：Filtering
 #
-# Filter operations select subsets of data based on conditions.
-# Complex predicates are common in options chain processing.
+# filtering 根据条件选择数据子集；期权链处理经常涉及复杂谓词。
 
 # %%
 print("\n" + "=" * 70)
@@ -696,10 +690,10 @@ print("=" * 70)
 filter_results = []
 
 # %% [markdown]
-# ### D1: Simple Price Filter
+# ### D1：简单价格筛选
 
 # %%
-# Precompute price threshold (median)
+# 预先计算价格阈值，即中位数。
 price_threshold = float(ohlcv_pl.select(pl.col("close").median()).item())
 
 
@@ -711,7 +705,7 @@ def pd_simple_filter():
 
 # %%
 def pl_simple_filter():
-    """Filter rows where close exceeds median price threshold using Polars filter."""
+    """使用 Polars `filter` 筛选 close 高于价格中位数的记录。"""
     result = ohlcv_pl.filter(pl.col("close") > price_threshold)
     force_eval_polars(result)
     return result
@@ -721,12 +715,12 @@ r = benchmark_operation("simple_filter", "D_filter", pd_simple_filter, pl_simple
 filter_results.append(r)
 
 # %% [markdown]
-# ### D2: Multi-Condition Filter
+# ### D2：多条件筛选
 #
-# Combine price, volume, and symbol conditions.
+# 组合价格、成交量和标的条件。
 
 # %%
-# Get list of symbols for filtering
+# 取得筛选所需的标的列表。
 symbol_list = ohlcv_pl.select("symbol").unique().head(N_SYMBOLS // 2)["symbol"].to_list()
 volume_threshold = float(ohlcv_pl.select(pl.col("volume").median()).item())
 
@@ -743,7 +737,7 @@ def pd_multi_filter():
 
 # %%
 def pl_multi_filter():
-    """Apply compound filter on price, volume, and symbol membership using Polars boolean expressions."""
+    """使用 Polars 布尔表达式组合价格、成交量与标的集合条件。"""
     result = ohlcv_pl.filter(
         (pl.col("close") > price_threshold)
         & (pl.col("volume") > volume_threshold)
@@ -757,14 +751,14 @@ r = benchmark_operation("multi_condition_filter", "D_filter", pd_multi_filter, p
 filter_results.append(r)
 
 # %% [markdown]
-# ### D3: Range Filter (Options-Style)
+# ### D3：区间筛选（期权场景）
 #
-# Simulate filtering an options chain by moneyness and expiry.
+# 模拟按照价内外程度与到期日筛选期权链。
 
 
 # %%
 def pd_range_filter():
-    # Simulate: price between 95-105% of reference, volume in range
+    # 模拟条件：价格位于参考价的 95%–105%，成交量处于指定区间。
     ref_price = price_threshold
     result = ohlcv_pd[
         (ohlcv_pd["close"] >= ref_price * 0.95)
@@ -778,7 +772,7 @@ def pd_range_filter():
 
 # %%
 def pl_range_filter():
-    """Filter by price and volume ranges using Polars is_between for options-style moneyness bands."""
+    """使用 Polars `is_between` 按价格与成交量区间模拟期权价内外筛选。"""
     ref_price = price_threshold
     result = ohlcv_pl.filter(
         pl.col("close").is_between(ref_price * 0.95, ref_price * 1.05)
@@ -794,10 +788,9 @@ filter_results.append(r)
 results.extend(filter_results)
 
 # %% [markdown]
-# ## Category E: Joins
+# ## E 类：Join
 #
-# Join operations are critical for tick data processing (trade-quote matching)
-# and panel data operations.
+# Join 是逐笔数据处理（成交与报价匹配）和面板数据处理的关键操作。
 
 # %%
 print("\n" + "=" * 70)
@@ -807,16 +800,16 @@ print("=" * 70)
 join_results = []
 
 # %% [markdown]
-# ### E1: ASOF Join (Trade-Quote Matching)
+# ### E1：ASOF Join（成交与报价匹配）
 #
-# Match each trade to the most recent quote - fundamental for tick data analysis.
+# 将每笔成交与当时最近一条报价匹配，是逐笔数据分析的基础步骤。
 
 # %%
-# Sort data for ASOF join (required)
-# pandas merge_asof requires left keys to be sorted by the "on" column
+# ASOF Join 要求输入数据预先排序。
+# pandas `merge_asof` 要求左表按 `on` 列排序。
 trades_pd_sorted = trades_pd.sort_values("timestamp").reset_index(drop=True)
 quotes_pd_sorted = quotes_pd.sort_values("timestamp").reset_index(drop=True)
-# Polars requires sort by both by and on columns
+# Polars 要求同时按 `by` 列和 `on` 列排序。
 trades_pl_sorted = trades_pl.sort(["symbol", "timestamp"])
 quotes_pl_sorted = quotes_pl.sort(["symbol", "timestamp"])
 
@@ -835,7 +828,7 @@ def pd_asof_join():
 
 # %%
 def pl_asof_join():
-    """Match trades to most recent quotes via Polars join_asof with backward strategy."""
+    """使用 Polars `join_asof` 的 backward 策略，将成交匹配到最近一条报价。"""
     result = trades_pl_sorted.join_asof(
         quotes_pl_sorted,
         on="timestamp",
@@ -850,15 +843,15 @@ r = benchmark_operation("asof_join", "E_join", pd_asof_join, pl_asof_join)
 join_results.append(r)
 
 # %% [markdown]
-# ### E2: Anti-Join (Find Unmatched Trades)
+# ### E2：Anti-Join（查找未匹配成交）
 #
-# Find trades without matching quotes - useful for data quality checks.
-# pandas 3.0 introduces `how='left_anti'` in merge.
+# 查找没有对应报价的成交记录，可用于数据质量检查。pandas 3.0 的 merge 新增
+# `how='left_anti'`。
 
 
 # %%
 def pd_anti_join():
-    # pandas 3.0 anti-join (or fallback for older versions)
+    # pandas 3.0 使用 anti-join；旧版本走兼容路径。
     if IS_PANDAS_3:
         try:
             result = (
@@ -873,7 +866,7 @@ def pd_anti_join():
                 .drop("_merge", axis=1)
             )
         except Exception:
-            # Fallback
+            # 兼容路径。
             merged = trades_pd_sorted.merge(
                 quotes_pd_sorted[["timestamp", "symbol"]].drop_duplicates(),
                 on=["timestamp", "symbol"],
@@ -895,7 +888,7 @@ def pd_anti_join():
 
 # %%
 def pl_anti_join():
-    """Find trades without matching quotes using Polars native anti-join."""
+    """使用 Polars 原生 anti-join 查找没有匹配报价的成交。"""
     result = trades_pl_sorted.join(
         quotes_pl_sorted.select(["timestamp", "symbol"]).unique(),
         on=["timestamp", "symbol"],
@@ -909,12 +902,12 @@ r = benchmark_operation("anti_join", "E_join", pd_anti_join, pl_anti_join)
 join_results.append(r)
 
 # %% [markdown]
-# ### E3: Inner Join
+# ### E3：内连接（Inner Join）
 #
-# Standard inner join for combining related tables.
+# 使用标准 inner join 合并相关数据表。
 
 # %%
-# Create a smaller lookup table for join benchmark
+# 创建较小的查找表，用于 Join 基准测试。
 symbols_df_pd = pd.DataFrame(
     {
         "symbol": ohlcv_pd["symbol"].unique(),
@@ -937,7 +930,7 @@ def pd_inner_join():
 
 # %%
 def pl_inner_join():
-    """Inner-join OHLCV with sector lookup table using Polars join on symbol."""
+    """使用 Polars 按 symbol 将 OHLCV 与行业查找表执行 inner join。"""
     result = ohlcv_pl.join(symbols_df_pl, on="symbol", how="inner")
     force_eval_polars(result)
     return result
@@ -949,10 +942,10 @@ join_results.append(r)
 results.extend(join_results)
 
 # %% [markdown]
-# ## Category F: Lazy Evaluation and Streaming
+# ## F 类：Lazy Evaluation 与 Streaming
 #
-# Test lazy evaluation benefits on parquet files. This is where Polars
-# typically shows largest advantages through predicate pushdown.
+# 测试读取 Parquet 时 lazy evaluation 的收益。Polars 通常可通过 predicate
+# pushdown 在此类场景中取得较明显的优势。
 
 # %%
 print("\n" + "=" * 70)
@@ -961,20 +954,20 @@ print("=" * 70)
 
 lazy_results = []
 
-# Save data to parquet for lazy benchmarks
+# 将数据保存为 Parquet，供 lazy 基准测试使用。
 parquet_path = BENCHMARK_DIR / f"ohlcv_{ACTIVE_SCALE.lower()}.parquet"
 ohlcv_pl.write_parquet(parquet_path)
 print(f"Parquet file: {parquet_path.stat().st_size / 1e6:.1f} MB")
 
 # %% [markdown]
-# ### F1: Lazy Filter (Predicate Pushdown)
+# ### F1：惰性筛选（谓词下推）
 #
-# Filter during scan - Polars can push predicates into the parquet reader.
+# 在扫描阶段执行筛选；Polars 可将谓词下推至 Parquet 读取器。
 
 
 # %%
 def pd_lazy_filter():
-    # pandas: must read all, then filter
+    # pandas 必须先完整读取，再执行筛选。
     df = pd.read_parquet(parquet_path)
     result = df[df["close"] > price_threshold]
     force_eval_pandas(result)
@@ -983,8 +976,8 @@ def pd_lazy_filter():
 
 # %%
 def pl_lazy_filter():
-    """Scan parquet with predicate pushdown, filtering during read via Polars lazy API."""
-    # Polars: predicate pushdown - filter during read
+    """使用 Polars lazy API 扫描 Parquet，并通过 predicate pushdown 在读取时筛选。"""
+    # Polars 将谓词下推，在读取阶段完成筛选。
     result = pl.scan_parquet(parquet_path).filter(pl.col("close") > price_threshold).collect()
     force_eval_polars(result)
     return result
@@ -994,9 +987,9 @@ r = benchmark_operation("lazy_filter", "F_lazy", pd_lazy_filter, pl_lazy_filter)
 lazy_results.append(r)
 
 # %% [markdown]
-# ### F2: Column Projection
+# ### F2：列投影（Column Projection）
 #
-# Read only needed columns - both libraries optimize this.
+# 只读取所需列；两个库都会对此进行优化。
 
 
 # %%
@@ -1008,7 +1001,7 @@ def pd_column_projection():
 
 # %%
 def pl_column_projection():
-    """Read only selected columns from parquet using Polars lazy scan with column projection."""
+    """使用 Polars lazy scan 与 column projection 仅读取 Parquet 中的指定列。"""
     df = pl.scan_parquet(parquet_path).select(["timestamp", "symbol", "close", "volume"]).collect()
     force_eval_polars(df)
     return df
@@ -1018,9 +1011,9 @@ r = benchmark_operation("column_projection", "F_lazy", pd_column_projection, pl_
 lazy_results.append(r)
 
 # %% [markdown]
-# ### F3: Combined Filter + Aggregation (Query Optimization)
+# ### F3：组合筛选与聚合（Query Optimization）
 #
-# Complex query that benefits from Polars' query optimizer.
+# 用复合查询衡量 Polars query optimizer 的收益。
 
 
 # %%
@@ -1038,7 +1031,7 @@ def pd_combined_query():
 
 # %%
 def pl_combined_query():
-    """Filter and aggregate in one lazy query, leveraging Polars query optimizer."""
+    """利用 Polars query optimizer，在一次 lazy query 中完成筛选与聚合。"""
     result = (
         pl.scan_parquet(parquet_path)
         .filter(pl.col("close") > price_threshold)
@@ -1061,10 +1054,9 @@ lazy_results.append(r)
 results.extend(lazy_results)
 
 # %% [markdown]
-# ## Category G: Memory Efficiency
+# ## G 类：内存效率
 #
-# Measure memory usage during operations. Polars typically uses less memory
-# due to its columnar layout and streaming capabilities.
+# 测量各操作的内存占用。Polars 的列式布局和 streaming 能力通常可以降低内存需求。
 
 # %%
 print("\n" + "=" * 70)
@@ -1074,19 +1066,19 @@ print("=" * 70)
 memory_results = []
 
 # %% [markdown]
-# ### G1: Baseline Memory Usage
+# ### G1：基准内存占用
 
 # %%
 process = psutil.Process()
 
-# pandas memory
+# pandas 内存变化。
 gc.collect()
 mem_before = process.memory_info().rss / 1e6
-_ = ohlcv_pd.copy()  # Copy triggers CoW in pandas 3.0
+_ = ohlcv_pd.copy()  # 在 pandas 3.0 中，copy 会触发 CoW 语义。
 mem_after = process.memory_info().rss / 1e6
 pd_mem = mem_after - mem_before
 
-# Polars memory
+# Polars 内存变化。
 gc.collect()
 mem_before = process.memory_info().rss / 1e6
 _ = ohlcv_pl.clone()
@@ -1097,7 +1089,7 @@ print("Copy/Clone operation memory:")
 print(f"  pandas: {pd_mem:.1f} MB")
 print(f"  Polars: {pl_mem:.1f} MB")
 
-# Estimated DataFrame memory
+# DataFrame 估算内存占用。
 pd_estimated = ohlcv_pd.memory_usage(deep=True).sum() / 1e6
 pl_estimated = ohlcv_pl.estimated_size("mb")
 
@@ -1110,17 +1102,16 @@ memory_results.append(
     {
         "category": "G_memory",
         "operation": "df_estimated_size",
-        "pandas_time": pd_estimated,  # Using time fields for memory (MB)
+        "pandas_time": pd_estimated,  # 沿用计时字段保存内存值，单位为 MB。
         "polars_time": pl_estimated,
         "speedup": pd_estimated / pl_estimated if pl_estimated > 0 else 1.0,
     }
 )
 
 # %% [markdown]
-# ## Category H: String Operations
+# ## H 类：字符串操作
 #
-# String operations are often a bottleneck. pandas 3.0's PyArrow strings
-# should improve performance here.
+# 字符串处理经常成为性能瓶颈；pandas 3.0 的 PyArrow string 主要改善此类操作。
 
 # %%
 print("\n" + "=" * 70)
@@ -1130,7 +1121,7 @@ print("=" * 70)
 string_results = []
 
 # %% [markdown]
-# ### H1: String Contains
+# ### H1：字符串包含判断
 
 
 # %%
@@ -1142,7 +1133,7 @@ def pd_str_contains():
 
 # %%
 def pl_str_contains():
-    """Filter rows by literal substring match on symbol using Polars str.contains."""
+    """使用 Polars `str.contains` 按 symbol 的字面子串匹配筛选记录。"""
     result = ohlcv_pl.filter(pl.col("symbol").str.contains("SYM_0", literal=True))
     force_eval_polars(result)
     return result
@@ -1152,7 +1143,7 @@ r = benchmark_operation("str_contains", "H_string", pd_str_contains, pl_str_cont
 string_results.append(r)
 
 # %% [markdown]
-# ### H2: String Replace
+# ### H2：字符串替换
 
 
 # %%
@@ -1165,7 +1156,7 @@ def pd_str_replace():
 
 # %%
 def pl_str_replace():
-    """Replace substring in symbol column using Polars str.replace with literal mode."""
+    """使用 Polars `str.replace` 的 literal 模式替换 symbol 列中的子串。"""
     result = ohlcv_pl.with_columns(
         pl.col("symbol").str.replace("SYM_", "SYMBOL_", literal=True).alias("symbol_new")
     )
@@ -1177,7 +1168,7 @@ r = benchmark_operation("str_replace", "H_string", pd_str_replace, pl_str_replac
 string_results.append(r)
 
 # %% [markdown]
-# ### H3: String Extract (Pattern Matching)
+# ### H3：String Extract（模式匹配）
 
 
 # %%
@@ -1190,7 +1181,7 @@ def pd_str_extract():
 
 # %%
 def pl_str_extract():
-    """Extract numeric suffix from symbol via regex capture group using Polars str.extract."""
+    """使用 Polars `str.extract` 的正则捕获组提取 symbol 的数字后缀。"""
     result = ohlcv_pl.with_columns(
         pl.col("symbol").str.extract(r"SYM_(\d+)", group_index=1).alias("symbol_num")
     )
@@ -1204,22 +1195,22 @@ string_results.append(r)
 results.extend(string_results)
 
 # %% [markdown]
-# ## Results Summary
+# ## 结果汇总
 
 # %%
 print("\n" + "=" * 70)
 print("BENCHMARK RESULTS SUMMARY")
 print("=" * 70)
 
-# Convert to DataFrame
+# 转换为 DataFrame。
 results_df = pl.DataFrame(results)
 
-# Add memory results if available
+# 如果存在内存测试结果，将其加入汇总表。
 if memory_results:
     memory_df = pl.DataFrame(memory_results)
     results_df = pl.concat([results_df, memory_df])
 
-# Summary by category
+# 按类别汇总。
 print("\n### By Category (Mean Speedup)")
 category_summary = (
     results_df.group_by("category")
@@ -1235,7 +1226,7 @@ category_summary = (
 )
 display(category_summary)
 
-# Overall statistics
+# 整体统计。
 print("\n### Overall Statistics")
 overall_speedup = results_df.select(pl.col("speedup").mean()).item()
 print(f"Mean speedup (Polars vs pandas): {overall_speedup:.1f}x")
@@ -1245,15 +1236,15 @@ operations_slower = results_df.filter(pl.col("speedup") < 1.0).height
 print(f"Operations where Polars is faster: {operations_faster}/{len(results_df)}")
 print(f"Operations where pandas is faster: {operations_slower}/{len(results_df)}")
 
-# Detailed results
+# 详细结果。
 print("Detailed Results (sorted by speedup):")
 display(results_df.sort("speedup", descending=True))
 
 # %% [markdown]
-# ## Visualization
+# ## 可视化
 
 # %%
-# Create visualization
+# 创建可视化。
 fig = make_subplots(
     rows=2,
     cols=2,
@@ -1269,7 +1260,7 @@ fig = make_subplots(
     ],
 )
 
-# 1. Speedup by category (bar chart)
+# 1. 各类别加速倍数，使用柱状图。
 cat_data = category_summary.sort("mean_speedup", descending=True)
 fig.add_trace(
     go.Bar(
@@ -1284,7 +1275,7 @@ fig.add_trace(
 )
 fig.add_hline(y=1.0, line_dash="dash", line_color="gray", row=1, col=1)
 
-# 2. Operation times (grouped bar)
+# 2. 各操作耗时，使用分组柱状图。
 sorted_results = results_df.sort("speedup", descending=True).head(15)
 fig.add_trace(
     go.Bar(
@@ -1307,7 +1298,7 @@ fig.add_trace(
     col=2,
 )
 
-# 3. Speedup distribution
+# 3. 加速倍数分布。
 fig.add_trace(
     go.Histogram(
         x=results_df["speedup"].to_list(),
@@ -1320,7 +1311,7 @@ fig.add_trace(
 )
 fig.add_vline(x=1.0, line_dash="dash", line_color="red", row=2, col=1)
 
-# 4. pandas vs Polars scatter
+# 4. pandas 与 Polars 耗时散点图。
 fig.add_trace(
     go.Scatter(
         x=results_df["pandas_time"].to_list(),
@@ -1333,7 +1324,7 @@ fig.add_trace(
     row=2,
     col=2,
 )
-# Add diagonal (equal performance line)
+# 添加等性能对角线。
 max_time = max(results_df["pandas_time"].max(), results_df["polars_time"].max())
 fig.add_trace(
     go.Scatter(
@@ -1347,7 +1338,7 @@ fig.add_trace(
     col=2,
 )
 
-# Update layout
+# 更新图表布局。
 fig.update_xaxes(title_text="Category", row=1, col=1)
 fig.update_yaxes(title_text="Speedup (Polars/pandas)", row=1, col=1)
 
@@ -1370,15 +1361,15 @@ fig.update_layout(
 fig.show()
 
 # %% [markdown]
-# ## Save Results
+# ## 保存结果
 
 # %%
-# Save detailed results
+# 保存详细结果。
 csv_path = RESULTS_DIR / f"pandas_polars_{ACTIVE_SCALE.lower()}.csv"
 results_df.write_csv(csv_path)
 print(f"Results saved to: {csv_path}")
 
-# Save summary
+# 保存汇总结果。
 summary_df = pl.DataFrame(
     {
         "metric": [
@@ -1412,12 +1403,11 @@ summary_df.write_csv(summary_path)
 print(f"Summary saved to: {summary_path}")
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 
 # %%
-# Surface this run's category ranking dynamically; the category table and overall
-# counts were already displayed in the Summary cell above, so this cell only names
-# the top-2 / bottom-2 categories so the takeaways stay in sync with the table.
+# 动态展示本轮测试的类别排名。上方汇总单元已经显示类别表与总体计数，因此本单元只
+# 输出排名最高和最低的各两个类别，确保结论始终与实测数据一致。
 _ranked = category_summary.sort("mean_speedup", descending=True)
 _top2 = _ranked.head(2)["category"].to_list()
 _bot2 = _ranked.tail(2)["category"].to_list()
@@ -1426,47 +1416,40 @@ print(f"Fastest-on-Polars categories at this scale: {', '.join(_top2)}")
 print(f"Smallest-gap (or pandas-faster) categories at this scale: {', '.join(_bot2)}")
 
 # %% [markdown]
-# ### What the table above shows
+# ### 如何解读上表
 #
-# Each row is the mean Polars-over-pandas speedup for the operation category at
-# the scale chosen for this run (`ACTIVE_SCALE`). The ordering *depends on
-# scale* and the takeaways printed above name this run's top-2 / bottom-2
-# categories so the prose stays in sync with the actual numbers:
+# 每一行表示当前测试规模（`ACTIVE_SCALE`）下，该操作类别中 Polars 相对 pandas 的
+# 平均加速倍数。排名会随数据规模变化，因此上方输出直接列出本轮排名最高和最低的
+# 各两个类别，以实测结果为准：
 #
-# - At **S (10K rows)** fixed Python overhead compresses the gap but does not
-#   erase it: Polars still leads every category on average and is faster on the
-#   large majority of individual operations. The margins are widest on strings
-#   and joins and narrowest on the simpler rolling/window/groupby/filter
-#   operations, where a handful of individual ops dip below parity — those are
-#   the only places pandas wins. The cell above prints this run's top-2 and
-#   bottom-2 categories so the prose tracks the actual numbers.
-# - At **L / XL (≥1M rows)** Polars' parallelization widens the gap on string,
-#   groupby, join, and lazy operations; the narrow-margin categories at S pull
-#   further ahead as parallelization amortizes the Python overhead.
+# - 在 **S 规模（1 万行）**下，固定的 Python 调用开销会缩小差距，但不会完全消除。
+#   按类别平均值看，Polars 仍普遍领先，并在大多数单项操作中更快。字符串和 Join 的
+#   差距通常最大；较简单的 rolling/window/groupby/filter 操作差距较小，少数单项
+#   可能由 pandas 领先。具体排名以本轮输出的前两名和后两名为准。
+# - 在 **L / XL 规模（不少于 100 万行）**下，Polars 的并行化会进一步拉大字符串、
+#   groupby、Join 和 lazy 操作的差距。随着 Python 固定开销被摊薄，S 规模下差距较小
+#   的类别通常也会扩大优势。
 #
-# Running this notebook at `BENCHMARK_SCALE=S` and again at a larger scale makes
-# the trend visible: mean speedup grows with row count as parallelization
-# amortizes Python overhead.
+# 分别在 `BENCHMARK_SCALE=S` 和更大规模下运行本 Notebook，可以直接观察该趋势：
+# 行数增加后，并行化摊薄 Python 固定开销，平均加速倍数随之上升。
 #
-# ### Decision framework
+# ### 选型框架
 #
-# | Data size | Choice | Reason |
-# |-----------|--------|--------|
-# | < 100K rows | Either library | pandas stays competitive; Polars adds learning curve |
-# | 100K – 1M rows | Prefer Polars | Larger gap on join / groupby / string operations |
-# | > 1M rows | Polars | Parallelization advantage is largest here |
-# | Visualization | Convert to pandas | matplotlib / seaborn compatibility |
+# | 数据规模 | 选择 | 理由 |
+# |----------|------|------|
+# | 少于 10 万行 | 两者均可 | pandas 仍有竞争力，Polars 需要额外学习成本 |
+# | 10 万至 100 万行 | 优先 Polars | Join、groupby 和字符串操作的性能差距开始扩大 |
+# | 超过 100 万行 | Polars | 并行化优势最明显 |
+# | 可视化环节 | 转换为 pandas | 兼容 matplotlib / seaborn |
 #
-# ### Migration notes
+# ### 迁移建议
 #
-# 1. **pandas 2.x → 3.0**: free speedup from Copy-on-Write + PyArrow strings.
-# 2. **pandas 3.0 → Polars**: migrate production pipelines processing >100K rows
-#    or any pipeline dominated by string / groupby / join operations.
-# 3. **New projects**: start with Polars; convert to pandas at the visualization
-#    boundary only.
+# 1. **pandas 2.x → 3.0**：Copy-on-Write 与 PyArrow string 可在较少改动下改善性能。
+# 2. **pandas 3.0 → Polars**：生产管线处理超过 10 万行数据，或主要耗时来自字符串、
+#    groupby、Join 时，优先评估迁移。
+# 3. **新项目**：数据处理可从 Polars 开始，只在可视化边界转换为 pandas。
 #
-# **Book Reference**: Section 2.4 (*Storing Data*) discusses DataFrame engine
-# selection alongside on-disk format and database choices.
+# **对应章节**：§2.4（数据存储）结合磁盘格式和数据库选型讨论 DataFrame 引擎选择。
 
 # %%
 print("=" * 70)

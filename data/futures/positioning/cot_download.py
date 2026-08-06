@@ -1,42 +1,41 @@
 #!/usr/bin/env python3
-"""Download CFTC Commitment of Traders (COT) data.
+"""下载 CFTC Commitment of Traders（COT，交易者持仓报告）数据。
 
-CFTC publishes weekly COT reports (Tuesday snapshot, released Friday) showing
-futures positioning broken down by trader type (dealers, asset managers,
-leveraged money for financial futures; commercials, managed money for
-commodities). The data is free and useful for sentiment/positioning features.
+CFTC 每周发布一次 COT 报告：持仓截面取自周二，报告于周五公布。报告按交易者类型
+拆分期货持仓；金融期货包括 dealer、asset manager 和 leveraged money，商品期货
+包括 commercial 和 managed money。该数据免费，可用于构造市场情绪和持仓因子。
 
-This downloader uses ``ml4t.data.cot.COTFetcher`` — which wraps the
-``cot_reports`` library — to fetch per-product panels and writes one parquet
-per product to ``$ML4T_DATA_PATH/futures/positioning/cot/{product}.parquet``. The
-``load_cot()`` loader in ``data/futures/loader.py`` consumes these files.
+本脚本通过 ``ml4t.data.cot.COTFetcher`` 获取各品种的面板数据；该接口封装了
+``cot_reports`` 库。每个品种单独写入一个 parquet 文件：
+``$ML4T_DATA_PATH/futures/positioning/cot/{product}.parquet``。
+``data/futures/loader.py`` 中的 ``load_cot()`` 负责读取这些文件。
 
-Output layout under ``$ML4T_DATA_PATH/futures/positioning/cot/``::
+``$ML4T_DATA_PATH/futures/positioning/cot/`` 下的输出结构如下：
 
-    {PRODUCT}.parquet    one parquet per product code (e.g., ES.parquet)
+    {PRODUCT}.parquet    每个品种代码对应一个 parquet 文件，例如 ES.parquet
 
-Schema (columns vary by report type but include):
+数据结构如下，不同报告类型的列可能略有差异：
 
-    product              exchange product code (ES, CL, GC, …)
-    report_type          CFTC report that produced the row
-    report_date          Tuesday snapshot date
-    open_interest        total open interest
-    <trader>_long        long positions per trader category
-    <trader>_short       short positions per trader category
-    <trader>_net         computed long − short per category
+    product              交易所品种代码（ES、CL、GC 等）
+    report_type          该行数据所属的 CFTC 报告类型
+    report_date          周二持仓截面日期
+    open_interest        总持仓量
+    <trader>_long        各类交易者的多头持仓
+    <trader>_short       各类交易者的空头持仓
+    <trader>_net         各类交易者的净持仓，即多头减空头
 
-Usage::
+用法：
 
-    # Default: all products in PRODUCT_MAPPINGS, 2020–current year
+    # 默认：下载 PRODUCT_MAPPINGS 中的全部品种，时间范围为 2020 年至当年
     python data/futures/positioning/cot_download.py
 
-    # Restrict to a subset
+    # 仅下载指定品种
     python data/futures/positioning/cot_download.py --products ES,NQ,CL,GC
 
-    # Wider year range
+    # 扩大年份范围
     python data/futures/positioning/cot_download.py --start-year 2010 --end-year 2024
 
-    # Override output root
+    # 覆盖输出根目录
     python data/futures/positioning/cot_download.py --data-path /tmp/ml4t-data
 """
 

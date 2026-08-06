@@ -1,14 +1,14 @@
-"""Generate minimal results fixtures for test output directories.
+"""为测试输出目录生成最小结果 fixture。
 
-Downstream notebooks need:
-1. results/*.json — legacy format for some downstream comparisons
-2. run_log/registry.db — SQLite registry queried by case_study_insights,
-   model_analysis, and backtest notebooks via utils.case_study_analytics
-3. results/causal_dml.json — Ch15 causal insights
-4. results/ch08_features.json, ch09_temporal.json — Ch08/09 summaries
+下游 notebook 需要以下文件：
+1. results/*.json：部分下游比较仍使用的旧格式；
+2. run_log/registry.db：SQLite registry，供 case_study_insights、model_analysis
+   和回测 notebook 通过 utils.case_study_analytics 查询；
+3. results/causal_dml.json：第 15 章因果分析摘要；
+4. results/ch08_features.json、ch09_temporal.json：第 8、9 章摘要。
 
-All fixtures use minimal but schema-correct data. Only written if not
-already present (real upstream runs take priority).
+所有 fixture 都只保留最小数据量，但严格符合 schema。仅在文件不存在时写入，
+同一测试会话中上游 notebook 生成的真实结果优先。
 """
 
 import hashlib
@@ -21,10 +21,10 @@ import yaml
 REPO_ROOT = Path(__file__).parent.parent.parent
 CS_ROOT = REPO_ROOT / "case_studies"
 
-# All model families in the pipeline
+# 流程中的全部模型族
 FAMILIES = ["linear", "gbm", "tabular_dl", "deep_learning", "latent_factors", "causal_dml"]
 
-# Config names per family (representative). Linear has two so Ch26 can find lasso.
+# 每个模型族的代表性配置；linear 保留两个配置，供第 26 章查找 lasso
 FAMILY_CONFIGS = {
     "linear": ["ridge_a1.0", "lasso_a0.01"],
     "gbm": ["lgb_default_mse"],
@@ -34,15 +34,15 @@ FAMILY_CONFIGS = {
     "causal_dml": ["dml_linear"],
 }
 
-# Backtest stages (Ch16-19)
+# 第 16-19 章的回测阶段
 BACKTEST_STAGES = ["signal", "allocation", "cost_sensitivity", "risk_overlay"]
 
-# Timestamp for all fixture entries
+# 全部 fixture 记录使用的时间戳
 FIXTURE_TS = "2026-01-01T00:00:00"
 
 
 def _linear_fixture(label: str) -> dict:
-    """Minimal linear results JSON — just enough for downstream `best_model` lookups."""
+    """生成满足下游 `best_model` 查询所需的最小线性模型结果 JSON。"""
     return {
         "case_study_id": "fixture",
         "chapter": "ch11",
@@ -68,7 +68,7 @@ def _linear_fixture(label: str) -> dict:
 
 
 def _gbm_fixture(label: str) -> dict:
-    """Minimal GBM results JSON — just enough for downstream `val_ic_mean` lookups."""
+    """生成满足下游 `val_ic_mean` 查询所需的最小 GBM 结果 JSON。"""
     return {
         "case_study_id": "fixture",
         "chapter": "ch12",
@@ -94,7 +94,7 @@ def _gbm_fixture(label: str) -> dict:
 
 
 def _tabular_dl_fixture(label: str) -> dict:
-    """Minimal TabDL results JSON."""
+    """生成最小 TabDL 结果 JSON。"""
     return {
         "case_study_id": "fixture",
         "chapter": "ch12",
@@ -115,25 +115,24 @@ def _tabular_dl_fixture(label: str) -> dict:
 
 
 def _make_hash(content: str) -> str:
-    """Deterministic 12-char hash for fixture data."""
+    """为 fixture 数据生成确定性的 12 字符 hash。"""
     return hashlib.sha256(content.encode()).hexdigest()[:12]
 
 
 def _migrate_long_to_wide(db_path: Path) -> None:
-    """Migrate registry.db metric tables from long format (metric/value pairs)
-    to wide format (one column per metric).
+    """将 registry.db 指标表从 metric/value 长表迁移为每个指标单独一列的宽表。
 
-    Old intermediates used EAV-style tables:
+    旧版中间结果使用 EAV 形式：
       fold_metrics(prediction_hash, fold_id, metric, value, computed_at)
       backtest_metrics(backtest_hash, metric, value, detail_json, computed_at)
 
-    Production code expects wide tables:
+    生产代码要求以下宽表：
       fold_metrics(prediction_hash, fold_id, computed_at, ic, ic_std, rmse, ...)
       backtest_metrics(backtest_hash, computed_at, sharpe, sortino, ...)
     """
     db = sqlite3.connect(str(db_path))
 
-    # --- Migrate prediction_metrics ---
+    # 迁移 prediction_metrics
     pm_cols = {r[1] for r in db.execute("PRAGMA table_info(prediction_metrics)").fetchall()}
     if "metric" in pm_cols and "ic_mean" not in pm_cols:
         rows = db.execute(
@@ -182,7 +181,7 @@ def _migrate_long_to_wide(db_path: Path) -> None:
                 values,
             )
 
-    # --- Migrate fold_metrics ---
+    # 迁移 fold_metrics
     fm_cols = {r[1] for r in db.execute("PRAGMA table_info(fold_metrics)").fetchall()}
     if "metric" in fm_cols and "ic" not in fm_cols:
         rows = db.execute(
@@ -200,7 +199,7 @@ def _migrate_long_to_wide(db_path: Path) -> None:
                 PRIMARY KEY (prediction_hash, fold_id)
             )
         """)
-        # Pivot long → wide
+        # 将长表透视为宽表
         wide = {}
         for pred_hash, fold_id, metric, value, computed_at in rows:
             key = (pred_hash, fold_id)
@@ -232,7 +231,7 @@ def _migrate_long_to_wide(db_path: Path) -> None:
                 f"INSERT OR IGNORE INTO fold_metrics ({col_names}) VALUES ({placeholders})", values
             )
 
-    # --- Migrate backtest_metrics ---
+    # 迁移 backtest_metrics
     bm_cols = {r[1] for r in db.execute("PRAGMA table_info(backtest_metrics)").fetchall()}
     if "metric" in bm_cols and "sharpe" not in bm_cols:
         rows = db.execute(
@@ -250,7 +249,7 @@ def _migrate_long_to_wide(db_path: Path) -> None:
                 num_trades REAL, total_commission REAL, total_slippage REAL, avg_turnover REAL
             )
         """)
-        # Pivot long → wide
+        # 将长表透视为宽表
         wide = {}
         for b_hash, metric, value, computed_at in rows:
             if b_hash not in wide:
@@ -289,7 +288,7 @@ def _migrate_long_to_wide(db_path: Path) -> None:
                 values,
             )
 
-    # --- Migrate backtest_fold_metrics (if long format) ---
+    # 若 backtest_fold_metrics 仍为长表，则执行迁移
     bfm_cols = {r[1] for r in db.execute("PRAGMA table_info(backtest_fold_metrics)").fetchall()}
     if "metric" in bfm_cols and "sharpe" not in bfm_cols:
         rows = db.execute(
@@ -312,13 +311,11 @@ def _migrate_long_to_wide(db_path: Path) -> None:
 
 
 def _add_cohort_metrics_table(db_path: Path) -> None:
-    """Add cohort_metrics + backtest_paired_metrics to an existing test-data
-    registry.
+    """向现有测试 registry 添加 cohort_metrics 与 backtest_paired_metrics。
 
-    Mirrors the schemas in case_studies/utils/registry/store.py. Both tables
-    start empty; consumers use LEFT JOIN / fetchall→pl.DataFrame, so empty
-    is fine for CI. Real backfill comes from scripts/backfill_cohort_metrics.py
-    and the paired-metrics populator in 01_aggregate_synthesis.
+    schema 与 case_studies/utils/registry/store.py 保持一致。两张表初始为空；消费端使用
+    LEFT JOIN 或 fetchall 后转为 pl.DataFrame，因此空表可满足 CI。真实回填由
+    scripts/backfill_cohort_metrics.py 和 01_aggregate_synthesis 中的配对指标写入逻辑完成。
     """
     db = sqlite3.connect(str(db_path))
     db.executescript("""
@@ -388,11 +385,10 @@ def _add_cohort_metrics_table(db_path: Path) -> None:
 
 
 def _seed_registry_db(cs_dir: Path, cs_id: str, primary_label: str) -> None:
-    """Create a minimal registry.db with entries for all families and stages.
+    """创建覆盖全部模型族与阶段的最小 registry.db。
 
-    Schema matches utils/registry.py REGISTRY_SCHEMA_SQL exactly.
-    Creates entries that utils.case_study_analytics and utils.model_analysis
-    can query without crashing.
+    schema 与 utils/registry.py 中的 REGISTRY_SCHEMA_SQL 完全一致，并写入
+    utils.case_study_analytics 和 utils.model_analysis 可正常查询的记录。
     """
     db_path = cs_dir / "run_log" / "registry.db"
     if db_path.exists():
@@ -410,9 +406,9 @@ def _seed_registry_db(cs_dir: Path, cs_id: str, primary_label: str) -> None:
             }
             _db.close()
 
-            # Core schema check: training_runs must have training_hash
+            # 核心 schema 检查：training_runs 必须包含 training_hash
             has_core = "training_hash" in cols
-            # Wide-format metric check
+            # 检查指标表是否已采用宽表格式
             bm_wide = "sharpe" in bm_cols
             fm_wide = "ic" in fm_cols
             pm_wide = "ic_mean" in pm_cols
@@ -423,10 +419,10 @@ def _seed_registry_db(cs_dir: Path, cs_id: str, primary_label: str) -> None:
             )
 
             if has_core and has_all_tables and bm_wide and fm_wide and pm_wide:
-                return  # Fully current schema — don't overwrite
+                return  # schema 已是当前版本，不覆盖
 
-            # Schema present but missing cohort_metrics — add it without
-            # rebuilding the entire registry (preserves seeded rows).
+            # 核心 schema 已存在但缺少 cohort_metrics 时，仅补表，不重建 registry，
+            # 以保留已有记录
             if has_core and "cohort_metrics" not in tables:
                 _add_cohort_metrics_table(db_path)
                 tables.add("cohort_metrics")
@@ -439,13 +435,13 @@ def _seed_registry_db(cs_dir: Path, cs_id: str, primary_label: str) -> None:
                     return
 
             if not has_core:
-                # Legacy schema (run_id instead of training_hash) — must rebuild
+                # 旧 schema 使用 run_id 而非 training_hash，必须重建
                 db_path.unlink()
             else:
-                # Core schema OK but metrics need migration
+                # 核心 schema 正常，但指标表需要迁移
                 if not bm_wide or not fm_wide or not pm_wide:
                     _migrate_long_to_wide(db_path)
-                # Fall through to seed missing entries
+                # 继续写入缺失记录
         except Exception:
             db_path.unlink(missing_ok=True)
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -564,7 +560,7 @@ def _seed_registry_db(cs_dir: Path, cs_id: str, primary_label: str) -> None:
         );
     """)
 
-    # IC values per family (realistic ordering: gbm > linear > dl > others)
+    # 各模型族的 IC，使用接近实际的相对排序：gbm > linear > dl > 其他
     ic_values = {
         "linear": 0.018,
         "gbm": 0.025,
@@ -574,14 +570,14 @@ def _seed_registry_db(cs_dir: Path, cs_id: str, primary_label: str) -> None:
         "causal_dml": 0.012,
     }
 
-    # Insert training runs + prediction sets + metrics per family/config.
-    # Also insert for ALL labels (not just primary) so Ch26 notebooks
-    # can find specific config+label combos like lasso/fwd_ret_1d.
+    # 为每个模型族与配置写入训练记录、预测集和指标
+    # 所有 label 都需写入，而不仅是 primary，确保第 26 章可找到
+    # lasso/fwd_ret_1d 等指定 config+label 组合
     best_pred_hash = None
     best_ic = -1.0
     all_labels = [primary_label]
 
-    # Get variant labels from setup.yaml
+            # 从 setup.yaml 读取变体 label
     setup_path = CS_ROOT / cs_id / "config" / "setup.yaml"
     if setup_path.exists():
         setup = yaml.safe_load(setup_path.read_text())
@@ -628,7 +624,7 @@ def _seed_registry_db(cs_dir: Path, cs_id: str, primary_label: str) -> None:
                        VALUES (?,?,?,?,?,?)""",
                     (p_hash, FIXTURE_TS, ic, ic * 0.3, 2, 100),
                 )
-                # Fold metrics (2 folds) — wide format matching production schema
+                    # 两个 fold 的指标，采用与生产 schema 一致的宽表
                 for fold_id in range(2):
                     fold_ic = ic + (0.002 if fold_id == 0 else -0.002)
                     db.execute(
@@ -653,7 +649,7 @@ def _seed_registry_db(cs_dir: Path, cs_id: str, primary_label: str) -> None:
                     best_ic = ic
                     best_pred_hash = p_hash
 
-    # Insert backtest runs for each stage (using best model's prediction)
+    # 使用最佳模型的预测，为每个阶段写入回测记录
     if best_pred_hash:
         sharpe_by_stage = {
             "signal": 0.8,
@@ -701,21 +697,19 @@ def _seed_registry_db(cs_dir: Path, cs_id: str, primary_label: str) -> None:
     db.commit()
     db.close()
 
-    # Create synthetic prediction parquets for ALL prediction_hashes in the
-    # registry (both fixture-generated and sampled-from-production). Uses real
-    # symbols from setup.yaml and dates spanning the holdout boundary so backtest
-    # notebooks can run (results are garbage but the pipeline completes).
+    # 为 registry 中全部 prediction_hash 生成合成预测 parquet，包括 fixture 生成的记录
+    # 和从生产 registry 抽样的记录。标的取自 setup.yaml，日期跨越 holdout 边界，
+    # 使回测 notebook 能完整执行；这些数值不用于评价策略表现
     _backfill_all_prediction_parquets(cs_dir, cs_id)
 
 
 def _backfill_all_backtest_artifacts(cs_dir: Path) -> None:
-    """Generate synthetic daily_returns.parquet for every backtest_runs entry.
+    """为 backtest_runs 中的每条记录生成合成 daily_returns.parquet。
 
-    Creates `run_log/backtest/{hash}/daily_returns.parquet` with a small daily
-    Float64 return series so notebooks that resolve a backtest hash and read
-    its daily-returns artifact (e.g., 17_portfolio_construction/01_portfolio_metrics)
-    have a file to load. Values are bounded random noise — CI only needs the
-    pipeline to complete, not to reproduce production performance.
+    在 `run_log/backtest/{hash}/daily_returns.parquet` 写入小型日频 Float64 收益序列，
+    供根据 backtest hash 读取日收益文件的 notebook 使用，例如
+    17_portfolio_construction/01_portfolio_metrics。数值为有界随机噪声；CI 只验证流程
+    能否完成，不复现生产环境表现。
     """
     db_path = cs_dir / "run_log" / "registry.db"
     if not db_path.exists():
@@ -760,11 +754,10 @@ def _backfill_all_backtest_artifacts(cs_dir: Path) -> None:
 
 
 def _backfill_all_prediction_parquets(cs_dir: Path, cs_id: str) -> None:
-    """Generate synthetic prediction parquets for every hash in the registry.
+    """为 registry 中的每个 hash 生成合成预测 parquet。
 
-    Uses real symbols from setup.yaml and dates spanning 2 years before the
-    holdout boundary so backtests have data to work with. Predictions are random
-    noise — CI only needs the pipeline to complete, not meaningful results.
+    标的取自 setup.yaml，日期从 holdout 边界前两年开始，确保回测有足够数据。
+    预测值为随机噪声；CI 只验证流程贯通，不评价结果含义。
     """
     db_path = cs_dir / "run_log" / "registry.db"
     if not db_path.exists():
@@ -776,14 +769,14 @@ def _backfill_all_prediction_parquets(cs_dir: Path, cs_id: str) -> None:
     except ImportError:
         return
 
-    # Get all prediction hashes from registry
+    # 读取 registry 中的全部 prediction hash
     db = sqlite3.connect(str(db_path))
     hashes = [r[0] for r in db.execute("SELECT prediction_hash FROM prediction_sets").fetchall()]
     db.close()
     if not hashes:
         return
 
-    # Read symbols from setup.yaml (fall back to generic)
+    # 从 setup.yaml 读取标的；缺失时使用通用占位符
     setup_path = CS_ROOT / cs_id / "config" / "setup.yaml"
     symbols = ["SYM0", "SYM1", "SYM2", "SYM3", "SYM4"]
     holdout_start = "2024-01-01"
@@ -793,14 +786,14 @@ def _backfill_all_prediction_parquets(cs_dir: Path, cs_id: str) -> None:
         universe = setup.get("universe", {})
         assets = universe.get("assets", [])
         if assets:
-            symbols = assets[:10]  # Cap at 10 for test speed
+            symbols = assets[:10]  # 最多 10 个标的，以控制测试耗时
         if cs_id == "cme_futures":
             entity_col = "product"
         eval_cfg = setup.get("evaluation", {})
         if eval_cfg.get("holdout_start"):
             holdout_start = eval_cfg["holdout_start"]
 
-    # Generate daily dates: 2 years before holdout through 6 months after
+    # 生成日频日期：从 holdout 前两年至其后六个月
     from datetime import date, timedelta
 
     ho = date.fromisoformat(holdout_start)
@@ -809,10 +802,10 @@ def _backfill_all_prediction_parquets(cs_dir: Path, cs_id: str) -> None:
     dates = []
     d = start
     while d <= end:
-        if d.weekday() < 5:  # Weekdays only
+        if d.weekday() < 5:  # 仅工作日
             dates.append(d)
         d += timedelta(days=1)
-    # Subsample to ~60 dates for speed
+    # 下采样至约 60 个日期，以控制测试耗时
     step = max(1, len(dates) // 60)
     dates = dates[::step]
 
@@ -821,18 +814,15 @@ def _backfill_all_prediction_parquets(cs_dir: Path, cs_id: str) -> None:
     n_dates = len(dates)
     n = n_symbols * n_dates
 
-    # Build one template DataFrame, reuse for all hashes
+    # 构建一个模板 DataFrame，供全部 hash 复用
     rows_symbol = [s for _ in dates for s in symbols]
     rows_date = [d for d in dates for _ in range(n_symbols)]
-    # Canonical production schema: prediction / actual / fold (NOT y_score / y_true / fold_id).
-    # Notebooks read these columns by name; using non-canonical names here would silently
-    # break downstream notebooks that resolve hashes from the registry.
+    # 生产标准 schema 使用 prediction / actual / fold，而不是 y_score / y_true / fold_id
+    # notebook 按列名读取；若这里使用非标准名称，下游通过 registry 解析 hash 后会静默失败
     #
-    # Fold assignment must mirror walk-forward CV: every symbol is present in every
-    # fold for the dates in that fold's window. Assigning fold by row index (e.g.,
-    # i % 2) silently partitions symbols across folds and breaks per-symbol
-    # conformal calibration (each symbol ends up in one fold only). Partition by
-    # date instead so all symbols share the same fold on each date.
+    # fold 分配必须与 walk-forward CV 一致：每个 fold 的日期窗口内应包含全部标的
+    # 若按行号分配，例如 i % 2，会把标的静默拆到不同 fold，破坏逐标的 conformal 校准，
+    # 因为每个标的最终只出现在一个 fold。这里按日期分配，使同一天的全部标的共享 fold
     n_folds = 2
     rows_fold = [
         (_di // max(1, n_dates // n_folds + 1)) % n_folds
@@ -859,7 +849,7 @@ def _backfill_all_prediction_parquets(cs_dir: Path, cs_id: str) -> None:
 
 
 def _seed_causal_json(results_dir: Path, cs_id: str, label: str) -> None:
-    """Seed results/causal_dml.json for Ch15 insights."""
+    """写入第 15 章摘要所需的 results/causal_dml.json。"""
     path = results_dir / "causal_dml.json"
     if path.exists():
         return
@@ -882,7 +872,7 @@ def _seed_causal_json(results_dir: Path, cs_id: str, label: str) -> None:
 
 
 def _seed_feature_json(results_dir: Path, cs_id: str) -> None:
-    """Seed results/ch08_features.json for Ch08 feature summary."""
+    """写入第 8 章特征摘要所需的 results/ch08_features.json。"""
     path = results_dir / "ch08_features.json"
     if path.exists():
         return
@@ -907,7 +897,7 @@ def _seed_feature_json(results_dir: Path, cs_id: str) -> None:
 
 
 def _seed_temporal_json(results_dir: Path, cs_id: str) -> None:
-    """Seed results/ch09_temporal.json for Ch09 temporal summary."""
+    """写入第 9 章时序摘要所需的 results/ch09_temporal.json。"""
     path = results_dir / "ch09_temporal.json"
     if path.exists():
         return
@@ -926,11 +916,11 @@ def _seed_temporal_json(results_dir: Path, cs_id: str) -> None:
 
 
 def _seed_demo_predictions(cs_dir: Path, cs_id: str, primary_label: str) -> None:
-    """Seed demo prediction parquets for live-simulation notebooks (Ch25).
+    """为第 25 章实时模拟 notebook 写入演示预测 parquet。
 
-    Ch25 notebooks check CASE_DIR / "models" / "predictions_reg_{horizon}d.parquet"
-    first. CASE_DIR = get_case_study_dir() which redirects to ML4T_OUTPUT_DIR in tests.
-    We seed a single flat predictions file there so the first check succeeds.
+    第 25 章优先检查 CASE_DIR / "models" / "predictions_reg_{horizon}d.parquet"。
+    CASE_DIR 由 get_case_study_dir() 返回，测试时重定向至 ML4T_OUTPUT_DIR。
+    在该位置写入单个扁平预测文件，使首次检查即可通过。
     """
     try:
         import numpy as np
@@ -988,12 +978,12 @@ def _seed_demo_predictions(cs_dir: Path, cs_id: str, primary_label: str) -> None
 
 
 def _seed_news_features(output_dir: Path) -> None:
-    """Seed a minimal news_features.parquet for Ch10/08_text_feature_evaluation.
+    """为第 10 章 08_text_feature_evaluation 写入最小 news_features.parquet。
 
-    The notebook loads from get_output_dir(8, "fnspid") / "news_features.parquet".
-    In test mode that becomes {ML4T_OUTPUT_DIR}/ch08_fnspid/news_features.parquet.
-    Required columns: symbol, timestamp, fwd_ret_1d, fwd_ret_5d, fwd_ret_20d,
-    weighted_surprise, sentiment_mean, sentiment_momentum, coverage_count.
+    notebook 从 get_output_dir(8, "fnspid") / "news_features.parquet" 加载；测试模式下
+    对应 {ML4T_OUTPUT_DIR}/ch08_fnspid/news_features.parquet。必需字段为 symbol、
+    timestamp、fwd_ret_1d、fwd_ret_5d、fwd_ret_20d、weighted_surprise、
+    sentiment_mean、sentiment_momentum、coverage_count。
     """
     try:
         import numpy as np
@@ -1034,15 +1024,15 @@ def _seed_news_features(output_dir: Path) -> None:
 
 
 def _seed_ch16_parity_json() -> None:
-    """Seed cached parity JSON artifacts for Ch16 notebooks 15-18.
+    """为第 16 章 notebook 15-18 写入缓存的 parity JSON 文件。
 
-    These notebooks read from get_chapter_dir(16) / "resources" / "<name>.json".
-    That path is NOT redirected by ML4T_OUTPUT_DIR — it's a real code-repo path.
+    这些 notebook 从 get_chapter_dir(16) / "resources" / "<name>.json" 读取。
+    该路径不会被 ML4T_OUTPUT_DIR 重定向，而是代码仓库中的实际路径。
     """
     resources_dir = REPO_ROOT / "16_strategy_simulation" / "resources"
     resources_dir.mkdir(parents=True, exist_ok=True)
 
-    # NB15: lean_parity_results.json
+    # NB15：lean_parity_results.json
     _write_if_missing(
         resources_dir / "lean_parity_results.json",
         {
@@ -1086,34 +1076,31 @@ def _seed_ch16_parity_json() -> None:
         },
     )
 
-    # NB16 (case_study_lean_parity_results.json), NB17
-    # (backtrader_zipline_parity_results.json), and NB18
-    # (vectorbt_parity_results.json) are intentionally NOT seeded here.
-    # Their artifacts hold genuine engine-parity numbers and are committed under
-    # 16_strategy_simulation/resources/ (version-controlled, always present on
-    # checkout), so the fabricated CI fallbacks were removed. NB16 is reproducible
-    # via ml4t.backtest._validation.case_study_lean; NB17 and NB18 via
-    # validation/benchmark_suite.py.
+    # 此处刻意不写入 NB16（case_study_lean_parity_results.json）、
+    # NB17（backtrader_zipline_parity_results.json）和 NB18（vectorbt_parity_results.json）
+    # 这些文件保存真实的引擎一致性指标，并已提交到 16_strategy_simulation/resources/，
+    # 因此检出仓库后始终存在，不再使用伪造的 CI 回退数据。NB16 可通过
+    # ml4t.backtest._validation.case_study_lean 复现；NB17、NB18 可通过
+    # validation/benchmark_suite.py 复现
 
 
 def _write_if_missing(path: Path, data: dict) -> None:
-    """Write JSON file only if it doesn't already exist."""
+    """仅在文件不存在时写入 JSON。"""
     if path.exists():
         return
     path.write_text(json.dumps(data, indent=2))
 
 
 def seed_results(output_dir: Path, case_study_ids: list[str]) -> None:
-    """Write minimal fixture results into test output directories.
+    """向测试输出目录写入最小 fixture 结果。
 
-    Creates:
-    1. results/*.json — legacy format for downstream comparisons
-    2. run_log/registry.db — SQLite registry for case_study_insights + model_analysis
-    3. results/causal_dml.json — Ch15 causal insights
-    4. results/ch08_features.json, ch09_temporal.json — Ch08/09 summaries
+    生成以下文件：
+    1. results/*.json：下游比较使用的旧格式；
+    2. run_log/registry.db：供 case_study_insights 与 model_analysis 查询的 SQLite registry；
+    3. results/causal_dml.json：第 15 章因果分析摘要；
+    4. results/ch08_features.json、ch09_temporal.json：第 8、9 章摘要。
 
-    Only writes files that don't already exist (upstream notebooks may have
-    produced real results during the same test session).
+    仅在文件不存在时写入；同一测试会话中上游 notebook 可能已生成真实结果。
     """
     for cs_id in case_study_ids:
         setup_path = CS_ROOT / cs_id / "config" / "setup.yaml"
@@ -1125,7 +1112,7 @@ def seed_results(output_dir: Path, case_study_ids: list[str]) -> None:
         if not primary_label:
             continue
 
-        # Get all label configs for this case study
+        # 读取该案例研究的全部 label 配置
         labels = [primary_label]
         variants = setup.get("labels", {}).get("variants", [])
         if isinstance(variants, list):
@@ -1139,45 +1126,43 @@ def seed_results(output_dir: Path, case_study_ids: list[str]) -> None:
             if not label:
                 continue
 
-            # Linear fixture
+            # 线性模型 fixture
             linear_path = results_dir / f"linear_{label}.json"
             if not linear_path.exists():
                 linear_path.write_text(json.dumps(_linear_fixture(label), indent=2))
 
-            # GBM fixture
+            # GBM 测试 fixture
             gbm_path = results_dir / f"gbm_{label}.json"
             if not gbm_path.exists():
                 gbm_path.write_text(json.dumps(_gbm_fixture(label), indent=2))
 
-            # TabDL fixture
+            # TabDL 测试 fixture
             tabdl_path = results_dir / f"tabular_dl_{label}.json"
             if not tabdl_path.exists():
                 tabdl_path.write_text(json.dumps(_tabular_dl_fixture(label), indent=2))
 
-        # Registry DB — the primary data source for insights + analysis notebooks
+        # Registry DB：insights 与分析 notebook 的主要数据源
         _seed_registry_db(cs_dir, cs_id, primary_label)
 
-        # Backfill prediction parquets for ALL hashes in registry
-        # (must run AFTER _seed_registry_db, and also when registry was pre-seeded)
+        # 为 registry 中全部 hash 回填预测 parquet；必须在 _seed_registry_db 之后执行，
+        # 即使 registry 已预先写入也不能跳过
         _backfill_all_prediction_parquets(cs_dir, cs_id)
 
-        # Backfill daily_returns.parquet for ALL backtest hashes in registry
-        # so downstream notebooks (e.g., 17/01_portfolio_metrics) that resolve a
-        # backtest hash and read its daily-returns artifact have a file to load.
-        # Must run from outer loop because _seed_registry_db early-returns when
-        # the schema is already current, skipping any post-commit work.
+        # 为 registry 中全部 backtest hash 回填 daily_returns.parquet，使下游 notebook
+        # 例如 17/01_portfolio_metrics 在解析 hash 后有日收益文件可读。该操作必须在外层
+        # 循环执行，因为 schema 已是当前版本时 _seed_registry_db 会提前返回
         _backfill_all_backtest_artifacts(cs_dir)
 
-        # Ch15 causal insights
+        # 第 15 章因果分析摘要
         _seed_causal_json(results_dir, cs_id, primary_label)
 
-        # Ch08/09 feature + temporal summaries
+        # 第 8、9 章特征与时序摘要
         _seed_feature_json(results_dir, cs_id)
         _seed_temporal_json(results_dir, cs_id)
 
-        # Ch25 live-simulation demo predictions
+        # 第 25 章实时模拟演示预测
         _seed_demo_predictions(cs_dir, cs_id, primary_label)
 
-    # --- Non-case-study chapter fixtures ---
+    # 非案例研究章节的 fixture
     _seed_news_features(output_dir)
     _seed_ch16_parity_json()

@@ -14,45 +14,37 @@
 # ---
 
 # %% [markdown]
-# # Regime as Feature
+# # 将市场状态作为特征
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# This notebook demonstrates the **regime-as-feature** methodology: using
-# regime probabilities as input features to ML models, rather than switching
-# between specialized models based on detected regime.
+# 本 notebook 介绍**状态即特征**方法：将市场状态概率作为机器学习模型的输入，而不是
+# 根据识别出的状态在多个专用模型之间切换。
 #
-# **Learning Objectives**:
-# - Implement regime probabilities as ML features (vs hard switching)
-# - Compare regime-as-feature vs mixture-of-experts approaches
-# - Evaluate regime-aware vs baseline model performance
-# - Handle transition period instability in regime features
+# **学习目标**：
+# - 将市场状态概率实现为机器学习特征，并与硬切换方法比较
+# - 比较状态即特征与 Mixture of Experts 方法
+# - 评估状态感知模型与基准模型的表现
+# - 处理状态转换期内特征不稳定的问题
 #
-# **Book Reference**: Chapter 9, Section 9.5 (Regime Features)
+# **教材对应章节**：第 9 章第 9.5 节（市场状态特征）
 #
-# **Prerequisites**: `11_hmm_regimes` for HMM regime detection and
-# `12_wasserstein_regimes` for distribution-based regime clustering.
+# **前置内容**：`11_hmm_regimes` 中的 HMM 状态识别，以及
+# `12_wasserstein_regimes` 中基于分布的状态聚类。
 #
-# ### Scope: methodology demonstration, not lookahead-safe production
+# ### 范围说明：方法演示，不是无前视偏差的生产实现
 #
-# The HMM in this notebook is fit on the **full sample** before the downstream
-# regressors are evaluated via `TimeSeriesSplit`. The full-sample HMM fit
-# means the regime probabilities used as features carry information from
-# future folds into the training set; the downstream CV metrics are therefore
-# biased upward. The notebook serves as a **methodology demonstration**: it
-# shows how to wire regime probabilities into a regression and contrasts the
-# regime-as-feature pattern with mixture of experts. The reported RMSE and R²
-# illustrate the *mechanics*, not lookahead-safe out-of-sample performance.
+# 本 notebook 先在**全样本**上拟合 HMM，再通过 `TimeSeriesSplit` 评估下游回归模型。
+# 因此，作为特征使用的状态概率会把未来折的信息带入训练集，使下游 CV 指标存在向上
+# 偏差。本节只用于**方法演示**：展示如何把状态概率接入回归模型，并与 Mixture of
+# Experts 比较。报告的 RMSE 与 R² 用于说明*实现机制*，不代表无前视偏差的样本外表现。
 #
-# Lookahead-safe regime features (HMM refit inside each walk-forward fold,
-# filtered probabilities for the test period only) are demonstrated in the
-# case studies under `case_studies/` from Chapter 16 onward, where regime
-# features enter the per-case-study feature pipeline with point-in-time
-# discipline. The walk-forward caveat is repeated inline at the HMM-fit cell
-# below.
+# 第 16 章及之后的 `case_studies/` 案例会演示无前视偏差的状态特征：在每个滚动前推
+# 折内重新拟合 HMM，并且只为测试期计算滤波概率。届时，状态特征会按时点一致性要求
+# 进入各案例的特征流水线。下方 HMM 拟合单元会再次说明这一限制。
 
 # %%
-"""Regime as Feature — use regime probabilities as ML input features for regime-aware prediction."""
+"""将市场状态作为特征：用状态概率构造状态感知预测的机器学习输入。"""
 
 import warnings
 
@@ -85,7 +77,7 @@ from data import load_etfs, load_macro
 from utils.reproducibility import set_global_seeds
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产环境默认值；CI 通过 Papermill 注入覆盖参数
 START_DATE = "2005-01-01"
 END_DATE = "2024-06-30"
 N_SPLITS = 5
@@ -95,27 +87,27 @@ SEED = 42
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ## Load Data and Create Features
+# ## 加载数据并构造特征
 
 # %%
-# Load SPY from ETF universe
+# 从 ETF 标的池加载 SPY
 etfs = load_etfs(symbols=["SPY"])
 spy = etfs.select(["timestamp", "close"]).rename({"close": "SP500"}).sort("timestamp")
 
-# Load VIX from FRED macro
+# 从 FRED 宏观数据加载 VIX
 macro = load_macro()
 vix = macro.select(["timestamp", "vixcls"]).rename({"vixcls": "VIXCLS"}).sort("timestamp")
 
-# Join SPY and VIX
+# 合并 SPY 与 VIX
 data = spy.join(vix, on="timestamp", how="inner").drop_nulls().sort("timestamp")
 
-# Filter date range
+# 按日期范围过滤
 data = data.filter(
     (pl.col("timestamp") >= pl.lit(START_DATE).str.to_date())
     & (pl.col("timestamp") <= pl.lit(END_DATE).str.to_date())
 )
 
-# Feature engineering in Polars (before pandas conversion)
+# 转换为 pandas 前，先在 Polars 中完成特征工程
 data = (
     data.with_columns(
         returns=pl.col("SP500").log().diff() * 100,
@@ -133,35 +125,33 @@ data = (
     .drop_nulls()
 )
 
-# Convert to pandas for sklearn and hmmlearn
-# NOTE: sklearn, hmmlearn require numpy/pandas input
+# 转换为 pandas，供 sklearn 与 hmmlearn 使用
+# 注意：sklearn 与 hmmlearn 要求输入为 NumPy/pandas 数据
 df = data.to_pandas().set_index("timestamp")
 df.index = pd.DatetimeIndex(df.index)
 
-# Target: 5-day forward return (pandas for shift(-5) which is look-ahead)
+# 目标值：未来 5 日收益率；pandas 的 shift(-5) 用于构造前瞻标签
 df["target"] = df["returns"].shift(-5).rolling(5).sum()
 df = df.dropna()
 
 print(f"Data: {len(df)} observations from {df.index.min()} to {df.index.max()}")
 
 # %% [markdown]
-# ## Regime Detection with HMM
+# ## 使用 HMM 识别市场状态
 #
-# We refit a simple 2-state HMM here for self-containedness. See
-# `11_hmm_regimes` for a thorough treatment of initialization, model
-# selection, and label switching.
+# 为使本节能够独立运行，这里重新拟合一个简单的两状态 HMM。初始化、模型选择与标签
+# 切换的完整讨论见 `11_hmm_regimes`。
 #
-# **Critical**: We use **filtered** probabilities (forward algorithm only)
-# as features. Smoothed probabilities use future data and would introduce
-# look-ahead bias into the downstream ML models.
+# **关键要求**：特征使用只依赖前向算法的**滤波概率**。平滑概率会使用未来数据，
+# 从而向下游机器学习模型引入前视偏差。
 
 
 # %%
 def compute_filtered_probs(model: GaussianHMM, X: np.ndarray) -> np.ndarray:
-    """Compute filtered probabilities P(state_t | obs_{1:t}).
+    """计算滤波概率 P(state_t | obs_{1:t})。
 
-    Uses the forward algorithm internally, then normalizes.
-    Note: uses hmmlearn's private _compute_log_likelihood API.
+    内部先运行前向算法，再进行归一化。
+    注意：这里使用 hmmlearn 的私有 API `_compute_log_likelihood`。
     """
     framelogprob = model._compute_log_likelihood(X)
     n_samples = X.shape[0]
@@ -184,10 +174,10 @@ def compute_filtered_probs(model: GaussianHMM, X: np.ndarray) -> np.ndarray:
 
 
 # %%
-# Prepare data for HMM
+# 准备 HMM 输入数据
 X_hmm = df[["returns", "volatility"]].values
 
-# Fit HMM with 2 states
+# 拟合两状态 HMM
 n_states = 2
 hmm_model = GaussianHMM(
     n_components=n_states,
@@ -197,17 +187,17 @@ hmm_model = GaussianHMM(
 )
 hmm_model.fit(X_hmm)
 
-# Get regime predictions using filtered (causal) probabilities
+# 使用满足因果性的滤波概率生成状态预测
 df["regime"] = hmm_model.predict(X_hmm)
 regime_probs = compute_filtered_probs(hmm_model, X_hmm)
 
-# Label states by volatility (ensure consistent labeling)
+# 按波动率标记状态，保持标签口径一致
 regime_vols = df.groupby("regime")["volatility"].mean()
 low_vol_state = regime_vols.idxmin()
 high_vol_state = regime_vols.idxmax()
 
-# Rename to ensure state 0 = low vol, state 1 = high vol
-# Simplified label switching — see 11_hmm_regimes for variance-based sorting
+# 重命名标签，确保状态 0 为低波动、状态 1 为高波动
+# 这里只做简化标签切换；按方差排序的方法见 11_hmm_regimes
 if low_vol_state == 1:
     df["regime"] = 1 - df["regime"]
     regime_probs = regime_probs[:, ::-1]
@@ -225,47 +215,42 @@ for regime in [0, 1]:
     print(f"{label}: {pct:.1f}% of time, mean ret: {mean_ret:.3f}%, vol: {mean_vol:.1f}%")
 
 # %% [markdown]
-# **Walk-forward caveat**: The HMM above is fit on the full dataset for
-# demonstration simplicity. In production, the HMM must be refit inside
-# each walk-forward fold — fit on training data, then extract filtered
-# probabilities only for the test period. The full-sample fit here means
-# regime features carry information from future folds into the training
-# set, biasing the downstream CV results upward. The comparison below
-# still illustrates the *relative* benefit of regime-as-feature vs
-# mixture-of-experts, but absolute performance numbers should not be
-# taken at face value.
+# **滚动前推限制**：为简化演示，上述 HMM 在完整数据集上拟合。生产环境必须在每个
+# 滚动前推折内重新拟合 HMM：只在训练数据上拟合，再仅为测试期提取滤波概率。当前的
+# 全样本拟合会把未来折信息带入训练集，使下游 CV 结果产生向上偏差。下方比较仍可用于
+# 理解状态即特征与 Mixture of Experts 的*相对*差异，但不能直接采用绝对表现数值。
 
 # %% [markdown]
-# ## Approach 1: Regime-as-Feature
+# ## 方法一：状态即特征
 #
-# Include the regime probability as a feature in a single model.
+# 将市场状态概率作为单一模型的一项输入特征。
 #
-# **Properties relative to mixture of experts**:
-# - Single model to maintain rather than one per regime
-# - Smooth transitions at regime boundaries (the feature varies continuously)
-# - Model learns the weighting of regime information from the data
-# - Misclassified regimes degrade the feature, not the model assignment
+# **与 Mixture of Experts 相比的特点**：
+# - 只需维护一个模型，不必为每种状态分别维护模型
+# - 状态边界处的转换更平滑，因为特征连续变化
+# - 模型从数据中学习状态信息的权重
+# - 状态误分类只会削弱特征，而不会直接导致模型分派错误
 
 # %%
-# Define feature sets
+# 定义特征组
 base_features = ["returns", "volatility", "momentum_21", "momentum_63", "vix_zscore"]
 regime_features = base_features + ["prob_high_vol"]
 
-# Prepare data
+# 准备数据
 X_base = df[base_features].values
 X_regime = df[regime_features].values
 y = df["target"].values
 
-# Time-series cross-validation
+# 时间序列交叉验证
 tscv = TimeSeriesSplit(n_splits=N_SPLITS)
 
-# Scale features
+# 缩放特征
 scaler_base = StandardScaler()
 scaler_regime = StandardScaler()
 
 
 def evaluate_model(model_class, X, y, scaler, **kwargs):
-    """Evaluate model with time-series cross-validation."""
+    """使用时间序列交叉验证评估模型。"""
     scores_rmse = []
     scores_r2 = []
 
@@ -273,11 +258,11 @@ def evaluate_model(model_class, X, y, scaler, **kwargs):
         X_train, X_test = X[train_idx], X[test_idx]
         y_train, y_test = y[train_idx], y[test_idx]
 
-        # Scale
+        # 缩放
         X_train_scaled = scaler.fit_transform(X_train)
         X_test_scaled = scaler.transform(X_test)
 
-        # Fit and predict
+        # 拟合并预测
         model = model_class(**kwargs)
         model.fit(X_train_scaled, y_train)
         y_pred = model.predict(X_test_scaled)
@@ -288,7 +273,7 @@ def evaluate_model(model_class, X, y, scaler, **kwargs):
     return np.mean(scores_rmse), np.mean(scores_r2)
 
 
-# Evaluate models with and without regime features
+# 分别评估包含与不包含市场状态特征的模型
 print("=== Approach 1: Regime-as-Feature ===\n")
 print("Ridge Regression:")
 rmse_base, r2_base = evaluate_model(Ridge, X_base, y, scaler_base, alpha=1.0)
@@ -323,24 +308,24 @@ improvement_gb = (rmse_base_gb - rmse_regime_gb) / rmse_base_gb * 100
 print(f"  Improvement:    {improvement_gb:.2f}% RMSE reduction")
 
 # %% [markdown]
-# ## Approach 2: Mixture of Experts
+# ## 方法二：Mixture of Experts
 #
-# **Alternative approach**: Train separate models for each regime and switch between them.
+# **替代方法**：为每种市场状态分别训练模型，并在模型之间切换。
 #
-# **Advantages**:
-# - Models can capture fundamentally different dynamics
-# - More interpretable (separate coefficients per regime)
+# **优点**：
+# - 不同模型可以刻画本质不同的动态
+# - 每种状态拥有独立系数，可解释性更强
 #
-# **Disadvantages**:
-# - Less data per model (training split by regime)
-# - Sharp transitions at regime boundaries
-# - Sensitive to regime misclassification
-# - Multiple models to maintain
+# **缺点**：
+# - 训练数据按状态拆分后，每个模型的样本更少
+# - 状态边界处会发生突变
+# - 对状态误分类较敏感
+# - 需要维护多个模型
 
 
 # %%
 def mixture_of_experts_cv(X, y, regimes, model_class, tscv, **kwargs):
-    """Evaluate mixture of experts with time-series CV."""
+    """使用时间序列交叉验证评估 Mixture of Experts。"""
     scores_rmse = []
     scores_r2 = []
 
@@ -350,29 +335,29 @@ def mixture_of_experts_cv(X, y, regimes, model_class, tscv, **kwargs):
         regime_train = regimes[train_idx]
         regime_test = regimes[test_idx]
 
-        # Scale
+        # 缩放
         scaler = StandardScaler()
         X_train_scaled = scaler.fit_transform(X_train)
         X_test_scaled = scaler.transform(X_test)
 
-        # Train separate models per regime
+        # 为每种状态分别训练模型
         models = {}
         for r in [0, 1]:
             mask = regime_train == r
-            if mask.sum() < 20:  # Not enough data
+            if mask.sum() < 20:  # 数据不足
                 continue
             model = model_class(**kwargs)
             model.fit(X_train_scaled[mask], y_train[mask])
             models[r] = model
 
-        # Predict using regime-specific models
+        # 使用对应状态的模型进行预测
         y_pred = np.zeros(len(y_test))
         for r in [0, 1]:
             mask = regime_test == r
             if r in models and mask.sum() > 0:
                 y_pred[mask] = models[r].predict(X_test_scaled[mask])
             elif mask.sum() > 0:
-                # Fallback if no model for this regime
+                # 当前状态没有模型时采用回退模型
                 fallback_model = list(models.values())[0]
                 y_pred[mask] = fallback_model.predict(X_test_scaled[mask])
 
@@ -407,10 +392,10 @@ print(f"  vs Single model: {'Better' if rmse_moe_gb < rmse_base_gb else 'Worse'}
 print(f"  vs Regime-as-feature: {'Better' if rmse_moe_gb < rmse_regime_gb else 'Worse'}")
 
 # %% [markdown]
-# ## Comparison Summary
+# ## 比较汇总
 
 # %%
-# Collect results
+# 汇总结果
 results = pd.DataFrame(
     {
         "Approach": [
@@ -427,16 +412,16 @@ results = pd.DataFrame(
 
 display(results)
 
-# Best approach
+# 最佳方法
 best_rmse = results["GB RMSE"].min()
 best_approach = results.loc[results["GB RMSE"].idxmin(), "Approach"]
 print(f"\nBest approach (GB by RMSE): {best_approach}")
 
 # %% [markdown]
-# ## Visualizing Regime-Aware Predictions
+# ## 状态感知预测可视化
 
 # %%
-# Train final model with regime features on last 80% of data
+# 在前 80% 数据上训练包含状态特征的最终模型
 split_idx = int(len(df) * 0.8)
 X_train_final = X_regime[:split_idx]
 X_test_final = X_regime[split_idx:]
@@ -451,7 +436,7 @@ model_final = GradientBoostingRegressor(n_estimators=100, max_depth=3, random_st
 model_final.fit(X_train_scaled, y_train_final)
 y_pred_final = model_final.predict(X_test_scaled)
 
-# Get test period data
+# 获取测试期数据
 test_dates = df.index[split_idx:]
 test_df = df.iloc[split_idx:].copy()
 test_df["predicted"] = y_pred_final
@@ -460,9 +445,9 @@ test_df["actual"] = y_test_final
 # %%
 fig, axes = plt.subplots(4, 1, figsize=(14, 12), sharex=True)
 
-# Price with regime coloring
+# 按市场状态为价格着色
 ax = axes[0]
-colors = ["#1f77b4", "#d62728"]  # Blue/vermillion (colorblind-safe)
+colors = ["#1f77b4", "#d62728"]  # 蓝色/朱红色，对色觉缺陷较友好
 regime_names = ["Low Vol", "High Vol"]
 for regime in range(2):
     mask = test_df["regime"] == regime
@@ -478,7 +463,7 @@ ax.set_ylabel("S&P 500")
 ax.set_title("S&P 500 Colored by Regime")
 ax.legend(loc="upper left")
 
-# Regime probabilities
+# 状态概率
 ax = axes[1]
 ax.fill_between(
     test_df.index, 0, test_df["prob_high_vol"], alpha=0.7, color="red", label="P(High Vol)"
@@ -486,7 +471,7 @@ ax.fill_between(
 ax.set_ylabel("Probability")
 ax.set_title("High-Volatility Regime Probability")
 
-# Predictions vs Actual
+# 预测值与实际值
 ax = axes[2]
 ax.plot(test_df.index, test_df["actual"], label="Actual", linewidth=0.8, alpha=0.7)
 ax.plot(test_df.index, test_df["predicted"], label="Predicted", linewidth=0.8, alpha=0.7)
@@ -495,7 +480,7 @@ ax.set_ylabel("5-Day Return (%)")
 ax.set_title("Regime-Aware Model: Predicted vs Actual Returns")
 ax.legend()
 
-# Prediction error by regime
+# 各状态下的预测误差
 ax = axes[3]
 test_df["error"] = test_df["predicted"] - test_df["actual"]
 for regime in range(2):
@@ -517,10 +502,10 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# ## Feature Importance Analysis
+# ## 特征重要性分析
 
 # %%
-# Feature importance from the regime-aware model
+# 状态感知模型的特征重要性
 feature_importance = pd.DataFrame(
     {"Feature": regime_features, "Importance": model_final.feature_importances_}
 ).sort_values("Importance", ascending=True)
@@ -533,14 +518,12 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# **Interpretation**: If `prob_high_vol` ranks among the top features, the model
-# is learning regime-conditional relationships — the regime-as-feature approach
-# is adding value beyond what the base features provide. If it ranks low, the
-# base features may already capture the regime information implicitly (e.g.,
-# volatility correlates with regime state).
+# **解释**：如果 `prob_high_vol` 位列重要特征前列，说明模型正在学习依赖市场状态的
+# 关系，状态即特征方法提供了基础特征之外的信息。如果其排名较低，基础特征可能已经
+# 隐含了状态信息，例如波动率本身与市场状态相关。
 
 # %% [markdown]
-# ## Error Analysis by Regime
+# ## 分状态误差分析
 
 # %%
 print("=== Error Analysis by Regime ===\n")
@@ -556,16 +539,14 @@ for regime in [0, 1]:
     print()
 
 # %% [markdown]
-# ## Technical Pitfalls
+# ## 技术注意事项
 #
-# See Section 9.5 and `11_hmm_regimes` for a thorough treatment of HMM
-# estimation pitfalls (EM sensitivity, label switching, number-of-states
-# selection). The key practical concern for regime-as-feature is
-# **walk-forward discipline**: refit the HMM inside each CV fold to avoid
-# leaking future regime information into training features.
+# HMM 估计中的 EM 敏感性、标签切换和状态数选择等问题，详见第 9.5 节与
+# `11_hmm_regimes`。状态即特征方法最重要的实践要求是遵守**滚动前推规程**：在每个
+# CV 折内重新拟合 HMM，避免将未来市场状态信息泄漏至训练特征。
 
 # %% [markdown]
-# ## Summary Statistics for Chapter
+# ## 本节汇总统计
 
 # %%
 summary = {
@@ -585,16 +566,14 @@ for key, value in summary.items():
     print(f"{key}: {value}")
 
 # %% [markdown]
-# ## ml4t-engineer: Temporal Feature Generation
+# ## ml4t-engineer：生成时序特征
 #
-# So far we used HMM probabilities as regime features. `ml4t-engineer`
-# provides a richer feature toolkit combining regime indicators, volatility
-# features, and entropy — all as Polars expressions composable in
-# `with_columns()`. This demonstrates the feature catalog that would feed
-# into downstream ML models (Ch11-12).
+# 以上使用 HMM 概率作为状态特征。`ml4t-engineer` 还提供更完整的工具集，将状态指标、
+# 波动率特征和熵统一表示为可在 `with_columns()` 中组合的 Polars 表达式。这里展示的
+# 特征目录可直接作为第 11-12 章下游机器学习模型的输入。
 
 # %%
-# Reload data as Polars for ml4t-engineer feature generation
+# 重新加载为 Polars 数据，以便使用 ml4t-engineer 生成特征
 etfs = load_etfs(symbols=["SPY"])
 spy_pl = (
     etfs.select(["timestamp", "open", "high", "low", "close", "volume"])
@@ -603,7 +582,7 @@ spy_pl = (
     .drop_nulls()
 )
 
-# Generate a comprehensive feature set in one pipeline
+# 在一条流水线中生成完整特征组
 spy_features = spy_pl.with_columns(
     hurst=hurst_exponent("close", period=100),
     chop=choppiness_index("high", "low", "close", period=14),
@@ -613,7 +592,7 @@ spy_features = spy_pl.with_columns(
     entropy=rolling_entropy("returns", window=50, n_bins=10),
 )
 
-# Add volatility regime probabilities (returns dict of expressions)
+# 加入波动率状态概率；该函数返回表达式字典
 vol_regime_exprs = volatility_regime_probability("returns")
 spy_features = spy_features.with_columns(**vol_regime_exprs)
 
@@ -623,15 +602,14 @@ spy_features.select(["timestamp", "hurst", "chop", "regime", "rv_20", "garch_vol
 )
 
 # %% [markdown]
-# ### Regime-Conditional Features
+# ### 状态条件特征
 #
-# `regime_conditional_features()` creates interaction terms between a base
-# feature and detected regime — e.g., "momentum only in trending regime."
-# This avoids manual if/else logic and produces sparse features that tree
-# models can split on efficiently.
+# `regime_conditional_features()` 在基础特征与识别出的状态之间构造交互项，例如“只在
+# 趋势状态下生效的动量”。这样无需手写 if/else 逻辑，并能生成便于树模型高效切分的
+# 稀疏特征。
 
 # %%
-# Create regime-conditional momentum features
+# 构造状态条件动量特征
 cond_features = regime_conditional_features("returns", "regime", regime_values=[-1, 0, 1])
 spy_cond = spy_features.with_columns(**cond_features)
 
@@ -642,32 +620,25 @@ for col_name in sorted(cond_features.keys()):
     print(f"  {col_name}: {non_zero} non-zero values ({100 * non_zero / len(vals):.1f}%)")
 
 # %% [markdown]
-# **Interpretation**: Each conditional feature is non-zero only during its
-# assigned regime, creating a natural interaction effect. For example,
-# `returns_bear` (regime=-1) captures momentum only during range-bound
-# periods, while `returns_bull` (regime=1) captures it during strong trends.
-# Tree-based models can learn regime-specific coefficients from these features.
+# **解释**：每项条件特征只在对应状态下非零，从而形成自然的交互效应。例如，
+# `returns_bear`（regime=-1）只在区间震荡期刻画动量，`returns_bull`（regime=1）
+# 则在强趋势期刻画动量。树模型可以从这些特征中学习状态特定的系数。
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# 1. **Regime-as-Feature** uses a single model with the regime probability
-#    as an additional feature; on this single-symbol test the GB
-#    Regime-as-Feature configuration achieves the lowest RMSE among the
-#    three configurations reported in the comparison table above
-# 2. **Mixture of Experts** trains a separate model per regime, which reduces
-#    the training sample per model and produces sharper transitions at
-#    regime boundaries
-# 3. **Regime probability matters** — often ranks high in feature importance
-# 4. **Error patterns differ by regime** — high-vol periods harder to predict
-# 5. **Watch for pitfalls** — EM sensitivity, label switching, overfitting
-# 6. **Cross-validate properly** — always use time-series CV for financial data
-# 7. **ml4t-engineer composes features declaratively** — regime indicators,
-#    volatility estimators, entropy, and conditional features in a single
-#    `with_columns()` pipeline
-# 8. **Regime-conditional features** create natural interaction terms that
-#    tree models exploit without manual feature engineering
+# 1. **状态即特征**使用单一模型，将状态概率作为额外输入；在本次单标的测试中，
+#    GB 状态即特征配置的 RMSE 是上表三种配置中最低的
+# 2. **Mixture of Experts**为每种状态分别训练模型，会减少单个模型的训练样本，
+#    并使状态边界处的预测变化更为突兀
+# 3. **状态概率具有信息量**，在特征重要性中通常排名较高
+# 4. **误差模式随状态变化**，高波动期通常更难预测
+# 5. **注意估计问题**，包括 EM 敏感性、标签切换与过拟合
+# 6. **正确进行交叉验证**，金融数据必须使用时间序列 CV
+# 7. **ml4t-engineer 以声明式方式组合特征**，可在单条 `with_columns()` 流水线中
+#    同时构造状态指标、波动率估计量、熵与条件特征
+# 8. **状态条件特征**形成自然交互项，无需手工特征工程，树模型即可利用
 #
-# **Previous**: `11_hmm_regimes` for HMM estimation and filtered probability
-# extraction; `12_wasserstein_regimes` for distribution-based regime clustering.
-# **Next**: `14_panel_features` for cross-sectional and panel feature construction.
+# **前序内容**：`11_hmm_regimes` 介绍 HMM 估计与滤波概率提取，
+# `12_wasserstein_regimes` 介绍基于分布的状态聚类。
+# **下一步**：`14_panel_features` 介绍截面与面板特征构造。

@@ -14,34 +14,30 @@
 # ---
 
 # %% [markdown]
-# # Panel Features: Pairwise and Cross-Sectional Transforms
+# # 面板特征：成对关系与截面变换
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# This notebook demonstrates panel-level temporal features: pairwise
-# relationships (cointegration, Kalman hedge ratios, O-U half-life) and
-# cross-sectional transforms (ranking, relative features, universe
-# aggregation).
+# 本 notebook 介绍面板层面的时序特征，包括成对关系（协整、Kalman 对冲比率、O-U
+# 半衰期）和截面变换（排名、相对特征、标的池聚合）。
 #
-# Panel features matter because temporal features computed in isolation
-# (volatility, momentum, regime probabilities) gain signal when placed
-# in cross-sectional context — a 25% conditional volatility means
-# different things for a utility stock and a biotech.
+# 面板特征之所以重要，是因为单独计算的波动率、动量、状态概率等时序特征，放入截面
+# 语境后往往更有信息量。例如，25% 的条件波动率对公用事业股与生物科技股含义不同。
 #
-# **Learning Objectives**:
-# - Rank temporal features cross-sectionally for relative positioning
-# - Compute relative temporal features (vs. sector, vs. market)
-# - Test for cointegration using Engle-Granger and Johansen methods
-# - Estimate dynamic hedge ratios with Kalman filter
-# - Compute Ornstein-Uhlenbeck half-life for mean-reversion speed
+# **学习目标**：
+# - 对时序特征进行截面排名，用于相对配置
+# - 计算相对于行业和市场的时序特征
+# - 使用 Engle-Granger 与 Johansen 方法检验协整
+# - 使用 Kalman Filter 估计动态对冲比率
+# - 计算 Ornstein-Uhlenbeck 半衰期，衡量均值回归速度
 #
-# **Book Reference**: Chapter 9, Section 9.6 (Cross-Sectional and Panel Features)
+# **教材对应章节**：第 9 章第 9.6 节（截面与面板特征）
 #
-# **Prerequisites**: `04_kalman_filter` for Kalman filter mechanics,
-# `11_hmm_regimes` for regime features used in universe aggregation.
+# **前置内容**：`04_kalman_filter` 中的 Kalman Filter 机制，以及
+# `11_hmm_regimes` 中用于标的池聚合的市场状态特征。
 
 # %%
-"""Panel Features — pairwise and cross-sectional transforms for multi-asset temporal features."""
+"""面板特征：对多资产时序特征进行成对关系与截面变换。"""
 
 import warnings
 
@@ -52,7 +48,7 @@ import numpy as np
 import pandas as pd
 import polars as pl
 
-# Kalman filter for dynamic hedge ratio
+# 使用 Kalman Filter 估计动态对冲比率
 from filterpy.kalman import KalmanFilter
 from IPython.display import display
 from ml4t.engineer.features.cross_asset import (
@@ -63,7 +59,7 @@ from ml4t.engineer.features.cross_asset import (
 )
 from sklearn.linear_model import LinearRegression
 
-# Cointegration tests
+# 协整检验
 from statsmodels.tsa.stattools import adfuller, coint
 from statsmodels.tsa.vector_ar.vecm import coint_johansen
 
@@ -71,46 +67,45 @@ from data import load_etfs
 from utils.paths import get_case_study_dir
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
-MAX_SYMBOLS = 0  # 0 = all symbols
+# 生产环境默认值；CI 通过 Papermill 注入覆盖参数
+MAX_SYMBOLS = 0  # 0 表示使用全部标的
 START_DATE = "2015-01-01"
 END_DATE = "2024-12-31"
 
 # %% [markdown]
-# ## Load Data
+# ## 加载数据
 #
-# We use ETF pairs from the ETF Universe dataset to demonstrate pairs trading.
-# Classic cointegrated pairs include:
-# - **GLD/SLV** - Gold vs Silver (precious metals)
-# - **XLE/USO** - Energy sector vs Crude Oil
-# - **QQQ/SMH** - Nasdaq 100 vs Semiconductors (tech exposure)
+# 使用 ETF Universe 数据集中的 ETF 组合演示配对交易。经典协整组合包括：
+# - **GLD/SLV**：黄金与白银，贵金属
+# - **XLE/USO**：能源行业与原油
+# - **QQQ/SMH**：Nasdaq 100 与半导体，科技敞口
 
 # %%
-# Load ETF universe data
+# 加载 ETF 标的池数据
 etf_data = load_etfs()
 if MAX_SYMBOLS > 0:
     symbols = etf_data["symbol"].unique().sort().to_list()[:MAX_SYMBOLS]
     etf_data = etf_data.filter(pl.col("symbol").is_in(symbols))
 
-# Filter date range
+# 按日期范围过滤
 etf_data = etf_data.filter(
     pl.col("timestamp").is_between(pl.lit(START_DATE).str.to_date(), pl.lit(END_DATE).str.to_date())
 )
 
-# Define pairs to test for cointegration
-# Primary pair: XLE/USO (energy sector vs crude oil) with structural relationship
-# Fallback pair: SPY/QQQ (available in all datasets for testing)
+# 定义待检验协整关系的组合
+# 主要组合：XLE/USO，即具有结构关系的能源行业与原油
+# 回退组合：SPY/QQQ，在全部测试数据集中均可用
 available_symbols = etf_data["symbol"].unique().to_list()
 if "XLE" in available_symbols and "USO" in available_symbols:
-    PAIR_Y = "XLE"  # Energy Sector ETF
-    PAIR_X = "USO"  # Crude Oil ETF
+    PAIR_Y = "XLE"  # 能源行业 ETF
+    PAIR_X = "USO"  # 原油 ETF
 else:
-    # Fallback to symbols available in test fixtures
+    # 回退到测试 fixture 中可用的标的
     print("Using fallback pair SPY/QQQ (XLE/USO not available)")
     PAIR_Y = "SPY"
     PAIR_X = "QQQ"
 
-# Extract prices for the pair
+# 提取组合价格
 # %%
 pair_y = (
     etf_data.filter(pl.col("symbol") == PAIR_Y)
@@ -126,10 +121,10 @@ pair_x = (
     .sort("timestamp")
 )
 
-# Join on date (inner join to align dates)
+# 按日期 inner join，以对齐交易日
 df_pl = pair_y.join(pair_x, on="timestamp", how="inner")
 
-# Convert to pandas for statsmodels/sklearn
+# 转换为 pandas，供 statsmodels/sklearn 使用
 df = df_pl.to_pandas().set_index("timestamp")
 df.index = pd.DatetimeIndex(df.index)
 
@@ -139,16 +134,16 @@ print(f"{PAIR_Y} range: ${df['Y'].min():.2f} - ${df['Y'].max():.2f}")
 print(f"{PAIR_X} range: ${df['X'].min():.2f} - ${df['X'].max():.2f}")
 
 # %% [markdown]
-# ## Cointegration Testing
+# ## 协整检验
 #
-# Two standard approaches:
-# - **Engle-Granger**: Two-step test - regress Y on X, then test residuals for stationarity
-# - **Johansen**: System-based test for multiple cointegrating relationships
+# 两种标准方法：
+# - **Engle-Granger**：两步检验，先用 X 回归 Y，再检验残差平稳性
+# - **Johansen**：基于系统的方法，可检验多项协整关系
 #
-# We apply both tests - if they agree, we have stronger evidence of cointegration.
+# 同时使用两种检验；若结论一致，协整证据更强。
 
 # %%
-# Engle-Granger cointegration test
+# Engle-Granger 协整检验
 eg_stat, eg_pval, _ = coint(df["Y"], df["X"], trend="c")[:3]
 
 print("=== Engle-Granger Cointegration Test ===")
@@ -157,41 +152,39 @@ print(f"P-value: {eg_pval:.4f}")
 print(f"Conclusion: {'Cointegrated' if eg_pval < 0.05 else 'Not cointegrated'} at 5% level")
 
 # %%
-# Johansen cointegration test
+# Johansen 协整检验
 joh_result = coint_johansen(df[["Y", "X"]], det_order=0, k_ar_diff=1)
 trace_stats = joh_result.lr1
-crit_values = joh_result.cvt[:, 1]  # 95% critical values
+crit_values = joh_result.cvt[:, 1]  # 95% 临界值
 
 print("\n=== Johansen Cointegration Test ===")
 print(f"Trace statistic (r=0): {trace_stats[0]:.4f} (critical: {crit_values[0]:.4f})")
 print(f"Trace statistic (r≤1): {trace_stats[1]:.4f} (critical: {crit_values[1]:.4f})")
 
-# Reject if trace stat > critical value
+# 迹统计量大于临界值时拒绝原假设
 johansen_sig = trace_stats[0] > crit_values[0]
 print(f"Conclusion: {'Cointegrated' if johansen_sig else 'Not cointegrated'} at 5% level")
 
-# Cointegrating vector (normalized)
+# 标准化协整向量
 coint_vector = joh_result.evec[:, 0]
 hedge_ratio_joh = -coint_vector[1] / coint_vector[0]
 print(f"\nImplied hedge ratio from Johansen: {hedge_ratio_joh:.4f}")
 
 # %% [markdown]
-# When both tests agree on cointegration, we have stronger evidence of a
-# long-run equilibrium relationship. When they disagree, treat the pair
-# with caution — the relationship may be fragile or sensitive to the
-# sample period. The Johansen-implied hedge ratio often differs from OLS
-# because the two methods weight observations differently.
+# 两种检验均支持协整时，长期均衡关系的证据更强。如果两者结论不一致，应谨慎处理该组合，
+# 因为关系可能较脆弱，或对样本区间敏感。Johansen 隐含的对冲比率经常与 OLS 不同，
+# 原因是两种方法对观测的权重不同。
 
 # %% [markdown]
-# ## Spread Construction
+# ## 构造价差
 #
-# ### Static Hedge Ratio (OLS)
+# ### 静态对冲比率（OLS）
 #
-# The simplest approach: regress Y on X to find the hedge ratio $\beta$.
-# Spread $= Y - \beta X$
+# 最简单的方法是用 X 回归 Y，得到对冲比率 $\beta$。
+# 价差 $= Y - \beta X$
 
 # %%
-# OLS hedge ratio
+# OLS 对冲比率
 ols = LinearRegression()
 ols.fit(df[["X"]], df["Y"])
 hedge_ratio_ols = ols.coef_[0]
@@ -200,72 +193,72 @@ intercept_ols = ols.intercept_
 print(f"OLS Hedge Ratio: {hedge_ratio_ols:.4f}")
 print(f"OLS Intercept: {intercept_ols:.4f}")
 
-# Compute spread
+# 计算价差
 df["spread_ols"] = df["Y"] - hedge_ratio_ols * df["X"]
 
-# Test spread stationarity
+# 检验价差平稳性
 adf_stat, adf_pval, _, _, _, _ = adfuller(df["spread_ols"], autolag="AIC")
 print(f"\nSpread ADF test: stat={adf_stat:.4f}, p-value={adf_pval:.4f}")
 print(f"Spread is {'stationary' if adf_pval < 0.05 else 'non-stationary'}")
 
 # %% [markdown]
-# ### Dynamic Hedge Ratio (Kalman Filter)
+# ### 动态对冲比率（Kalman Filter）
 #
-# The hedge ratio may change over time. A Kalman filter provides:
-# - Adaptive estimation as new data arrives
-# - Smooth transitions in the hedge ratio
-# - Natural handling of non-stationarity in the relationship
+# 对冲比率可能随时间变化。Kalman Filter 具有以下特点：
+# - 新数据到达后自适应更新估计
+# - 对冲比率平滑变化
+# - 能够自然处理关系中的非平稳性
 
 
 # %%
 def kalman_hedge_ratio(y: np.ndarray, x: np.ndarray) -> tuple:
     """
-    Estimate time-varying hedge ratio using Kalman filter.
+    使用 Kalman Filter 估计时变对冲比率。
 
-    Returns:
-        hedge_ratios: Array of time-varying hedge ratios
-        intercepts: Array of time-varying intercepts
+    返回：
+        hedge_ratios：时变对冲比率数组
+        intercepts：时变截距数组
     """
     n = len(y)
 
-    # State: [intercept, hedge_ratio]
+    # 状态：[截距, 对冲比率]
     kf = KalmanFilter(dim_x=2, dim_z=1)
 
-    # Transition matrix (random walk for states)
+    # 转移矩阵，状态服从随机游走
     kf.F = np.eye(2)
 
-    # Measurement function: y_t = [1, x_t] @ [alpha, beta]
-    # We'll update H at each step
+    # 测量函数：y_t = [1, x_t] @ [alpha, beta]
+    # 每一步更新 H
 
-    # Initial state
-    kf.x = np.array([[0.0], [1.0]])  # Start with hedge ratio = 1
+    # 初始状态
+    kf.x = np.array([[0.0], [1.0]])  # 对冲比率初值为 1
 
-    # Covariance matrices
-    kf.P = np.eye(2) * 1.0  # Initial state covariance
-    kf.R = np.array([[1e-3]])  # Measurement noise (small)
-    kf.Q = np.eye(2) * 1e-5  # Process noise (slow-changing states)
+    # 协方差矩阵
+    kf.P = np.eye(2) * 1.0  # 初始状态协方差
+    kf.R = np.array([[1e-3]])  # 较小的测量噪声
+    kf.Q = np.eye(2) * 1e-5  # 过程噪声，状态缓慢变化
 
     hedge_ratios = np.zeros(n)
     intercepts = np.zeros(n)
 
     for t in range(n):
-        # Update measurement matrix for current x value
+        # 根据当前 x 更新测量矩阵
         kf.H = np.array([[1.0, x[t]]])
 
-        # Predict
+        # 预测
         kf.predict()
 
-        # Update with measurement y_t
+        # 使用测量值 y_t 更新
         kf.update(np.array([[y[t]]]))
 
-        # Store estimates
+        # 保存估计
         intercepts[t] = kf.x[0, 0]
         hedge_ratios[t] = kf.x[1, 0]
 
     return hedge_ratios, intercepts
 
 
-# Apply Kalman filter
+# 应用 Kalman Filter
 hedge_ratios_kf, intercepts_kf = kalman_hedge_ratio(df["Y"].values, df["X"].values)
 
 df["hedge_ratio_kf"] = hedge_ratios_kf
@@ -275,24 +268,24 @@ print(f"Kalman hedge ratio range: [{hedge_ratios_kf.min():.4f}, {hedge_ratios_kf
 print(f"Final hedge ratio: {hedge_ratios_kf[-1]:.4f}")
 
 # %% [markdown]
-# ## Mean-Reversion Half-Life
+# ## 均值回归半衰期
 #
-# The half-life measures how quickly the spread reverts to its mean.
-# Estimated from an AR(1) model: spread_t = α + ρ * spread_{t-1} + ε
+# 半衰期衡量价差回归均值的速度。根据 AR(1) 模型估计：
+# spread_t = α + ρ * spread_{t-1} + ε
 # Half-life = -ln(2) / ln(ρ)
 
 
 # %%
 def estimate_half_life(spread: pd.Series) -> float:
-    """Estimate mean-reversion half-life from spread series."""
+    """根据价差序列估计均值回归半衰期。"""
     spread = spread.dropna()
     spread_lag = spread.shift(1).dropna()
     spread_diff = spread.diff().dropna()
 
-    # Align indices
+    # 对齐索引
     spread_lag = spread_lag.iloc[:-1] if len(spread_lag) > len(spread_diff) else spread_lag
 
-    # Regress spread_diff on spread_lag
+    # 用 spread_lag 回归 spread_diff
     X = spread_lag.values.reshape(-1, 1)
     y = spread_diff.values[: len(X)]
 
@@ -300,10 +293,10 @@ def estimate_half_life(spread: pd.Series) -> float:
     reg.fit(X, y)
     phi = reg.coef_[0]
 
-    # Half-life = -ln(2) / ln(1 + phi)
-    # For small phi: half-life ≈ -ln(2) / phi
+    # 半衰期 = -ln(2) / ln(1 + phi)
+    # 当 phi 较小时：half-life ≈ -ln(2) / phi
     if phi >= 0:
-        return np.inf  # No mean reversion
+        return np.inf  # 不存在均值回归
     half_life = -np.log(2) / phi
     return max(1, half_life)
 
@@ -315,24 +308,23 @@ print(f"Half-life (OLS spread): {half_life_ols:.1f} days")
 print(f"Half-life (Kalman spread): {half_life_kf:.1f} days")
 
 # %% [markdown]
-# The half-life estimate uses full-sample OLS on the spread — in a
-# walk-forward context, only past data should be used. The Kalman spread
-# typically yields shorter half-lives because the adaptive hedge ratio
-# removes low-frequency drift from the spread, leaving a faster-reverting residual.
+# 半衰期估计在价差上使用全样本 OLS；在滚动前推场景中，应只使用历史数据。Kalman 价差
+# 通常具有更短半衰期，因为自适应对冲比率移除了价差中的低频漂移，留下回归速度更快的
+# 残差。
 
 # %% [markdown]
-# ## Trading Signals: Z-Score and Bollinger Bands
+# ## 交易信号：Z-Score 与 Bollinger Bands
 #
-# Entry/exit rules based on spread deviation from mean:
-# - **Long spread** (buy Y, sell X): Z-score < -2 (spread too low)
-# - **Short spread** (sell Y, buy X): Z-score > +2 (spread too high)
-# - **Exit**: Z-score crosses zero (mean reversion complete)
+# 根据价差相对于均值的偏离设置开平仓规则：
+# - **做多价差**（买入 Y、卖出 X）：Z-score < -2，价差过低
+# - **做空价差**（卖出 Y、买入 X）：Z-score > +2，价差过高
+# - **平仓**：Z-score 穿越零轴，均值回归完成
 
 # %%
-# Z-score and Bollinger bands from Kalman spread
+# 根据 Kalman 价差计算 Z-score 与 Bollinger Bands
 spread = df["spread_kf"]
 
-lookback = max(int(2 * half_life_kf), 20)  # At least 20 days
+lookback = max(int(2 * half_life_kf), 20)  # 至少 20 日
 rolling_mean = spread.rolling(window=lookback).mean()
 rolling_std = spread.rolling(window=lookback).std()
 
@@ -344,18 +336,17 @@ df["lower_band"] = rolling_mean - 2 * rolling_std
 print(f"Lookback window: {lookback} days (2x half-life)")
 
 # %% [markdown]
-# The z-score normalizes the spread by its rolling mean and standard
-# deviation — it is the natural signal for mean-reverting spreads because
-# cointegration implies the spread is stationary around a fixed level.
-# Entry at $\pm 2\sigma$ captures significant deviations while filtering noise.
+# Z-score 使用滚动均值与标准差对价差标准化。由于协整意味着价差围绕固定水平平稳波动，
+# Z-score 是均值回归价差的自然信号。在 $\pm 2\sigma$ 开仓可以捕捉显著偏离，同时过滤
+# 部分噪声。
 
 # %%
-# Trading signals: enter at ±2σ, exit at mean crossing
+# 交易信号：在 ±2σ 开仓，穿越均值时平仓
 df["signal"] = 0
-df.loc[df["z_score"] < -2, "signal"] = 1  # Long spread
-df.loc[df["z_score"] > 2, "signal"] = -1  # Short spread
+df.loc[df["z_score"] < -2, "signal"] = 1  # 做多价差
+df.loc[df["z_score"] > 2, "signal"] = -1  # 做空价差
 
-# Position tracking (hold until mean reversion)
+# 跟踪头寸，持有至均值回归
 signals = df["signal"].values
 z_scores = df["z_score"].values
 positions = [0] * len(df)
@@ -375,12 +366,12 @@ print(f"Number of trades: {(df['signal'] != 0).sum()}")
 print(f"Days in position: {(df['position'] != 0).sum()}")
 
 # %% [markdown]
-# ## Visualize Trading System
+# ## 交易系统可视化
 
 # %%
 fig, axes = plt.subplots(4, 1, figsize=(14, 14), sharex=True)
 
-# Price series
+# 价格序列
 ax = axes[0]
 ax.plot(df.index, df["Y"], label=PAIR_Y, linewidth=0.8)
 ax.plot(df.index, df["X"], label=PAIR_X, linewidth=0.8)
@@ -388,7 +379,7 @@ ax.set_ylabel("Price ($)")
 ax.set_title(f"{PAIR_Y}/{PAIR_X} Price Series")
 ax.legend()
 
-# Hedge ratio evolution
+# 对冲比率变化
 ax = axes[1]
 ax.axhline(hedge_ratio_ols, color="#d62728", linestyle="--", label=f"OLS: {hedge_ratio_ols:.3f}")
 ax.plot(df.index, df["hedge_ratio_kf"], label="Kalman", linewidth=0.8)
@@ -396,7 +387,7 @@ ax.set_ylabel("Hedge Ratio")
 ax.set_title("Dynamic vs Static Hedge Ratio")
 ax.legend()
 
-# Spread with Bollinger bands
+# 价差与 Bollinger Bands
 ax = axes[2]
 ax.plot(df.index, df["spread_kf"], label="Spread", linewidth=0.8)
 ax.plot(df.index, df["spread_mean"], color="#d62728", linestyle="--", linewidth=0.8, label="Mean")
@@ -407,7 +398,7 @@ ax.set_ylabel("Spread")
 ax.set_title("Spread with Bollinger Bands")
 ax.legend()
 
-# Z-score with entry/exit zones
+# Z-score 与开平仓区间
 ax = axes[3]
 ax.plot(df.index, df["z_score"], linewidth=0.8)
 ax.axhline(2, color="#d62728", linestyle="--", alpha=0.5, label="Short entry")
@@ -422,14 +413,13 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# ## Illustrative Backtest
+# ## 回测示例
 #
-# A compact backtest demonstrates how cointegration features translate into
-# tradable signals. This ignores transaction costs and slippage — see
-# Chapters 18–19 for proper strategy evaluation with realistic cost models.
+# 通过简化回测展示如何将协整特征转换为交易信号。这里忽略交易成本与滑点；使用现实
+# 成本模型进行规范策略评估的方法见第 18-19 章。
 
 # %%
-# Spread returns (long Y, short X when position = 1)
+# 价差收益率；position = 1 时做多 Y、做空 X
 df["ret_y"] = df["Y"].pct_change()
 df["ret_x"] = df["X"].pct_change()
 df["spread_ret"] = df["position"].shift(1) * (df["ret_y"] - df["ret_x"])
@@ -455,7 +445,7 @@ backtest_summary = pd.DataFrame(
 display(backtest_summary)
 
 # %% [markdown]
-# ## Summary: Primary Pair Analysis
+# ## 主要组合分析汇总
 
 # %%
 summary_df = pd.DataFrame(
@@ -481,13 +471,12 @@ summary_df = pd.DataFrame(
 display(summary_df)
 
 # %% [markdown]
-# ## Cointegration Screening: Multiple ETF Pairs
+# ## 协整筛选：多个 ETF 组合
 #
-# In practice, we screen multiple pairs to find cointegrated relationships.
-# Not all pairs that seem related are actually cointegrated.
+# 实际应用需要筛选多个组合，寻找协整关系。经济上看似相关的组合不一定真正协整。
 
 # %%
-# Screen multiple ETF pairs for cointegration
+# 筛选多个 ETF 组合的协整关系
 CANDIDATE_PAIRS = [
     ("GLD", "SLV", "Gold vs Silver"),
     ("XLE", "USO", "Energy vs Crude Oil"),
@@ -518,14 +507,14 @@ for pair_y, pair_x, description in CANDIDATE_PAIRS:
     if len(pair_df) < 252:
         continue
 
-    # Engle-Granger test
+    # Engle-Granger 检验
     eg_stat, eg_pval_pair, _ = coint(pair_df["Y"], pair_df["X"], trend="c")[:3]
 
-    # Johansen test
+    # Johansen 检验
     joh = coint_johansen(pair_df[["Y", "X"]], det_order=0, k_ar_diff=1)
     joh_sig = joh.lr1[0] > joh.cvt[0, 1]
 
-    # Hedge ratio and half-life
+    # 对冲比率与半衰期
     ols_temp = LinearRegression()
     ols_temp.fit(pair_df[["X"]], pair_df["Y"])
     hedge = ols_temp.coef_[0]
@@ -545,7 +534,7 @@ for pair_y, pair_x, description in CANDIDATE_PAIRS:
     )
 
 # %%
-# Display screening results as a formatted table
+# 以格式化表格展示筛选结果
 screening_df = pd.DataFrame(screening_results)
 display_df = screening_df[
     ["Pair", "Description", "EG p-value", "Johansen", "Hedge Ratio", "Half-life (d)"]
@@ -558,35 +547,31 @@ display_df["Half-life (d)"] = display_df["Half-life (d)"].map(
 display(display_df)
 
 # %% [markdown]
-# Economic relatedness does not guarantee cointegration — several
-# apparently related pairs fail the Engle-Granger test, and the two
-# tests sometimes disagree. Half-lives range from days to months,
-# reflecting the speed at which different pair relationships mean-revert.
-# Only pairs with short half-lives (days to weeks) are practical for
-# trading at daily frequency.
+# 经济关联不保证协整：一些看似相关的组合未通过 Engle-Granger 检验，两种检验也可能
+# 得出不同结论。半衰期从数日到数月不等，反映不同组合关系的均值回归速度。对于日频
+# 交易，只有半衰期较短（数日至数周）的组合更具可操作性。
 
 # %% [markdown]
-# ## Save Pairs Trading Features for Downstream Chapters
+# ## 保存配对交易特征供后续章节使用
 #
-# Spread signals and hedge ratios are consumed by:
-# - Chapter 18: Strategy simulation (pairs trading backtest)
-# - Chapter 19: Portfolio construction (market-neutral portfolios)
+# 价差信号与对冲比率将用于：
+# - 第 18 章：策略模拟，配对交易回测
+# - 第 19 章：投资组合构建，市场中性组合
 
 # %%
-# Save pairs trading data to output directory for ALL cointegrated pairs
+# 将全部协整组合的配对交易数据保存到输出目录
 MODEL_DIR = get_case_study_dir("etfs") / "models" / "time_series"
 MODEL_DIR.mkdir(parents=True, exist_ok=True)
 
 # %% [markdown]
-# ### Generate Signals for Cointegrated Pairs
+# ### 为协整组合生成信号
 #
-# Package spread signals and hedge ratios for all cointegrated pairs,
-# saving for downstream strategy evaluation in Chapters 18–19.
+# 打包全部协整组合的价差信号与对冲比率，供第 18-19 章的下游策略评估使用。
 
 
 # %%
 def generate_pair_signals(pair_y: str, pair_x: str) -> pl.DataFrame | None:
-    """Generate Kalman-filtered spread signals for a single pair."""
+    """为单个组合生成经 Kalman Filter 处理的价差信号。"""
     y_data = (
         etf_data.filter(pl.col("symbol") == pair_y).select(["timestamp", "close"]).sort("timestamp")
     )
@@ -605,11 +590,11 @@ def generate_pair_signals(pair_y: str, pair_x: str) -> pl.DataFrame | None:
     if len(pair_df) < 252:
         return None
 
-    # Kalman filter hedge ratio and spread
+    # Kalman Filter 对冲比率与价差
     kf_hedges, _ = kalman_hedge_ratio(pair_df["Y"].values, pair_df["X"].values)
     pair_df["spread_kf"] = pair_df["Y"] - kf_hedges * pair_df["X"]
 
-    # Z-score from half-life based lookback
+    # 根据半衰期确定回看窗口，并计算 Z-score
     hl = estimate_half_life(pair_df["spread_kf"])
     lb = max(int(2 * hl), 20)
     rm = pair_df["spread_kf"].rolling(window=lb).mean()
@@ -635,7 +620,7 @@ def generate_pair_signals(pair_y: str, pair_x: str) -> pl.DataFrame | None:
 
 
 # %%
-# Apply to all cointegrated pairs
+# 应用于全部协整组合
 all_signals = []
 cointegrated_pairs = [r for r in screening_results if r["Cointegrated"]]
 
@@ -647,7 +632,7 @@ for r in cointegrated_pairs:
     if signals is not None:
         all_signals.append(signals)
 
-# Also include the primary pair if not already included
+# 如果尚未包含主要组合，则将其加入
 if f"{PAIR_Y}/{PAIR_X}" not in [r["Pair"] for r in cointegrated_pairs]:
     primary_signals = pl.DataFrame(
         {
@@ -665,7 +650,7 @@ if f"{PAIR_Y}/{PAIR_X}" not in [r["Pair"] for r in cointegrated_pairs]:
     print(f"  {PAIR_Y}/{PAIR_X}: {len(primary_signals)} obs (primary)")
 
 # %%
-# Combine and save
+# 合并并保存
 if all_signals:
     combined_signals = pl.concat(all_signals)
     output_path = MODEL_DIR / "pairs_trading_signals.parquet"
@@ -678,7 +663,7 @@ if all_signals:
         f"  Date range: {combined_signals['timestamp'].min()} to {combined_signals['timestamp'].max()}"
     )
 
-    # Per-pair summary
+    # 各组合摘要
     print("\n  Per-pair summary:")
     summary = combined_signals.group_by("pair").agg(pl.len().alias("n_rows")).sort("pair")
     for row in summary.iter_rows(named=True):
@@ -687,15 +672,13 @@ else:
     print("\nWARNING: No pairs trading signals generated")
 
 # %% [markdown]
-# ## ml4t-engineer: Cross-Asset Features as Polars Expressions
+# ## ml4t-engineer：以 Polars 表达式构造跨资产特征
 #
-# The manual pairwise analysis above uses statsmodels and numpy for each pair.
-# `ml4t-engineer` provides cross-asset features as Polars expressions for
-# multi-pair pipelines: rolling correlation, beta, dispersion, and
-# cointegration scoring.
+# 上述手工分析为每个组合使用 statsmodels 与 NumPy。`ml4t-engineer` 将滚动相关、
+# Beta、离散度与协整评分等跨资产特征实现为 Polars 表达式，适合多组合流水线。
 
 # %%
-# Demonstrate cross-asset features on a pair
+# 在一个组合上演示跨资产特征
 gld = etf_data.filter(pl.col("symbol") == "GLD").select(["timestamp", "close"]).sort("timestamp")
 slv = etf_data.filter(pl.col("symbol") == "SLV").select(["timestamp", "close"]).sort("timestamp")
 
@@ -709,14 +692,14 @@ pair_df = (
     .drop_nulls()
 )
 
-# Cross-asset features in one pipeline
+# 在一条流水线中构造跨资产特征
 pair_features = pair_df.with_columns(
     corr=rolling_correlation("gld_ret", "slv_ret", window=60),
     beta=beta_to_market("slv_ret", "gld_ret", window=60),
     coint_score=co_integration_score("gld_close", "slv_close", window=120),
 )
 
-# Correlation regime indicators (returns dict)
+# 相关性状态指标，返回字典
 corr_regime = correlation_regime_indicator("corr")
 pair_features = pair_features.with_columns(**corr_regime)
 
@@ -731,22 +714,18 @@ for col in ["corr", "beta", "coint_score"]:
     )
 
 # %% [markdown]
-# The library expressions compose naturally in `with_columns()`, making it
-# straightforward to compute cross-asset features across many pairs in a
-# single Polars pipeline. `correlation_regime_indicator()` adds binary
-# regime flags based on rolling correlation levels — useful for
-# conditional feature engineering.
+# 这些库表达式可以直接在 `with_columns()` 中组合，因此一条 Polars 流水线即可为多个
+# 组合计算跨资产特征。`correlation_regime_indicator()` 根据滚动相关水平加入二元状态
+# 标记，适合构造条件特征。
 
 # %% [markdown]
-# ## Cross-Sectional Ranking of Temporal Features
+# ## 时序特征的截面排名
 #
-# Raw temporal features (momentum, conditional volatility, regime
-# probabilities) vary in scale across assets. Cross-sectional ranking
-# converts them to universe-relative signals — essential for panel models
-# that predict cross-sectional returns.
+# 动量、条件波动率、状态概率等原始时序特征在不同资产上的尺度不同。截面排名将其转换为
+# 相对于标的池的信号，是预测截面收益率的面板模型不可缺少的处理。
 
 # %%
-# Compute temporal features for a multi-asset ETF universe
+# 为多资产 ETF 标的池计算时序特征
 RANK_SYMBOLS = ["SPY", "QQQ", "IWM", "EFA", "EEM", "TLT", "GLD", "XLE", "XLF", "XLV"]
 rank_symbols = [s for s in RANK_SYMBOLS if s in available_symbols]
 
@@ -756,7 +735,7 @@ panel = (
     .sort(["symbol", "timestamp"])
 )
 
-# Temporal features: momentum (60d return) and volatility (60d rolling std of returns)
+# 时序特征：动量（60 日收益率）与波动率（收益率 60 日滚动标准差）
 panel = (
     panel.with_columns(
         ret=pl.col("close").pct_change().over("symbol"),
@@ -771,7 +750,7 @@ panel = (
 print(f"Panel: {panel['symbol'].n_unique()} assets, {len(panel):,} obs")
 
 # %%
-# Cross-sectional rank, percentile, and z-score at each date
+# 在每个日期计算截面排名、百分位与 Z-score
 panel = panel.with_columns(
     rank_momentum=pl.col("momentum_60d").rank().over("timestamp"),
     rank_vol=pl.col("vol_60d").rank().over("timestamp"),
@@ -783,8 +762,8 @@ panel = panel.with_columns(
     ),
 )
 
-# Show a snapshot for one date
-snapshot_date = panel["timestamp"].unique().sort().to_list()[-252]  # ~1 year ago
+# 展示某一日期的截面快照
+snapshot_date = panel["timestamp"].unique().sort().to_list()[-252]  # 约 1 年前
 snapshot = (
     panel.filter(pl.col("timestamp") == snapshot_date)
     .select(["symbol", "momentum_60d", "rank_momentum", "pct_momentum", "zscore_momentum"])
@@ -794,7 +773,7 @@ print(f"\nCross-sectional snapshot ({snapshot_date}):")
 display(snapshot.to_pandas())
 
 # %%
-# Visualize rank evolution over time for selected assets
+# 绘制选定资产的排名随时间变化
 fig, axes = plt.subplots(2, 1, figsize=(14, 8), sharex=True)
 
 highlight = ["SPY", "GLD", "XLE"]
@@ -816,22 +795,18 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# Ranks are bounded, stationary, and immune to outliers. A high
-# momentum rank (top of universe) followed by rank decay signals
-# momentum exhaustion — a feature that absolute momentum values
-# cannot express because their scale drifts with market conditions.
+# 排名有界、平稳且对异常值稳健。动量排名较高（位于标的池前列）后出现排名衰减，可能
+# 表示动量耗尽。绝对动量值无法表达这一信息，因为其尺度会随市场环境漂移。
 
 # %% [markdown]
-# ## Relative Temporal Features
+# ## 相对时序特征
 #
-# Many temporal features gain signal when expressed relative to a
-# benchmark — isolating idiosyncratic dynamics from systematic exposure.
-# We demonstrate market-relative features (vs SPY). Sector-relative
-# features follow the same pattern with a sector ETF as benchmark
-# (e.g., XLE momentum minus XLF momentum isolates energy-specific signal).
+# 许多时序特征相对于基准表示后信息量更高，因为可以从系统性敞口中分离特质动态。这里
+# 演示相对于 SPY 的市场特征。行业相对特征采用相同方法，只需将行业 ETF 作为基准；
+# 例如 XLE 动量减去 XLF 动量，可分离能源行业特定信号。
 
 # %%
-# Compute relative features: asset vs. market (SPY as proxy)
+# 计算资产相对于市场的特征，以 SPY 作为市场代理
 spy_features = (
     panel.filter(pl.col("symbol") == "SPY")
     .select(["timestamp", "momentum_60d", "vol_60d"])
@@ -845,7 +820,7 @@ panel_rel = panel_rel.with_columns(
     vol_vs_market=pl.col("vol_60d") / pl.col("mkt_vol"),
 )
 
-# Compare absolute vs relative for one asset
+# 对单项资产比较绝对特征与相对特征
 xle = panel_rel.filter(pl.col("symbol") == "XLE").to_pandas()
 
 fig, axes = plt.subplots(2, 1, figsize=(14, 8), sharex=True)
@@ -859,8 +834,8 @@ axes[0].set_ylabel("60-Day Momentum")
 axes[0].set_title("XLE: Absolute vs. Relative Momentum")
 axes[0].legend()
 
-# Absolute vol (~0.005 daily) and the vol-ratio (~1-3.5) live on different scales,
-# so use twin y-axes to keep both visible.
+# 绝对波动率（日频约 0.005）与波动率比值（约 1-3.5）尺度不同，因此使用双纵轴保证
+# 两者均清晰可见
 ax_abs = axes[1]
 ax_rel = ax_abs.twinx()
 (l_abs,) = ax_abs.plot(
@@ -885,46 +860,39 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# Relative momentum removes the market component — XLE's energy-sector
-# bets become visible only after subtracting the broad equity trend.
-# Relative volatility (vol / market vol) distinguishes periods where an
-# asset is genuinely more volatile from periods where the entire market
-# is stressed. Values above 1.0 indicate the asset carries more risk
-# than the market; values below 1.0 indicate relative calm.
+# 相对动量移除了市场分量，只有扣除广泛股票趋势后，XLE 的能源行业敞口才会显现。
+# 相对波动率（资产波动率/市场波动率）可以区分资产自身波动较高与全市场处于压力状态。
+# 数值高于 1.0 表示该资产承担的风险高于市场，低于 1.0 则表示相对平静。
 
 # %% [markdown]
-# ## Multi-Asset Regime Aggregation (Illustrative)
+# ## 多资产市场状态聚合（演示）
 #
-# Individual regime classifications (from `11_hmm_regimes`) gain
-# power when aggregated across the universe. We approximate per-asset
-# regime probabilities from realized volatility percentiles to
-# demonstrate the aggregation mechanics. This is exploratory — the
-# full-history ranking introduces look-ahead. In production, use
-# HMM-filtered regime probabilities estimated within walk-forward folds.
+# 将 `11_hmm_regimes` 中的单资产状态分类在整个标的池上聚合，可以提高信息量。这里根据
+# 已实现波动率百分位近似各资产的状态概率，以演示聚合机制。这只是探索性处理：全历史
+# 排名会引入前视偏差。生产环境应使用在滚动前推折内估计的 HMM 滤波状态概率。
 
 # %%
-# Illustrative regime probabilities from rolling volatility (proxy for HMM crisis probs).
-# WARNING: This ranks each asset's volatility over its FULL history — a look-ahead
-# shortcut for demonstrating the aggregation mechanics. In production, use per-asset
-# HMM filtered probabilities estimated inside walk-forward folds (see 11_hmm_regimes).
+# 根据滚动波动率近似状态概率，作为 HMM 危机概率的代理。
+# 注意：这里在每项资产的完整历史上对波动率排名，会产生前视偏差，只用于演示聚合机制。
+# 生产环境应使用在滚动前推折内估计的资产级 HMM 滤波概率，见 11_hmm_regimes
 vol_panel = panel.select(["timestamp", "symbol", "vol_60d"]).with_columns(
     crisis_prob=(
         pl.col("vol_60d").rank().over(["symbol"]) / pl.col("vol_60d").count().over(["symbol"])
     ),
 )
 
-# Universe-level aggregations at each timestamp
+# 在每个时点进行标的池层面聚合
 regime_agg = (
     vol_panel.group_by("timestamp")
     .agg(
         universe_crisis_prob=pl.col("crisis_prob").mean(),
-        crisis_breadth=(pl.col("crisis_prob") > 0.7).mean(),  # fraction above 70th pct
+        crisis_breadth=(pl.col("crisis_prob") > 0.7).mean(),  # 高于第 70 百分位的占比
         regime_dispersion=pl.col("crisis_prob").std(),
     )
     .sort("timestamp")
 )
 
-# Plot against SPY returns
+# 与 SPY 收益比较
 spy_ret = (
     etf_data.filter(pl.col("symbol") == "SPY")
     .select(["timestamp", "close"])
@@ -956,31 +924,24 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# Crisis breadth spikes during market selloffs (visible as SPY drawdowns),
-# confirming that aggregating individual regime indicators produces
-# a useful system-wide stress signal. Regime dispersion is low during
-# broad crises (all assets move together) and high during sector
-# rotations (differentiated behavior) — making it a complement to
-# crisis breadth rather than a substitute.
+# 市场抛售期（可观察到 SPY 回撤）危机广度会显著上升，说明聚合单资产状态指标可以形成
+# 有效的系统性压力信号。广泛危机中所有资产同步变化，状态离散度较低；行业轮动中资产
+# 表现分化，状态离散度较高。因此，它是危机广度的补充，而不是替代。
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# 1. **Cross-sectional ranking normalizes temporal features** — ranks are
-#    scale-invariant, outlier-robust, and stationary, making heterogeneous
-#    assets comparable for panel models
-# 2. **Relative features decompose alpha from beta** — asset momentum minus
-#    sector momentum isolates idiosyncratic signal from systematic exposure
-# 3. **Two cointegration tests for robustness** — Engle-Granger and Johansen
-#    may disagree; treat pairs with caution when they do
-# 4. **Kalman filter adapts** — dynamic hedge ratios track structural shifts
-#    that a static OLS estimate misses
-# 5. **Half-life guides lookback** — use 2x half-life for rolling z-score
-#    windows; short half-lives are more practical for trading
-# 6. **Screen multiple pairs** — economic relatedness does not guarantee
-#    cointegration; the `ml4t-engineer` library scales this analysis
-#    with Polars-native expressions
+# 1. **截面排名对时序特征进行标准化**：排名不受尺度影响、对异常值稳健且平稳，使异质
+#    资产能够在面板模型中比较
+# 2. **相对特征把 Alpha 与 Beta 分开**：资产动量减去行业动量，可以从系统性敞口中
+#    分离特质信号
+# 3. **使用两种协整检验提高稳健性**：Engle-Granger 与 Johansen 可能结论不一致，
+#    遇到这种情况应谨慎处理组合
+# 4. **Kalman Filter 具有自适应性**：动态对冲比率可以跟踪静态 OLS 估计遗漏的结构变化
+# 5. **半衰期指导回看窗口**：滚动 Z-score 窗口可取半衰期的 2 倍；半衰期较短的组合
+#    更适合交易
+# 6. **筛选多个组合**：经济关联不保证协整；`ml4t-engineer` 使用原生 Polars 表达式
+#    扩展该分析
 #
-# **Previous**: `13_regime_as_feature` for regime features in ML pipelines.
-# **Book**: Chapter 9, Section 9.6 discusses cross-sectional ranking,
-# relative features, and panel aggregation in depth.
+# **前序内容**：`13_regime_as_feature` 介绍机器学习流水线中的市场状态特征。
+# **教材**：第 9 章第 9.6 节深入讨论截面排名、相对特征与面板聚合。

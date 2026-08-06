@@ -1,20 +1,19 @@
-# ML4T 3rd Edition — CI Test Workflow
+# ML4T 第 3 版 CI 测试流程
 #
-# Tests notebooks inside pre-built Docker images (ml4t/ml4t:latest).
-# This ensures CI tests exactly what readers will use.
+# 在预构建 Docker 镜像 ml4t/ml4t:latest 内测试 notebook，确保 CI 使用的环境与读者一致。
 #
-# Architecture:
-#   - All notebook tests run inside Docker containers (not native Python)
-#   - Incremental: dorny/paths-filter only tests changed chapters
-#   - Pre-built images from Docker Hub (built by docker-publish.yml)
-#   - Special images for py312 (signatory/gensim/tfcausalimpact), Neo4j, benchmarks
+# 架构：
+#   - 所有 notebook 测试均在 Docker 容器内运行，不使用宿主机 Python；
+#   - 增量执行：dorny/paths-filter 只测试发生变更的章节；
+#   - 使用 Docker Hub 预构建镜像，由 docker-publish.yml 构建；
+#   - 为 py312（signatory/gensim/tfcausalimpact）、Neo4j 和 benchmark 使用专用镜像。
 #
-# Trigger policy:
-#   - PR: incremental (path-filtered, only changed chapters)
-#   - Weekly: full suite on schedule (Monday 6 AM UTC)
-#   - After Docker Publish: full suite (workflow_run trigger)
-#   - Manual: workflow_dispatch with optional run_all flag
-#   - Push to main: NOT triggered (conserves minutes)
+# 触发策略：
+#   - PR：按路径过滤，只增量测试变更章节；
+#   - 每周：UTC 周一 06:00 定时运行完整套件；
+#   - Docker 发布后：通过 workflow_run 触发完整套件；
+#   - 手动：workflow_dispatch，可选 run_all；
+#   - Push 到 main：不触发，以节省 CI 分钟数。
 
 name: Tests
 
@@ -22,7 +21,7 @@ on:
   pull_request:
     branches: [main]
   schedule:
-    - cron: '0 6 * * 1'   # Weekly Monday 6 AM UTC
+    - cron: '0 6 * * 1'   # 每周一 UTC 06:00
   workflow_run:
     workflows: ["Docker Publish"]
     types: [completed]
@@ -45,7 +44,7 @@ env:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # Detect which paths changed and build dynamic matrices
+  # 检测发生变更的路径，并构造动态矩阵
   # ---------------------------------------------------------------------------
   changes:
     runs-on: ubuntu-latest
@@ -147,13 +146,11 @@ jobs:
             all="true"
           fi
 
-          # --- Chapter matrix (all chapters including Ch01 and Ch05) ---
+          # --- 章节矩阵，包括第 01 章和第 05 章在内的全部章节 ---
           chapters="[]"
-          # Public-subset scoping: include a chapter only if at least one of its
-          # NN_* directories is actually present. The public repo ships chapters
-          # incrementally (beat by beat), so this auto-scopes the matrix to what
-          # is shipped — no per-beat workflow edits, and unshipped chapters can't
-          # fail with "no tests collected".
+          # 公开子集范围：只有实际存在至少一个 NN_* 目录时才纳入该章节。公开仓库按批次
+          # 增量发布章节，因此矩阵会自动限制在已发布内容，无需每批修改 workflow；
+          # 未发布章节也不会因 "no tests collected" 失败。
           add_ch() {
             local n="$1" f="$2" p
             for p in $(echo "$f" | grep -oE '[0-9]{2}_' || true); do
@@ -206,7 +203,7 @@ jobs:
           if [[ "$all" == "true" ]] || [[ "${{ steps.filter.outputs.ch22 }}" == "true" ]]; then
             add_ch "ch22" "22_rag"
           fi
-          # Ch23 skipped — requires Neo4j service (tested in test-neo4j when ready)
+          # 跳过第 23 章：需要 Neo4j 服务；基础设施就绪后由 test-neo4j 测试
           # if [[ "$all" == "true" ]] || [[ "${{ steps.filter.outputs.ch23 }}" == "true" ]]; then
           #   add_ch "ch23" "23_knowledge"
           # fi
@@ -222,7 +219,7 @@ jobs:
 
           echo "chapter_matrix=$chapters" >> "$GITHUB_OUTPUT"
 
-          # --- Py312 flag ---
+          # --- Py312 标志 ---
           run_py312="false"
           if [[ "$all" == "true" ]] \
              || [[ "${{ steps.filter.outputs.ch05 }}" == "true" ]] \
@@ -234,24 +231,22 @@ jobs:
           fi
           echo "run_py312=$run_py312" >> "$GITHUB_OUTPUT"
 
-          # --- Neo4j flag (needs populated Neo4j — skip until infra is ready) ---
+          # --- Neo4j 标志：需要已填充的 Neo4j；基础设施就绪前跳过 ---
           run_neo4j="false"
           echo "run_neo4j=$run_neo4j" >> "$GITHUB_OUTPUT"
 
-          # --- Benchmark flag (disabled — QuestDB container fails health check in CI) ---
+          # --- Benchmark 标志：当前禁用；QuestDB 容器在 CI 中健康检查失败 ---
           run_benchmark="false"
           echo "run_benchmark=$run_benchmark" >> "$GITHUB_OUTPUT"
 
-          # --- Case study matrix ---
+          # --- 案例研究矩阵 ---
           cases="[]"
-          # Public repo ships case-study CONFIG but gates the pipeline code.
-          # test_case_studies.py auto-discovers stages by globbing
-          # case_studies/<cs>/[0-9][0-9]*.py, and the results registry is seeded
-          # from the test-data repo at run time (NOT shipped to this repo). So
-          # gate on the same signal the test collects: enroll a case study only
-          # once its pipeline notebooks are shipped here — currently only
-          # config/setup.yaml ships, so case-study jobs stay skipped. Future
-          # beats that ship the notebooks auto-enroll, no workflow edits.
+          # 公开仓库发布案例研究 CONFIG，但暂不发布 pipeline 代码。test_case_studies.py
+          # 通过 glob case_studies/<cs>/[0-9][0-9]*.py 自动发现阶段，results registry
+          # 在运行时由 test-data 仓库填充，并不随本仓库发布。因此，使用测试实际采集的
+          # 同一信号做 gate：只有 pipeline notebook 已发布时才纳入案例研究。目前只发布
+          # config/setup.yaml，所以案例研究 job 保持跳过。未来批次发布 notebook 后会自动
+          # 纳入，无需修改 workflow。
           add_cs() {
             if compgen -G "case_studies/$1/[0-9][0-9]*.py" >/dev/null 2>&1; then
               cases=$(echo "$cases" | jq -c --arg cs "$1" '. + [{"case-study":$cs}]')
@@ -295,7 +290,7 @@ jobs:
           echo "Benchmark: $run_benchmark"
 
   # ---------------------------------------------------------------------------
-  # Lint (always runs, fast)
+  # Lint：始终运行，耗时较短
   # ---------------------------------------------------------------------------
   lint:
     runs-on: ubuntu-latest
@@ -310,18 +305,15 @@ jobs:
         run: uvx ruff@0.15.8 format --check utils/ data/ tests/
 
   # ---------------------------------------------------------------------------
-  # Fast native unit tests — download-script logic (no Docker, no network,
-  # no test-data, no secrets). Seconds per PR.
-  #
-  # Notebook tests run against pre-seeded data, so the data/**/download.py code
-  # path is invisible to them — this is how the in-container free-data download
-  # bug (#361) reached readers. These tests exercise that logic directly:
-  # path resolution / output placement, download_all dispatch modes, the
-  # firm-characteristics archive flatten, download-script registry drift, the
-  # compose /data-mount contract (static regression-lock for #361), and the
-  # drift-coverage ratchet (every free dataset keeps a live external smoke).
-  # The networked container smoke (Phase 2b) and live drift pulls (Phase 3) run
-  # in container-smoke.yml / weekly-external.yml, not here.
+  # 快速宿主机单元测试：覆盖下载脚本逻辑，不使用 Docker、网络、test-data 或 secret；
+  # 每个 PR 只需数秒。
+#
+  # Notebook 测试使用预置数据，因此无法覆盖 data/**/download.py 路径；容器内免费数据
+  # 下载 bug #361 因此到达了读者端。这些测试直接覆盖：路径解析与输出位置、download_all
+  # 分派模式、公司特征压缩包展平、下载脚本 registry drift、Compose /data 挂载契约
+  # （#361 的静态回归锁），以及 drift coverage ratchet，确保每个免费数据集保留实时外部
+  # smoke。联网容器 smoke（Phase 2b）和实时 drift 拉取（Phase 3）分别在
+  # container-smoke.yml 与 weekly-external.yml 中运行。
   # ---------------------------------------------------------------------------
   test-unit:
     runs-on: ubuntu-latest
@@ -331,22 +323,22 @@ jobs:
         with:
           version: "latest"
       - name: Install minimal test deps
-        # Just the import surface of the download-logic tests (utils/downloading
-        # + data/download_all + firm-char extract_zip). Intentionally NOT the
-        # full project env (no torch/ml4t-*) so this stays a fast per-commit gate.
+        # 只安装下载逻辑测试的 import surface：utils/downloading、data/download_all 和
+        # firm-char extract_zip。有意不安装完整项目环境，不含 torch/ml4t-*，使其保持为
+        # 每次 commit 都可快速执行的 gate。
         run: |
           uv venv --python 3.14
           uv pip install pytest polars pyyaml python-dotenv plotly
       - name: Run download-logic unit tests
         env:
           PYTHONPATH: ${{ github.workspace }}
-          # Override the workflow-level test-data path: this job checks out no
-          # test-data. utils.config validates ML4T_DATA_PATH exists at import and
-          # reads the env var ahead of .env, so point both at the repo's own dirs.
+          # 覆盖 workflow 级 test-data 路径：该 job 不 checkout test-data。utils.config
+          # 在 import 时验证 ML4T_DATA_PATH 存在，并优先于 .env 读取环境变量，因此两者都
+          # 指向仓库自身目录。
           ML4T_PATH: ${{ github.workspace }}
           ML4T_DATA_PATH: ${{ github.workspace }}/data
         run: |
-          # utils.config also requires a .env file to exist; create a minimal one.
+          # utils.config 还要求 .env 文件存在，因此创建最小文件。
           printf 'ML4T_PATH=%s\nML4T_DATA_PATH=%s/data\n' \
             "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE" > .env
           .venv/bin/python -m pytest \
@@ -359,11 +351,10 @@ jobs:
             -v --tb=short
 
   # ---------------------------------------------------------------------------
-  # Chapter notebook tests — inside Docker (ml4t/ml4t:latest)
-  #
-  # Runs the same Python 3.14 environment that readers use.
-  # Notebooks needing signatory/gensim/esig/tfcausalimpact are skipped here,
-  # tested in test-py312 instead.
+  # 章节 notebook 测试：在 Docker ml4t/ml4t:latest 中运行
+#
+  # 使用与读者一致的 Python 3.14 环境。需要 signatory/gensim/esig/tfcausalimpact 的
+  # notebook 在此跳过，改由 test-py312 测试。
   # ---------------------------------------------------------------------------
   test-chapters:
     name: ${{ matrix.name }}
@@ -401,14 +392,14 @@ jobs:
             cp -r test-data/intermediates/* $ML4T_OUTPUT_DIR/
             echo "Seeded $(du -sh $ML4T_OUTPUT_DIR | cut -f1) of intermediates"
           fi
-          # Ch20 outputs go to repo dir (get_chapter_dir doesn't redirect)
+          # 第 20 章输出写入仓库目录；get_chapter_dir 不做重定向
           if [ -d test-data/intermediates/ch20_synthesis/output ]; then
             mkdir -p 20_strategy_synthesis/output
             cp test-data/intermediates/ch20_synthesis/output/* 20_strategy_synthesis/output/
             echo "Seeded Ch20 synthesis outputs"
           fi
-          # Ch24/11 research_operator: artifacts dir is gitignored in this repo;
-          # source them from test-data into the notebook dir.
+          # 第 24/11 章 research_operator：本仓库忽略 artifacts 目录，因此从 test-data
+          # 复制到 notebook 目录。
           if [ -d test-data/data/autonomous_agents/operator_artifacts ]; then
             mkdir -p 24_autonomous_agents/operator_artifacts
             cp test-data/data/autonomous_agents/operator_artifacts/*.json \
@@ -429,7 +420,7 @@ jobs:
             -k "$FILTER"
 
   # ---------------------------------------------------------------------------
-  # Case study pipeline tests — inside Docker (ml4t/ml4t:latest)
+  # 案例研究 pipeline 测试：在 Docker ml4t/ml4t:latest 中运行
   # ---------------------------------------------------------------------------
   test-case-studies:
     name: cs-${{ matrix.case-study }}
@@ -481,8 +472,8 @@ jobs:
             -k "$FILTER"
 
   # ---------------------------------------------------------------------------
-  # Py312 Docker image (Python 3.12: gensim, signatory, esig, pfhedge,
-  # tfcausalimpact, plus notebooks affected by the Py3.14 torch CUDA bug)
+  # Py312 Docker 镜像：Python 3.12，包含 gensim、signatory、esig、pfhedge、
+  # tfcausalimpact，以及受 Python 3.14 torch CUDA bug 影响的 notebook
   # ---------------------------------------------------------------------------
   test-py312:
     timeout-minutes: 45
@@ -521,7 +512,7 @@ jobs:
                 or deep_hedging_pfhedge"
 
   # ---------------------------------------------------------------------------
-  # Neo4j Docker service (Ch23 Knowledge Graphs)
+  # Neo4j Docker 服务：第 23 章知识图谱
   # ---------------------------------------------------------------------------
   test-neo4j:
     timeout-minutes: 30
@@ -568,7 +559,7 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
-          # Run in dependency order: upstream notebooks generate data for downstream
+          # 按依赖顺序运行：上游 notebook 为下游生成数据
           python -m pytest tests/test_docker_notebooks.py -v --tb=short \
             -k "08_8k_event_extraction" && \
           python -m pytest tests/test_docker_notebooks.py -v --tb=short \
@@ -578,7 +569,7 @@ jobs:
                 or 09_knowledge_graph_features"
 
   # ---------------------------------------------------------------------------
-  # Benchmark Docker image (Ch02 storage benchmarks + database services)
+  # Benchmark Docker 镜像：第 02 章存储基准与数据库服务
   # ---------------------------------------------------------------------------
   test-benchmark:
     timeout-minutes: 30

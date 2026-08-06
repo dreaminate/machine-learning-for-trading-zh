@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
-"""
-Test all imports for ML4T 3rd Edition.
+"""测试 ML4T 第三版的全部 import。
 
-Verifies that every third-party package used by notebooks is importable.
-Groups by chapter so failures map directly to affected content.
+验证 notebook 使用的每个第三方包都可导入，并按章节分组，使失败项直接对应受影响内容。
 
-Usage:
-    python envs/test_all_imports.py              # Test all chapters
-    python envs/test_all_imports.py --chapter 15 # Test specific chapter
-    python envs/test_all_imports.py --image py312   # Test py312-only packages
+用法：
+    python envs/test_all_imports.py              # 测试全部章节
+    python envs/test_all_imports.py --chapter 15 # 测试指定章节
+    python envs/test_all_imports.py --image py312   # 仅测试 py312 包
 
-Baked into Docker images as: ml4t-test-imports
+Docker 镜像中的命令名为 ml4t-test-imports。
 """
 
 import argparse
@@ -18,7 +16,7 @@ import importlib
 import sys
 from collections import defaultdict
 
-# Package -> import name mapping (where they differ)
+# 包名与 import 名不同时的映射
 IMPORT_MAP = {
     "beautifulsoup4": "bs4",
     "scikit-learn": "sklearn",
@@ -41,10 +39,10 @@ IMPORT_MAP = {
 }
 
 # =========================================================================
-# ML4T image (Python 3.14) — packages used by chapter notebooks
+# ML4T 镜像（Python 3.14）：章节 notebook 使用的包
 # =========================================================================
-# Derived from actual imports in each chapter's .py files.
-# Only includes third-party packages (not stdlib, not utils/, not data/).
+# 根据各章节 .py 文件中的实际 import 整理
+# 只包含第三方包，不含标准库、utils/ 和 data/
 
 CHAPTER_PACKAGES = {
     1: ["numpy", "polars", "pandas", "matplotlib", "seaborn", "sklearn", "scipy"],
@@ -220,28 +218,28 @@ CHAPTER_PACKAGES = {
 }
 
 # =========================================================================
-# Py312 image (Python 3.12) — packages NOT in the ml4t image
+# Py312 镜像（Python 3.12）：不在 ml4t 镜像中的包
 # =========================================================================
 PY312_PACKAGES = {
     5: ["signatory"],
     9: ["esig"],
     10: ["gensim"],
-    15: ["causalimpact"],  # tfcausalimpact pip dist; module imports as `causalimpact`
+    15: ["causalimpact"],  # pip distribution 为 tfcausalimpact，模块以 causalimpact 导入
     21: ["pfhedge"],
 }
 
-# All py312-only package names (for skip detection in ml4t image)
+# 全部仅 py312 可用的包名，供 ml4t 镜像判断跳过
 PY312_ONLY = {"esig", "gensim", "signatory", "pfhedge", "causalimpact"}
 
 # =========================================================================
-# Benchmark image — database clients
+# Benchmark 镜像：数据库 client
 # =========================================================================
 BENCHMARK_PACKAGES = {
     2: ["duckdb", "tables", "clickhouse_connect", "psycopg2", "influxdb_client"],
 }
 
 # =========================================================================
-# Case study infrastructure — utils modules used by pipeline notebooks
+# 案例研究基础设施：流程 notebook 使用的 utils 模块
 # =========================================================================
 REPO_UTILS = [
     "utils.config",
@@ -270,7 +268,7 @@ CASE_STUDY_UTILS = [
     "case_studies.utils.tabular_dl",
 ]
 
-# ML4T library imports
+# ML4T 库 import
 ML4T_LIBRARIES = {
     "ml4t.data": "Data acquisition and loaders",
     "ml4t.diagnostic": "Statistical validation and metrics",
@@ -279,7 +277,7 @@ ML4T_LIBRARIES = {
     "ml4t.live": "Live trading",
 }
 
-# Known high-risk packages (historically problematic installs)
+# 历史上安装问题较多的高风险包
 HIGH_RISK = {
     "pymc",
     "arviz",
@@ -299,12 +297,12 @@ HIGH_RISK = {
 
 
 def get_import_name(package: str) -> str:
-    """Convert package name to import name."""
+    """将包名转换为 import 名。"""
     return IMPORT_MAP.get(package, package.replace("-", "_"))
 
 
 def test_import(package: str) -> tuple[bool, str]:
-    """Try to import a package, return (success, error_message)."""
+    """尝试导入包，返回 success 与 error_message。"""
     import_name = get_import_name(package)
     try:
         importlib.import_module(import_name)
@@ -312,14 +310,14 @@ def test_import(package: str) -> tuple[bool, str]:
     except ImportError as e:
         return False, f"ImportError: {e}"
     except (FileNotFoundError, NotADirectoryError):
-        # Module found but needs data directory — counts as OK
+        # 模块可找到但需要数据目录，仍计为成功
         return True, ""
     except Exception as e:
         return False, f"{type(e).__name__}: {e}"
 
 
 def test_chapter(chapter: int, packages_map: dict) -> dict:
-    """Test all imports for a chapter."""
+    """测试单个章节的全部 import。"""
     packages = packages_map.get(chapter, [])
     results = {"passed": [], "failed": [], "py312": [], "high_risk_failed": []}
 
@@ -344,7 +342,7 @@ def test_chapter(chapter: int, packages_map: dict) -> dict:
 
 
 def test_modules(modules: list[str], label: str) -> tuple[int, int]:
-    """Test a list of module imports. Returns (ok, fail) counts."""
+    """测试模块 import 列表，返回 ok 与 fail 数量。"""
     print(f"\n{'-' * 60}")
     print(label)
     print("-" * 60)
@@ -365,12 +363,10 @@ def test_modules(modules: list[str], label: str) -> tuple[int, int]:
 
 
 def _run_scan_mode(image: str, verbose: bool) -> int:
-    """Run the AST-based scanner and import every package classified for ``image``.
+    """运行 AST 扫描器，并导入归类到 ``image`` 的每个包。
 
-    Unlike the hand-maintained CHAPTER_PACKAGES path, this mode re-discovers
-    the dependency set on each invocation, so new imports added to any
-    chapter or case study are picked up automatically. Recommended as
-    readers' self-test inside a Docker container.
+    与手工维护的 CHAPTER_PACKAGES 不同，该模式每次运行都会重新发现依赖集合，因此章节
+    或案例研究新增的 import 会自动纳入。建议读者在 Docker 容器中用作自检。
     """
     from envs.scan_imports import classify, scan_repo, try_import
 
@@ -426,9 +422,8 @@ def main():
     args = parser.parse_args()
 
     if args.scan:
-        # Ensure the project root is on sys.path so `from envs.scan_imports` works.
-        # This is robust whether invoked as `python envs/test_all_imports.py`
-        # or via the Docker entrypoint wrapper.
+        # 确保项目根目录位于 sys.path，使 `from envs.scan_imports` 可用
+        # 无论通过 python envs/test_all_imports.py 还是 Docker entrypoint wrapper 调用均适用
         from pathlib import Path
 
         project_root = str(Path(__file__).resolve().parent.parent)
@@ -436,7 +431,7 @@ def main():
             sys.path.insert(0, project_root)
         return _run_scan_mode(args.image, args.verbose)
 
-    # Select package map based on image
+    # 根据镜像选择包映射
     if args.image == "py312":
         packages_map = PY312_PACKAGES
     elif args.image == "benchmark":
@@ -484,10 +479,10 @@ def main():
                     risk = " [HIGH RISK]" if pkg in HIGH_RISK else ""
                     print(f"  ❌ {pkg}{risk}: {err[:80]}")
 
-    # ML4T libraries (always test these)
+    # ML4T 库始终检查
     ml4t_ok, ml4t_fail = test_modules(list(ML4T_LIBRARIES.keys()), "ML4T Libraries")
 
-    # Infrastructure modules (only for ml4t image)
+    # 基础设施模块仅在 ml4t 镜像中检查
     utils_ok = utils_fail = 0
     if args.image == "ml4t":
         u_ok, u_fail = test_modules(REPO_UTILS, "Repository Utils")
@@ -495,7 +490,7 @@ def main():
         utils_ok = u_ok + cs_ok
         utils_fail = u_fail + cs_fail
 
-    # Summary
+    # 汇总
     print("\n" + "=" * 60)
     print("SUMMARY")
     print("=" * 60)

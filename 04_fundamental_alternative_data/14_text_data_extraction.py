@@ -5,7 +5,7 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
-#       jupytext_version: 1.19.1
+#       jupytext_version: 1.19.3
 #   kernelspec:
 #     display_name: Python 3 (ipykernel)
 #     language: python
@@ -13,43 +13,43 @@
 # ---
 
 # %% [markdown]
-# # Text Data Extraction: Structuring Unstructured Financial Documents
+# # 文本数据抽取（Text Data Extraction）：结构化非结构化金融文档
 #
-# **Chapter 4: Fundamental and Alternative Data**
-# **Docker image**: `ml4t`
-# **Section Reference**: See Section 4.5 for text dataset engineering concepts
+# **第 4 章：基本面与另类数据**
+# **Docker 镜像**：`ml4t`
+# **对应小节**：文本数据集工程见第 4.5 节
 #
-# ## Purpose
+# ## 研究目的
 #
-# Corporate filings contain valuable information locked in unstructured text. This notebook
-# demonstrates how to extract and structure high-value text blocks (MD&A, Risk Factors) from
-# 10-K and 10-Q filings, creating clean datasets ready for NLP analysis in later chapters.
+# 公司申报文件中包含大量有价值的非结构化信息。本 notebook 演示如何从 10-K 与
+# 10-Q 申报文件中提取并结构化 MD&A、Risk Factors 等高价值文本块，形成清洁的数据集，
+# 供后续章节开展 NLP 分析。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# After completing this notebook, you will be able to:
-# - Navigate SEC EDGAR filing structure
-# - Extract specific sections from 10-K/10-Q filings (MD&A, Risk Factors)
-# - Clean and normalize extracted text
-# - Create point-in-time correct text datasets
-# - Prepare data for downstream NLP analysis
+# 完成本 notebook 后，你应能够：
+# - 理解 SEC EDGAR 申报文件的结构；
+# - 从 10-K/10-Q 申报文件中提取 MD&A、Risk Factors 等指定章节；
+# - 清洗并规范化抽取文本；
+# - 构造符合时点要求（point-in-time）的文本数据集；
+# - 为后续 NLP 分析准备数据。
 #
-# ## Cross-References
+# ## 前后关联
 #
-# - **Upstream**: SEC EDGAR filings via `02_sec_filing_explorer.py`
-# - **Downstream**: Chapter 10 `08_text_feature_evaluation.py` (NLP feature engineering)
-# - **Related**: `02_sec_filing_explorer.py` (filing access)
+# - **上游**：通过 `02_sec_filing_explorer.py` 访问 SEC EDGAR 申报文件；
+# - **下游**：第 10 章 `08_text_feature_evaluation.py`，NLP 特征工程；
+# - **相关内容**：`02_sec_filing_explorer.py`，申报文件访问。
 #
-# ## Key Concepts
+# ## 核心概念
 #
-# - **10-K**: Annual report with comprehensive company information
-# - **10-Q**: Quarterly report with interim financial information
-# - **MD&A**: Management's Discussion and Analysis of Financial Condition
-# - **Risk Factors**: Required disclosure of material risks
-# - **Item Numbers**: Standard sections in SEC filings (Item 7 = MD&A)
+# - **10-K**：包含完整公司信息的年度报告；
+# - **10-Q**：包含中期财务信息的季度报告；
+# - **MD&A**：管理层对财务状况与经营成果的讨论和分析；
+# - **Risk Factors**：对重大风险的强制披露；
+# - **Item Number**：SEC 申报文件中的标准章节编号，例如 Item 7 为 MD&A。
 
 # %%
-"""Text Data Extraction — extract and structure high-value text blocks from SEC filings for NLP analysis."""
+"""从 SEC 申报文件中提取并结构化高价值文本块，供 NLP 分析使用。"""
 
 import warnings
 
@@ -66,36 +66,36 @@ from bs4 import BeautifulSoup
 from edgar import Company, set_identity
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 默认配置；CI 中由 Papermill 注入覆盖参数
 EDGAR_TICKER = "AAPL"
 EDGAR_FORM = "10-K"
 
 # %% [markdown]
-# ## 1. SEC Filing Structure
+# ## 1. SEC 申报文件结构
 #
-# 10-K filings follow a standard structure:
+# 10-K 申报文件遵循标准结构：
 #
-# | Item | Section | Content |
-# |------|---------|---------|
-# | Item 1 | Business | Company description and operations |
-# | Item 1A | Risk Factors | Material risks to the business |
-# | Item 7 | MD&A | Management's analysis of financial condition |
-# | Item 7A | Quantitative Disclosures | Market risk exposures |
-# | Item 8 | Financial Statements | Audited financials |
+# | Item | 章节 | 内容 |
+# |------|---------|------|
+# | Item 1 | Business | 公司说明与经营情况 |
+# | Item 1A | Risk Factors | 业务面临的重大风险 |
+# | Item 7 | MD&A | 管理层对财务状况的分析 |
+# | Item 7A | Quantitative Disclosures | 市场风险敞口 |
+# | Item 8 | Financial Statements | 经审计财务报表 |
 #
-# The most valuable sections for NLP analysis:
-# - **Item 1A (Risk Factors)**: Sentiment, risk themes, changes over time
-# - **Item 7 (MD&A)**: Management's perspective on performance
+# 对 NLP 分析最有价值的章节：
+# - **Item 1A（Risk Factors）**：情绪、风险主题及其时间变化；
+# - **Item 7（MD&A）**：管理层对经营表现的判断。
 
 # %%
-# Define section patterns for extraction
-# Note: 10-K and 10-Q have different item numbers for the same content
-# 10-K: MD&A = Item 7, Risk Factors = Item 1A
-# 10-Q: MD&A = Item 2 (Part I), Risk Factors = Item 1A (Part II, if updated)
+# 定义章节抽取规则
+# 注意：相同内容在 10-K 与 10-Q 中使用不同的 Item 编号
+# 10-K：MD&A = Item 7，Risk Factors = Item 1A
+# 10-Q：MD&A = Item 2（Part I），Risk Factors = Item 1A（Part II，如有更新）
 
 SECTION_PATTERNS_10K = {
     "risk_factors": {
-        # Line-anchored patterns to avoid Table of Contents matches
+        # 使用行首锚定规则，避免误匹配目录（Table of Contents）
         "start_patterns": [
             r"^\s*ITEM\s*1A\.?\s*[-–—]?\s*RISK\s*FACTORS",
             r"^\s*Item\s*1A\.?\s*[-–—]?\s*Risk\s*Factors",
@@ -109,7 +109,7 @@ SECTION_PATTERNS_10K = {
         "item_number": "1A",
     },
     "mda": {
-        # Handle both straight and curly apostrophes: ' (U+0027) and ' (U+2019)
+        # 同时处理直撇号（U+0027）与弯撇号（U+2019）
         "start_patterns": [
             r"^\s*ITEM\s*7\.?\s*[-–—]?\s*MANAGEMENT(?:'|\u2019)?S?\s*DISCUSSION",
             r"^\s*Item\s*7\.?\s*[-–—]?\s*Management(?:'|\u2019)?s?\s*Discussion",
@@ -137,11 +137,11 @@ SECTION_PATTERNS_10K = {
     },
 }
 
-# 10-Q patterns differ from 10-K
+# 10-Q 与 10-K 使用不同的抽取规则
 SECTION_PATTERNS_10Q = {
     "risk_factors": {
-        # In 10-Q, risk factor updates appear in Part II, Item 1A
-        # Line-anchored patterns with MULTILINE support (handled in extract_section)
+        # 10-Q 的风险因素更新位于 Part II, Item 1A
+        # 使用支持 MULTILINE 的行首锚定规则，由 extract_section 处理
         "start_patterns": [
             r"^\s*ITEM\s*1A\.?\s*[-–—]?\s*RISK\s*FACTORS",
             r"^\s*Item\s*1A\.?\s*[-–—]?\s*Risk\s*Factors",
@@ -152,12 +152,12 @@ SECTION_PATTERNS_10Q = {
             r"^\s*Item\s*2\b",
         ],
         "item_number": "1A",
-        # For 10-Q risk factors, prefer matches after PART II
+        # 对 10-Q 风险因素，优先匹配 PART II 之后的内容
         "require_after": r"PART\s*II",
     },
     "mda": {
-        # In 10-Q, MD&A is Part I, Item 2 (NOT Item 7)
-        # Handle both straight and curly apostrophes
+        # 10-Q 的 MD&A 位于 Part I, Item 2，而不是 Item 7
+        # 同时处理直撇号与弯撇号
         "start_patterns": [
             r"^\s*ITEM\s*2\.?\s*[-–—]?\s*MANAGEMENT(?:'|\u2019)?S?\s*DISCUSSION",
             r"^\s*Item\s*2\.?\s*[-–—]?\s*Management(?:'|\u2019)?s?\s*Discussion",
@@ -170,12 +170,12 @@ SECTION_PATTERNS_10Q = {
     },
 }
 
-# Default to 10-K patterns (backward compatible)
+# 默认使用 10-K 规则，以保持向后兼容
 SECTION_PATTERNS = SECTION_PATTERNS_10K
 
 
 def get_patterns_for_form(form_type: str) -> dict:
-    """Get appropriate section patterns based on filing type."""
+    """根据申报类型取得相应的章节抽取规则。"""
     form_type_upper = form_type.upper() if form_type else "10-K"
     if "10-Q" in form_type_upper:
         return SECTION_PATTERNS_10Q
@@ -183,29 +183,29 @@ def get_patterns_for_form(form_type: str) -> dict:
 
 
 # %% [markdown]
-# ## 2. Text Cleaning Functions
+# ## 2. 文本清洗函数
 #
-# Raw SEC filings contain HTML, special characters, and formatting that must be cleaned.
+# SEC 原始申报文件包含 HTML、特殊字符和格式信息，需要先行清洗。
 
 
 # %%
 def clean_html(html_text: str, drop_tables: bool = False) -> str:
-    """Remove HTML tags and convert to plain text while preserving paragraph boundaries."""
+    """移除 HTML 标签并转为纯文本，同时保留段落边界。"""
     if not html_text:
         return ""
 
     soup = BeautifulSoup(html_text, "html.parser")
 
-    # Remove script and style elements
+    # 移除 script 与 style 元素
     for script in soup(["script", "style"]):
         script.decompose()
 
-    # Optionally remove tables (embedded financial tables in narrative sections)
+    # 可选移除表格，例如叙述章节中内嵌的财务表格
     if drop_tables:
         for table in soup.find_all("table"):
             table.decompose()
 
-    # Preserve paragraph boundaries by using newline separator
+    # 使用换行符作为分隔符，保留段落边界
     text = soup.get_text(separator="\n")
 
     return text
@@ -213,35 +213,33 @@ def clean_html(html_text: str, drop_tables: bool = False) -> str:
 
 # %%
 def clean_text(text: str) -> str:
-    """
-    Clean extracted text while preserving paragraph breaks.
+    """清洗抽取文本，同时保留段落分隔。
 
-    Removes common filing artifacts and normalizes whitespace without
-    flattening everything into a single line (preserves paragraph structure
-    for downstream chunking and change detection).
+    移除常见申报文件杂项并规范空白字符，但不把全部内容压成一行，从而保留段落结构，
+    供后续文本分块与变更检测使用。
     """
     if not text:
         return ""
 
-    # Normalize line endings
+    # 统一换行符
     text = text.replace("\r\n", "\n").replace("\r", "\n")
 
-    # Remove common filing artifacts (line-anchored for safety)
+    # 移除常见申报文件杂项；为避免误删，使用行首锚定
     text = re.sub(r"(?im)^\s*table of contents\s*$", "", text)
     text = re.sub(r"(?im)^\s*page\s+\d+\s*$", "", text)
     text = re.sub(r"(?im)^\s*\d+\s*of\s*\d+\s*$", "", text)
 
-    # Remove URLs
+    # 移除 URL
     text = re.sub(r"https?://\S+", "", text)
 
-    # Remove excessive special characters but keep newlines
+    # 移除重复的特殊字符，但保留换行符
     text = re.sub(r"[_=\-]{3,}", " ", text)
     text = re.sub(r"[•●◦▪]", " ", text)
 
-    # Normalize spaces within each line, but preserve line breaks
+    # 规范每行内部的空格，同时保留换行
     text = "\n".join(re.sub(r"[ \t]+", " ", line).strip() for line in text.split("\n"))
 
-    # Collapse excessive blank lines to paragraph breaks
+    # 将连续空行压缩为段落分隔
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
 
     return text
@@ -249,33 +247,31 @@ def clean_text(text: str) -> str:
 
 # %%
 def normalize_for_analysis(text: str) -> str:
-    """
-    Normalize text for NLP analysis.
+    """为 NLP 分析规范化文本。
 
-    Converts to lowercase, removes numbers (optional),
-    and standardizes formatting.
+    转为小写，可按需移除数字，并统一格式。
     """
     if not text:
         return ""
 
-    # Convert to lowercase
+    # 转为小写
     text = text.lower()
 
-    # Standardize common abbreviations
+    # 统一常见缩写
     text = re.sub(r"\bu\.s\.?\b", "united states", text)
     text = re.sub(r"\be\.g\.?\b", "for example", text)
     text = re.sub(r"\bi\.e\.?\b", "that is", text)
 
-    # Remove possessive 's
+    # 移除表示所有格的 's
     text = re.sub(r"'s\b", "", text)
 
-    # Remove numbers (optional - depends on use case)
+    # 是否移除数字取决于具体用途
     # text = re.sub(r"\d+", "", text)
 
     return text
 
 
-# Test cleaning
+# 测试清洗过程
 sample_html = """
 <p>ITEM 1A. RISK FACTORS</p>
 <p>The following risks could <b>materially</b> affect our business:</p>
@@ -291,33 +287,30 @@ print(f"Original HTML length: {len(sample_html)}")
 print(f"Cleaned text: {cleaned}")
 
 # %% [markdown]
-# ## 3. Section Extraction
+# ## 3. 章节抽取
 
 
 # %%
 def extract_section(text: str, section_name: str, patterns: dict = None) -> str | None:
-    """
-    Extract a specific section from a 10-K/10-Q filing using anchored item boundaries.
+    """使用锚定的 Item 边界，从 10-K/10-Q 申报文件中提取指定章节。
 
-    Robust to TOC duplicates by finding all start_pattern matches and
-    picking the candidate (start, end) span with the most content
-    between it and the next end_pattern. Inline references inside
-    narrative text are filtered out by the same span-length test —
-    they don't have a matching end-pattern Item N+1 immediately after.
+    为处理目录中的重复标题，先查找全部 `start_pattern` 匹配项，再选择从起点到下一
+    `end_pattern` 之间内容最长的候选区间。同一长度检验也会过滤正文中的行内引用，
+    因为这类引用后面不会紧接与 Item N+1 匹配的结束规则。
 
-    Parameters
-    ----------
+    参数
+    ----
     text : str
-        Full filing text
+        完整申报文件文本。
     section_name : str
-        Name of section to extract (e.g., 'risk_factors', 'mda')
+        待提取章节的名称，例如 `risk_factors`、`mda`。
     patterns : dict
-        Custom patterns, or use SECTION_PATTERNS
+        自定义抽取规则；未提供时使用 `SECTION_PATTERNS`。
 
-    Returns
-    -------
+    返回
+    ----
     str or None
-        Extracted section text, or None if no candidate has substantive content.
+        抽取出的章节文本；若没有候选区间包含足够内容，则返回 `None`。
     """
     if not text:
         return None
@@ -331,8 +324,7 @@ def extract_section(text: str, section_name: str, patterns: dict = None) -> str 
     config = patterns[section_name]
     flags = re.IGNORECASE | re.MULTILINE | re.DOTALL
 
-    # Some patterns may require matching after a specific marker
-    # (e.g., PART II for 10-Q risk factors).
+    # 某些规则要求从指定标记后开始匹配，例如 10-Q 风险因素的 PART II
     offset = 0
     search_text = text
     require_after = config.get("require_after")
@@ -342,7 +334,7 @@ def extract_section(text: str, section_name: str, patterns: dict = None) -> str 
             offset = after_match.start()
             search_text = search_text[after_match.start() :]
 
-    # Collect every candidate start position from every start pattern.
+    # 汇总所有起始规则对应的候选起点
     starts: list[int] = []
     for pattern in config["start_patterns"]:
         starts.extend(offset + m.end() for m in re.finditer(pattern, search_text, flags))
@@ -350,10 +342,8 @@ def extract_section(text: str, section_name: str, patterns: dict = None) -> str 
         return None
     starts = sorted(set(starts))
 
-    # For each candidate start, find the next end_pattern match and
-    # measure the span. The real section beats every TOC entry on
-    # span length because TOC entries are followed by the next TOC
-    # entry within a few dozen characters.
+    # 对每个候选起点，查找下一项结束规则并计算区间长度。真实章节会比目录条目长，
+    # 因为目录条目之后通常只隔几十个字符就会出现下一条目录记录。
     best_span: tuple[int, int] | None = None
     for start_pos in starts:
         end_pos = len(text)
@@ -372,7 +362,7 @@ def extract_section(text: str, section_name: str, patterns: dict = None) -> str 
     return clean_text(text[best_span[0] : best_span[1]])
 
 
-# Create sample 10-K text for demonstration
+# 构造用于演示的 10-K 样本文本
 sample_10k = """
 FORM 10-K
 ANNUAL REPORT
@@ -454,7 +444,7 @@ for section in ["business", "risk_factors", "mda"]:
         print()
 
 # %% [markdown]
-# ## 4. Building a Text Dataset
+# ## 4. 构造文本数据集
 
 
 # %%
@@ -464,33 +454,32 @@ _DEFAULT_SECTIONS = ("risk_factors", "mda")
 def create_text_dataset(
     filings: list[dict], sections: list[str] = _DEFAULT_SECTIONS
 ) -> pl.DataFrame:
-    """
-    Create a structured dataset from multiple filings.
+    """根据多份申报文件构造结构化数据集。
 
-    Parameters
-    ----------
-    filings : list of dict
-        Each dict should contain:
-        - cik: Company CIK
-        - company_name: Company name
-        - accession_no: EDGAR accession number (stable filing identifier)
-        - filing_date: Filing date
-        - accepted_at: SEC acceptance timestamp (for intraday PIT)
-        - period_end: Reporting period end date
-        - filing_type: 10-K, 10-Q, etc.
-        - text: Raw filing text
-    sections : list of str
-        Sections to extract
-
-    Returns
-    -------
-    pl.DataFrame
-        Structured text dataset with PIT-correct schema
-
-    Note
+    参数
     ----
-    Automatically uses correct section patterns based on filing_type (10-K vs 10-Q).
-    In 10-Q, MD&A is Item 2 (not Item 7 as in 10-K).
+    filings : list of dict
+        每个 dict 应包含：
+        - `cik`：公司 CIK；
+        - `company_name`：公司名称；
+        - `accession_no`：EDGAR accession number，即稳定的申报文件标识；
+        - `filing_date`：申报日期；
+        - `accepted_at`：SEC 接收时间戳，用于日内 PIT；
+        - `period_end`：报告期末日期；
+        - `filing_type`：10-K、10-Q 等；
+        - `text`：原始申报文本。
+    sections : list of str
+        待提取的章节。
+
+    返回
+    ----
+    pl.DataFrame
+        采用 PIT 正确模式的结构化文本数据集。
+
+    注意
+    ----
+    根据 `filing_type` 自动选择正确的章节抽取规则，即区分 10-K 与 10-Q。在 10-Q 中，
+    MD&A 为 Item 2，而不是 10-K 中的 Item 7。
     """
     records = []
 
@@ -499,22 +488,22 @@ def create_text_dataset(
         base_record = {
             "cik": filing.get("cik"),
             "company_name": filing.get("company_name"),
-            # Stable filing identifier (prefer over cik + filing_date)
+            # 稳定的申报文件标识；优先于 cik + filing_date
             "accession_no": filing.get("accession_no"),
             "filing_type": filing_type,
-            # PIT timestamps
+            # PIT 时间戳
             "filing_date": filing.get("filing_date"),
-            "accepted_at": filing.get("accepted_at"),  # Intraday PIT
+            "accepted_at": filing.get("accepted_at"),  # 日内 PIT
             "period_end": filing.get("period_end"),
         }
 
         text = filing.get("text", "")
 
-        # Use form-type-aware patterns
+        # 使用与申报类型匹配的抽取规则
         patterns = get_patterns_for_form(filing_type)
 
         for section in sections:
-            # Skip sections not defined for this form type
+            # 跳过该申报类型未定义的章节
             if section not in patterns:
                 continue
 
@@ -532,14 +521,14 @@ def create_text_dataset(
     return pl.DataFrame(records)
 
 
-# Create sample filings with PIT-correct schema
+# 使用符合 PIT 要求的模式构造申报文件样本
 sample_filings = [
     {
         "cik": "0000320193",
         "company_name": "Apple Inc.",
         "accession_no": "0000320193-24-000081",
         "filing_date": datetime(2024, 10, 31),
-        "accepted_at": datetime(2024, 10, 31, 16, 35, 12),  # SEC acceptance timestamp
+        "accepted_at": datetime(2024, 10, 31, 16, 35, 12),  # SEC acceptance 时间戳
         "period_end": datetime(2024, 9, 28),
         "filing_type": "10-K",
         "text": sample_10k,
@@ -552,7 +541,7 @@ sample_filings = [
         "accepted_at": datetime(2024, 7, 30, 16, 5, 45),
         "period_end": datetime(2024, 6, 30),
         "filing_type": "10-K",
-        "text": sample_10k,  # Using same sample for demo
+        "text": sample_10k,  # 演示中使用相同样本
     },
 ]
 
@@ -560,12 +549,12 @@ text_dataset = create_text_dataset(sample_filings)
 text_dataset
 
 # %% [markdown]
-# ## 5. Text Statistics and Quality Checks
+# ## 5. 文本统计与质量检查
 
 
 # %%
 def calculate_text_statistics(text: str) -> dict:
-    """Calculate statistics about extracted text."""
+    """计算抽取文本的统计量。"""
     if not text:
         return {
             "word_count": 0,
@@ -594,22 +583,21 @@ def calculate_text_statistics(text: str) -> dict:
 
 
 # %% [markdown]
-# ### Quality Check Extraction
-# Flag potential issues: missing sections, truncated extractions, or boundary contamination.
+# ### 检查抽取质量
+# 标记潜在问题：章节缺失、抽取结果截断或边界污染。
 
 
 # %%
 def quality_check_extraction(df: pl.DataFrame, min_words: int = 100) -> pl.DataFrame:
-    """
-    Check quality of extracted text.
+    """检查抽取文本的质量。
 
-    Flags potential issues:
-    - Missing (extraction returned nothing)
-    - Too short (extraction may have failed partially)
-    - Too long (may have captured extra sections)
-    - Boundary leak (captured content from next section)
+    标记以下潜在问题：
+    - Missing：抽取过程未返回内容；
+    - Too short：抽取过程可能部分失败；
+    - Too long：可能捕捉到额外章节；
+    - Boundary leak：捕捉到下一章节的内容。
     """
-    # Add quality flags - NOTE: order matters! Check missing first since 0 < min_words
+    # 增加质量标记；顺序很重要，因为 0 < min_words，必须先检查缺失值
     result = df.with_columns(
         [
             pl.when(pl.col("word_count") == 0)
@@ -623,8 +611,8 @@ def quality_check_extraction(df: pl.DataFrame, min_words: int = 100) -> pl.DataF
         ]
     )
 
-    # Check for boundary contamination (e.g., "Item 8" appearing in MD&A)
-    # This indicates the end boundary wasn't properly detected
+    # 检查边界污染，例如 MD&A 中出现 Item 8
+    # 这表示结束边界未被正确识别
     result = result.with_columns(
         pl.when((pl.col("section") == "mda") & pl.col("text").str.contains(r"(?i)\bITEM\s*8\b"))
         .then(pl.lit(True))
@@ -654,18 +642,16 @@ for k, v in stats.items():
     print(f"  {k}: {v:.2f}" if isinstance(v, float) else f"  {k}: {v}")
 
 # %% [markdown]
-# ## 6. Change Analysis Over Time
+# ## 6. 跨期变更分析
 #
-# Track how MD&A and Risk Factors change between filings.
+# 跟踪不同申报文件之间 MD&A 与 Risk Factors 的变化。
 
 
 # %%
 def calculate_text_similarity(text1: str, text2: str) -> dict:
-    """
-    Calculate similarity between two text documents.
+    """计算两份文本文档的相似度。
 
-    Uses simple word overlap metrics (Jaccard similarity).
-    For production, consider using TF-IDF or embeddings.
+    使用简单的词语重叠指标，即 Jaccard 相似度。实际研究可考虑 TF-IDF 或 embedding。
     """
     if not text1 or not text2:
         return {"jaccard": 0, "word_overlap_pct": 0}
@@ -689,31 +675,30 @@ def calculate_text_similarity(text1: str, text2: str) -> dict:
 
 # %%
 def extract_new_risk_factors(old_text: str, new_text: str) -> list[str]:
-    """
-    Identify potentially new risk factors by finding new paragraphs.
+    """通过查找新增段落，识别可能新增的风险因素。
 
-    Simple heuristic: paragraphs in new filing not present in old.
+    简单规则：新申报文件中存在、旧申报文件中不存在的段落。
     """
     if not old_text or not new_text:
         return []
 
-    # Split into paragraphs
+    # 拆分为段落
     old_paragraphs = set(p.strip().lower() for p in old_text.split("\n\n") if len(p.strip()) > 50)
     new_paragraphs = [p.strip() for p in new_text.split("\n\n") if len(p.strip()) > 50]
 
     new_risks = []
     for para in new_paragraphs:
-        # Check if paragraph is substantially new (low similarity to all old paragraphs)
+        # 检查段落是否实质新增，即与全部旧段落的相似度都很低
         para_lower = para.lower()
         if para_lower not in old_paragraphs:
-            # Simple check - could be improved with fuzzy matching
+            # 简单检查；可用模糊匹配改进
             new_risks.append(para[:200] + "..." if len(para) > 200 else para)
 
-    return new_risks[:5]  # Return top 5 new items
+    return new_risks[:5]  # 返回前 5 个新增条目
 
 
 # %%
-# Simulate two versions of risk factors
+# 模拟两个版本的风险因素
 old_risks = """
 COMPETITION RISKS
 We face significant competition from larger companies.
@@ -748,22 +733,21 @@ for i, item in enumerate(new_items, 1):
     print(f"  {i}. {item[:100]}...")
 
 # %% [markdown]
-# ## 7. Saving the Dataset
+# ## 7. 保存数据集
 
 
 # %%
 def save_text_dataset(df: pl.DataFrame, output_path: str, format: str = "parquet") -> None:
-    """
-    Save text dataset to file.
+    """将文本数据集保存到文件。
 
-    Parameters
-    ----------
+    参数
+    ----
     df : pl.DataFrame
-        Text dataset
+        文本数据集。
     output_path : str
-        Output file path
+        输出文件路径。
     format : str
-        'parquet' or 'csv'
+        `'parquet'` 或 `'csv'`。
     """
     path = Path(output_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -779,31 +763,27 @@ def save_text_dataset(df: pl.DataFrame, output_path: str, format: str = "parquet
 
 
 # %%
-# Example save (commented out to avoid file creation in demo)
+# 保存示例；为避免演示过程创建文件，此处保持注释
 # save_text_dataset(text_dataset, "/tmp/sec_text_data.parquet")
 print("\nTo save dataset:")
 print("  save_text_dataset(text_dataset, 'data/sec_text_data.parquet')")
 
 # %% [markdown]
-# ## 8. End-to-End Run Against a Live EDGAR Filing
+# ## 8. 对实时 EDGAR 申报文件执行端到端流程
 #
-# The previous sections developed the extraction pipeline against an
-# inline sample 10-K. The same helpers run unchanged against a real
-# filing: `edgartools` fetches the latest AAPL 10-K from EDGAR, our
-# `extract_section` + `clean_text` + `calculate_text_statistics`
-# helpers process it, and the resulting per-section summary mirrors
-# what the synthetic example produced earlier in the notebook.
+# 前述章节使用内嵌的 10-K 样本开发抽取流程。同一组辅助函数无需修改即可处理真实申报文件：
+# `edgartools` 从 EDGAR 获取最新的 AAPL 10-K，再由 `extract_section`、`clean_text` 和
+# `calculate_text_statistics` 处理，最终得到与前文合成样本结构相同的分章节汇总。
 #
-# The SEC requires a real User-Agent identity for every request and
-# blocks placeholder addresses. Set `EDGAR_IDENTITY` in your environment
-# to `"Your Name your.email@domain.com"` before running this section:
+# SEC 要求每次请求都提供真实的 User-Agent 身份信息，并会屏蔽占位地址。
+# 运行本节前，请在环境中将 `EDGAR_IDENTITY` 设置为
+# `"Your Name your.email@domain.com"`：
 #
 # ```bash
 # export EDGAR_IDENTITY="Jane Doe jane@example.org"
 # ```
 #
-# The fetch is read-only, rate-limited by edgartools, and typically
-# completes in 1–3 seconds.
+# 获取操作只读，由 edgartools 执行限速，通常在 1 至 3 秒内完成。
 
 # %%
 edgar_identity = os.environ.get("EDGAR_IDENTITY")
@@ -823,10 +803,9 @@ print(
 )
 
 # %% [markdown]
-# Fetch the filing text and run the section extractor with the
-# form-aware patterns. The two highest-value sections (Risk Factors
-# and MD&A) come back as plain strings — ready for `clean_text`,
-# tokenisation, or downstream NLP feature engineering.
+# 获取申报文本后，使用与申报类型匹配的规则运行章节抽取器。价值最高的两个章节
+# Risk Factors 与 MD&A 将以普通字符串返回，可直接用于 `clean_text`、分词或后续 NLP
+# 特征工程。
 
 # %%
 real_text = latest_filing.text()
@@ -854,54 +833,51 @@ real_stats = pl.DataFrame(
 real_stats
 
 # %% [markdown]
-# A successful run shows non-zero word counts on each row — the same
-# pipeline that produced the synthetic-text statistics in Section 5
-# works against a current SEC filing without code changes. From here,
-# the cleaned strings feed directly into the NLP feature pipeline in
-# Chapter 10.
+# 成功运行时，每行词数均非零。第 5 节用于生成合成文本统计量的同一流程，无需修改即可
+# 处理当前 SEC 申报文件。随后可把清洗后的字符串直接输入第 10 章 NLP 特征流程。
 
 # %% [markdown]
-# ## 9. Key Takeaways
+# ## 9. 核心结论
 #
-# ### Text Extraction Best Practices
+# ### 文本抽取最佳实践
 #
-# 1. **Use line-anchored regex patterns for section boundaries**
-#    - Item numbers are standardized (Item 1A, Item 7)
-#    - But formatting varies - need multiple patterns with `^` anchoring
-#    - Skip Table of Contents matches by searching after TOC marker
+# 1. **使用行首锚定的正则表达式确定章节边界**
+#    - Item 编号已经标准化，例如 Item 1A、Item 7；
+#    - 具体格式仍有差异，需要准备多条带 `^` 锚点的规则；
+#    - 从目录标记之后开始搜索，避免误匹配 Table of Contents。
 #
-# 2. **Clean thoroughly but preserve paragraph structure**
-#    - Remove HTML tags and filing artifacts
-#    - Normalize whitespace *within* lines, but keep paragraph breaks
-#    - Paragraph structure enables change detection over time
+# 2. **充分清洗，同时保留段落结构**
+#    - 移除 HTML 标签与申报文件杂项；
+#    - 规范每行*内部*的空白字符，但保留段落分隔；
+#    - 段落结构支持跨期变更检测。
 #
-# 3. **Validate extraction quality**
-#    - Check text length (too short = extraction failed)
-#    - Check for boundary leaks (e.g., "Item 8" in MD&A)
-#    - Track quality metrics for iterative rule refinement
+# 3. **验证抽取质量**
+#    - 检查文本长度，过短通常表示抽取失败；
+#    - 检查边界泄漏，例如 MD&A 中出现 Item 8；
+#    - 持续记录质量指标，迭代优化规则。
 #
-# 4. **Track point-in-time with stable identifiers**
-#    - Use **accession number** as primary key (not cik + filing_date)
-#    - Use **accepted_at** for intraday PIT correctness
-#    - Keep both filing_date and period_end for different query patterns
+# 4. **使用稳定标识维护时点信息**
+#    - 使用 **accession number** 作为主键，而不是 `cik + filing_date`；
+#    - 使用 **accepted_at** 保证日内 PIT 正确性；
+#    - 同时保留 `filing_date` 与 `period_end`，支持不同查询方式。
 #
-# 5. **Store efficiently with audit trail**
-#    - Parquet format for large datasets
-#    - Include metadata (CIK, accession, timestamps, section)
-#    - Consider storing both raw and cleaned text for reproducibility
+# 5. **高效存储并保留审计链路**
+#    - 大型数据集使用 Parquet 格式；
+#    - 保存 CIK、accession、时间戳、章节等元数据；
+#    - 可同时存储原始文本与清洗文本，保证结果可复现。
 #
-# ### Most Valuable Sections
+# ### 最有价值的章节
 #
-# | Section | Alpha Use Case |
-# |---------|----------------|
-# | **Risk Factors (1A)** | Sentiment analysis, risk themes, change detection |
-# | **MD&A (Item 7)** | Management sentiment, outlook changes |
-# | **Business (Item 1)** | Competitive position, strategy changes |
+# | 章节 | Alpha 研究用途 |
+# |---------|------------|
+# | **Risk Factors（1A）** | 情绪分析、风险主题、变更检测 |
+# | **MD&A（Item 7）** | 管理层情绪、展望变化 |
+# | **Business（Item 1）** | 竞争地位、战略变化 |
 #
-# ### Forward Reference
+# ### 后续内容
 #
-# This structured text dataset is the input for NLP techniques covered in later chapters:
-# - Sentiment scoring (positive/negative language)
-# - Topic modeling (identify themes)
-# - Named entity recognition (extract companies, products)
-# - Text embeddings (semantic similarity)
+# 该结构化文本数据集是后续章节 NLP 方法的输入：
+# - 情绪评分：识别正面或负面措辞；
+# - 主题建模：识别文本主题；
+# - 命名实体识别：提取公司、产品等实体；
+# - 文本 embedding：衡量语义相似度。

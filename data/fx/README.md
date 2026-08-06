@@ -1,85 +1,74 @@
-# FX Pairs (OANDA)
+# FX 货币对（OANDA）
 
-20 major FX pairs sampled daily and at 4-hour bars. Used for currency
-momentum, carry analyses, and cost-model calibration (spread / impact
-across majors vs crosses).
+20 个主要 FX 货币对，提供日频和 4 小时频 bar。用于货币动量、carry 分析和成本模型
+校准，包括主要货币对与交叉盘的价差和市场冲击。
 
-## Dataset
+## 数据集
 
-- **Source**: OANDA REST v20 API (production endpoint).
-- **Coverage**: 2011-01-01 → present (daily back-fill); 4-hour bars from
-  2015 onward.
-- **Pairs**: 20 (4 majors, 3 commodity-linked, 13 crosses).
-- **Size on disk**: ~22 MB total (~1.5 MB daily parquet, ~8.6 MB 4h
-  parquet, plus per-symbol hive partitions).
-- **Runtime**: ~3-5 minutes for a daily refresh; ~10-15 minutes for a
-  4-hour refresh (OANDA rate-limits at 120 req/min).
-- **API key**: `OANDA_API_KEY` required — free practice account at
-  https://developer.oanda.com/. Production credentials also work.
-- **License / attribution**: Data is provided for personal and
-  educational use under the OANDA API terms
-  (https://www.oanda.com/legal/api-terms-of-service). Redistribution of
-  the raw time series is not permitted; derived analytics (returns,
-  features, model outputs) are fine.
+- **来源**：OANDA REST v20 API 的 production endpoint。
+- **覆盖区间**：日频数据从 2011-01-01 至今；4 小时频 bar 从 2015 年开始。
+- **货币对**：20 个，包括 4 个主要货币对、3 个商品货币对和 13 个交叉盘。
+- **磁盘占用**：总计约 22 MB；日频 parquet 约 1.5 MB，4 小时频 parquet 约 8.6 MB，另含按标的进行 Hive 分区的文件。
+- **运行时间**：日频刷新约 3-5 分钟；4 小时频刷新约 10-15 分钟。OANDA 限流为每分钟 120 次请求。
+- **API key**：需要 `OANDA_API_KEY`，可在 https://developer.oanda.com/ 申请免费 practice account；production credentials 也可使用。
+- **许可与署名**：数据可按 OANDA API 条款用于个人和教育用途（https://www.oanda.com/legal/api-terms-of-service）。不得再分发原始时间序列；可以发布收益、特征和模型输出等派生分析。
 
-## Pairs
+## 货币对列表
 
-| Group     | Pairs                                                                                                |
-| --------- | ---------------------------------------------------------------------------------------------------- |
-| Majors    | EUR_USD, GBP_USD, USD_JPY, USD_CHF                                                                   |
-| Commodity | AUD_USD, USD_CAD, NZD_USD                                                                            |
-| Crosses   | EUR_GBP, EUR_JPY, EUR_CHF, EUR_CAD, EUR_AUD, GBP_JPY, GBP_CHF, GBP_AUD, AUD_JPY, CHF_JPY, CAD_JPY, NZD_JPY, AUD_NZD |
+| 分组 | 货币对 |
+| --- | --- |
+| 主要货币对 | EUR_USD, GBP_USD, USD_JPY, USD_CHF |
+| 商品货币对 | AUD_USD, USD_CAD, NZD_USD |
+| 交叉盘 | EUR_GBP, EUR_JPY, EUR_CHF, EUR_CAD, EUR_AUD, GBP_JPY, GBP_CHF, GBP_AUD, AUD_JPY, CHF_JPY, CAD_JPY, NZD_JPY, AUD_NZD |
 
-## Download
+## 下载
 
 ```bash
-uv run python data/fx/market/download.py              # full refresh (daily + 4h)
-uv run python data/fx/market/download.py --dry-run    # plan only
+uv run python data/fx/market/download.py              # 完整刷新（日频与 4 小时频）
+uv run python data/fx/market/download.py --dry-run    # 仅预览下载计划
 ```
 
-Output layout under `$ML4T_DATA_PATH/fx/`:
+`$ML4T_DATA_PATH/fx/` 下的输出布局：
 
 ```
-daily.parquet                 # consolidated daily bars (loader target for frequency="daily")
-4h.parquet                    # consolidated 4-hour bars (loader target for frequency="4h")
-fx_dictionary.parquet         # pair metadata (base/quote, group, OANDA instrument code)
-ohlcv_daily/symbol=<PAIR>/data.parquet     # hive-partitioned per-symbol daily bars (provider-native)
-ohlcv_4h/symbol=<PAIR>/data.parquet        # hive-partitioned per-symbol 4h bars
-config.yaml                   # pair list + date range + API endpoint config
+daily.parquet                 # 汇总日频 bar，frequency="daily" 时的 loader 读取目标
+4h.parquet                    # 汇总 4 小时频 bar，frequency="4h" 时的 loader 读取目标
+fx_dictionary.parquet         # 货币对元数据：base/quote、group、OANDA instrument code
+ohlcv_daily/symbol=<PAIR>/data.parquet     # 按标的进行 Hive 分区的日频 bar，保留 provider 原始格式
+ohlcv_4h/symbol=<PAIR>/data.parquet        # 按标的进行 Hive 分区的 4 小时频 bar
+config.yaml                   # 货币对列表、日期范围与 API 端点配置
 ```
 
-The consolidated parquets at the root are what `load_fx_pairs()` reads.
-The per-symbol hive partitions are kept for incremental-refresh work and
-for per-symbol exploratory access.
+根目录下的汇总 parquet 是 `load_fx_pairs()` 的读取对象。按标的进行 Hive 分区的文件
+用于增量刷新和单一货币对分析。
 
-## Loading
+## 加载
 
 ```python
 from data import load_fx_pairs
 
-df = load_fx_pairs()                              # 4-hour bars (default)
+df = load_fx_pairs()                              # 默认加载 4 小时频 bar
 df = load_fx_pairs(frequency="daily")
 df = load_fx_pairs(pairs=["EUR_USD", "GBP_USD"])
 df = load_fx_pairs(start_date="2020-01-01", end_date="2023-12-31")
 ```
 
-Schema (canonical):
+标准数据结构（Schema）：
 
-| Column      | Type     | Description                 |
-| ----------- | -------- | --------------------------- |
-| `symbol`    | String   | FX pair (e.g., `EUR_USD`)   |
-| `timestamp` | Datetime | Bar timestamp (UTC)         |
-| `open`      | Float    | Opening price (mid)         |
-| `high`      | Float    | High price                  |
-| `low`       | Float    | Low price                   |
-| `close`     | Float    | Closing price               |
-| `volume`    | Int      | Tick volume                 |
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `symbol` | String | FX 货币对，例如 `EUR_USD` |
+| `timestamp` | Datetime | bar 时间戳（UTC） |
+| `open` | Float | 开盘中间价 |
+| `high` | Float | 最高价 |
+| `low` | Float | 最低价 |
+| `close` | Float | 收盘价 |
+| `volume` | Int | tick 成交量 |
 
-## Consumers
+## 使用方
 
-- **Ch2**: `12_fx_pairs_eda.py`.
-- **Ch7**: `01_data_quality_diagnostics.py`.
-- **Ch16 validation**: `validation/weights.py`.
-- **Ch18**: `01_cost_taxonomy.py`, `02_spread_estimation.py`, `03_market_impact_calibration.py`.
-- **`case_studies/fx_pairs/`**: full pipeline from `01_feasibility_analysis.py` through
-  `17_strategy_analysis.py`.
+- **第 2 章**：`12_fx_pairs_eda.py`。
+- **第 7 章**：`01_data_quality_diagnostics.py`。
+- **第 16 章验证模块**：`validation/weights.py`。
+- **第 18 章**：`01_cost_taxonomy.py`、`02_spread_estimation.py`、`03_market_impact_calibration.py`。
+- **`case_studies/fx_pairs/`**：从 `01_feasibility_analysis.py` 到 `17_strategy_analysis.py` 的完整研究流程。

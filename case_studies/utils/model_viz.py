@@ -1,9 +1,8 @@
-"""Shared visualization helpers for model_analysis notebooks.
+"""供 model_analysis notebook 共用的可视化辅助函数。
 
-Each function renders one figure and optionally prints summary statistics.
-All functions accept pre-computed data (from model_analysis.py helpers)
-and produce matplotlib figures. The notebooks provide the narrative
-context; these functions handle the rendering.
+每个函数绘制一幅图，并可选择输出汇总统计。所有函数接收由
+model_analysis.py 辅助函数预先计算的数据，生成 matplotlib 图形。
+notebook 负责分析叙述，本模块只处理绘图。
 """
 
 from __future__ import annotations
@@ -15,7 +14,7 @@ import polars as pl
 from utils.style import COLORS
 
 # ---------------------------------------------------------------------------
-# Figure 1: Cross-Validation Timeline
+# 图 1：交叉验证时间线
 # ---------------------------------------------------------------------------
 
 
@@ -25,7 +24,7 @@ def plot_cv_timeline(
     holdout_start: str | None = None,
     date_col: str = "timestamp",
 ) -> None:
-    """Plot walk-forward fold validation windows as horizontal bars."""
+    """用水平条形图绘制各 walk-forward fold 的验证窗口。"""
     if fold_ranges.height == 0:
         return
 
@@ -74,16 +73,16 @@ def plot_cv_timeline(
 
 
 # ---------------------------------------------------------------------------
-# Figure 2: Fold-by-Model Performance Heatmap
+# 图 2：逐 fold、逐模型的表现热力图
 # ---------------------------------------------------------------------------
 
 
 def plot_fold_heatmap(
     fold_ic: pl.DataFrame,
 ) -> tuple[list[str], list[str], np.ndarray]:
-    """Plot fold × model IC heatmap with mean annotations.
+    """绘制 fold × model IC 热力图，并标注均值。
 
-    Returns (model_labels, fold_cols, matrix) for downstream use.
+    返回 (model_labels, fold_cols, matrix)，供下游使用。
     """
     if fold_ic.height == 0:
         return [], [], np.array([])
@@ -134,12 +133,12 @@ def plot_fold_heatmap(
 
 
 # ---------------------------------------------------------------------------
-# Figure 3: Fold Performance Distribution Boxplot
+# 图 3：fold 表现分布箱线图
 # ---------------------------------------------------------------------------
 
 
 def plot_fold_boxplot(fold_ic: pl.DataFrame) -> None:
-    """Boxplot with jittered scatter of fold-level IC per model family."""
+    """按模型族绘制 fold 级 IC 箱线图，并叠加抖动散点。"""
     if fold_ic.height == 0:
         return
 
@@ -189,7 +188,7 @@ def plot_fold_boxplot(fold_ic: pl.DataFrame) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Figure 4: Prediction Bucket Monotonicity
+# 图 4：预测分桶单调性
 # ---------------------------------------------------------------------------
 
 
@@ -200,7 +199,7 @@ def plot_bucket_monotonicity(
     label_name: str = "Forward Return",
     cost_range: list[int] | None = None,
 ) -> None:
-    """Plot mean return per prediction bucket for each model family."""
+    """绘制各模型族在每个预测分桶中的平均收益。"""
     if not bucket_results:
         return
 
@@ -229,7 +228,7 @@ def plot_bucket_monotonicity(
     fig.tight_layout()
     fig.show()
 
-    # Cost context
+    # 成本背景
     if cost_range:
         print(
             f"\nTop-bottom bucket spread vs trading costs ({cost_range[0]}–{cost_range[1]} bps per leg):"
@@ -248,7 +247,7 @@ def plot_bucket_monotonicity(
 
 
 # ---------------------------------------------------------------------------
-# Figure 5: Prediction Correlation Heatmap
+# 图 5：预测相关性热力图
 # ---------------------------------------------------------------------------
 
 
@@ -256,7 +255,7 @@ def plot_correlation_matrix(
     corr_matrix: np.ndarray,
     labels: list[str],
 ) -> None:
-    """Plot pairwise prediction correlation heatmap."""
+    """绘制两两预测相关性热力图。"""
     if corr_matrix.size == 0 or len(labels) < 2:
         return
 
@@ -285,7 +284,7 @@ def plot_correlation_matrix(
 
 
 # ---------------------------------------------------------------------------
-# Figure 6: Learning Curves
+# 图 6：学习曲线
 # ---------------------------------------------------------------------------
 
 
@@ -293,7 +292,7 @@ def plot_learning_curves(
     cp_data: pl.DataFrame,
     cp_families: list[str],
 ) -> None:
-    """Plot IC vs checkpoint for each config within each family."""
+    """绘制各模型族内每项配置的 IC 与检查点关系。"""
     if not cp_families or cp_data.height == 0:
         return
 
@@ -328,7 +327,7 @@ def plot_learning_curves(
 
 
 # ---------------------------------------------------------------------------
-# Figure 7: Feature Importance Stability Heatmap
+# 图 7：特征重要性稳定性热力图
 # ---------------------------------------------------------------------------
 
 
@@ -336,7 +335,7 @@ def plot_feature_importance_heatmap(
     importance_df: pl.DataFrame,
     top_n: int = 15,
 ) -> None:
-    """Plot feature importance (normalized) across folds as a heatmap."""
+    """以热力图展示各 fold 的标准化特征重要性。"""
     if importance_df is None or importance_df.height == 0:
         return
 
@@ -373,7 +372,7 @@ def plot_feature_importance_heatmap(
     fig.colorbar(im, ax=ax, shrink=0.8)
     fig.show()
 
-    # Recurrence summary
+    # 重复出现情况汇总
     n_total_folds = importance_df["fold_id"].n_unique()
     top5_per_fold = (
         importance_df.sort(["fold_id", "importance_norm"], descending=[False, True])
@@ -391,14 +390,14 @@ def plot_feature_importance_heatmap(
 
 
 # ---------------------------------------------------------------------------
-# Figure 8: Regime-Conditional Performance Bars
+# 图 8：按市场状态分组的表现柱状图
 # ---------------------------------------------------------------------------
 
 
 def plot_regime_bars(
     regime_df: pl.DataFrame,
 ) -> None:
-    """Grouped bar chart of IC by volatility regime per family."""
+    """按模型族绘制不同波动率状态下的 IC 分组柱状图。"""
     if regime_df.height == 0:
         return
 
@@ -422,8 +421,8 @@ def plot_regime_bars(
         for fam in families:
             fam_data = regime_data.filter(pl.col("family") == fam)
             if fam_data.height > 0:
-                # Prefer HAC SE when the daily-uncertainty backfill ran.
-                # Fall back to fold-std/sqrt(n) only when HAC is missing.
+                # 日频不确定性回填已运行时优先使用 HAC 标准误
+                # 仅在 HAC 缺失时回退到 fold-std/sqrt(n)
                 if has_hac and fam_data["ic_se_hac"][0] is not None:
                     ic = (
                         fam_data.get_column("ic_mean_daily")[0]
@@ -475,7 +474,7 @@ def plot_regime_bars(
 
 
 # ---------------------------------------------------------------------------
-# HAC-CI leaderboard + rolling daily-IC plot
+# HAC 置信区间排行榜与滚动日频 IC 图
 # ---------------------------------------------------------------------------
 
 
@@ -492,12 +491,11 @@ def plot_hac_ci_leaderboard(
     title: str = "Daily-pooled IC ± HAC 95% CI",
     top_n: int | None = 25,
 ) -> None:
-    """Dot-plot leaderboard of daily-pooled IC with HAC CIs.
+    """绘制汇总日频 IC 及 HAC 置信区间的点图排行榜。
 
-    Each row is one model config; the dot is the daily-IC point estimate, the
-    thick bar is the HAC 95% CI, and a faint outer bar is the bootstrap CI
-    when present. Configs with overlapping HAC CIs are visually clustered by
-    a faint shaded band so the reader sees which gaps are within noise.
+    每行对应一项模型配置。圆点表示日频 IC 点估计，粗线表示 HAC 95% 置信区间；
+    若存在 bootstrap 置信区间，则以浅色外层线段表示。HAC 置信区间重叠的配置
+    使用浅色阴影带归为一组，便于识别哪些差异尚处于噪声范围内。
     """
     if metrics.height == 0 or ic_col not in metrics.columns:
         return
@@ -517,10 +515,10 @@ def plot_hac_ci_leaderboard(
         )
     }
 
-    y = np.arange(n)[::-1]  # top-to-bottom highest-IC-first
+    y = np.arange(n)[::-1]  # 从上到下按 IC 由高到低排列
     has_boot = boot_lo_col in df.columns and boot_hi_col in df.columns
 
-    # Indistinguishable-CI shading: bands of overlapping CIs.
+    # 用阴影带标记置信区间重叠、难以区分的配置组
     if {lo_col, hi_col}.issubset(df.columns):
         ic_vals = df[ic_col].to_numpy()
         lo_vals = df[lo_col].to_numpy()
@@ -602,26 +600,22 @@ def plot_label_horizon_forest(
     label_col: str = "label",
     title: str = "",
 ) -> None:
-    """Small-multiples forest of rank-1 IC ± HAC 95% CI per (family, label).
+    """按 (family, label) 绘制 rank-1 IC ± HAC 95% 置信区间的小多图森林图。
 
-    Each subplot is one label/horizon; within a subplot, families occupy
-    fixed y positions in caller-supplied order. Tiles where a (family, label)
-    pair has no run are drawn as a gray "no run" stub at zero so the gap is
-    visible. CIs that straddle zero render in muted gray; CIs that exclude
-    zero render in the family color from :data:`utils.style.COLORS`.
+    每个子图对应一个标签或预测期限；子图内各模型族按调用方给定顺序占据固定
+    y 轴位置。若某个 (family, label) 组合没有运行结果，则在零点绘制灰色
+    "no run" 短线，明确标示缺口。跨越零点的置信区间使用低饱和度灰色；
+    不包含零点的置信区间使用 :data:`utils.style.COLORS` 中对应模型族的颜色。
 
-    Parameters
-    ----------
+    参数
+    ----
     metrics
-        Long-format frame with one row per (family, label) rank-1 config.
-        Columns required: ``family_col``, ``label_col``, ``ic_col``,
-        ``lo_col``, ``hi_col``.
+        长格式数据，每个 (family, label) 的 rank-1 配置占一行。必需列为
+        ``family_col``、``label_col``、``ic_col``、``lo_col``、``hi_col``。
     families
-        Display order for families along the y-axis. Defaults to the unique
-        family list as seen in ``metrics`` (sorted).
+        模型族在 y 轴上的显示顺序。默认使用 ``metrics`` 中排序后的唯一模型族列表。
     labels
-        Display order for labels across subplots. Defaults to the unique
-        label list as seen in ``metrics`` (sorted).
+        标签在各子图中的显示顺序。默认使用 ``metrics`` 中排序后的唯一标签列表。
     """
     if metrics is None or metrics.height == 0 or ic_col not in metrics.columns:
         return
@@ -708,11 +702,10 @@ def plot_rolling_daily_ic(
     window: int = 63,
     label: str = "",
 ) -> None:
-    """Plot rolling mean of daily IC with a faint shaded band for daily noise.
+    """绘制日频 IC 的滚动均值，并用浅色阴影表示日频噪声。
 
-    Expects a frame with columns ``[fold_id, date, ic, n_obs]`` (the
-    `daily_metrics.parquet` written by the backfill). Pools across folds by
-    sorting on ``date`` and computing the rolling mean.
+    输入应包含 ``[fold_id, date, ic, n_obs]`` 列，即回填流程写出的
+    `daily_metrics.parquet`。先按 ``date`` 排序并跨 fold 汇总，再计算滚动均值。
     """
     if daily_metrics is None or daily_metrics.height == 0 or "ic" not in daily_metrics.columns:
         return

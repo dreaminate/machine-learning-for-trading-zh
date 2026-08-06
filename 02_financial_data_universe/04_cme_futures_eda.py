@@ -14,31 +14,29 @@
 # ---
 
 # %% [markdown]
-# # CME Futures — Exploratory Data Analysis
+# # CME 期货探索性数据分析
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# **Purpose**: Profile the 30-product CME futures dataset (Databento, hourly,
-# 2011–2025) and surface the contract / continuous structure that downstream
-# notebooks rely on.
+# **研究目的**：分析包含 30 个品种的 CME 期货数据集（Databento，小时频，2011—2025 年），
+# 说明后续 notebook 依赖的单合约与连续合约结构。
 #
-# **Learning objectives**:
+# **学习目标**：
 #
-# - Understand the futures data hierarchy: product → contract → continuous series.
-# - Load individual contracts and continuous (rolled) series via
-#   `load_cme_futures` and inspect the canonical `timestamp` / `product`
-#   schema.
-# - Summarize per-product coverage and group products by asset class.
-# - Verify OHLC invariants on a representative continuous series.
+# - 理解期货数据层级：品种 → 单合约 → 连续合约序列。
+# - 使用 `load_cme_futures` 读取单合约与连续换月序列，并检查标准的
+#   `timestamp` / `product` 字段模式。
+# - 汇总各品种的数据覆盖期，并按资产类别分组。
+# - 在代表性连续合约序列上检验 OHLC 不变量。
 #
-# **Book reference**: §2.2 ("The Asset-Class Market Data Landscape" — Futures).
+# **对应章节**：§2.2“各资产类别的市场数据版图”中的期货部分。
 #
-# **Prerequisites**: `data` package on `PYTHONPATH`; CME parquet present at
-# `ML4T_DATA_PATH/futures/`. Run `python data/futures/market/download.py` if
-# missing (Databento API key required).
+# **前置条件**：`data` 包已加入 `PYTHONPATH`；CME Parquet 数据已存放在
+# `ML4T_DATA_PATH/futures/`。若数据缺失，执行 `python data/futures/market/download.py`，
+# 该命令需要 Databento API key。
 
 # %%
-"""CME Futures — Exploratory data analysis of the futures universe."""
+"""CME 期货：期货品种池的探索性数据分析。"""
 
 import polars as pl
 
@@ -46,20 +44,20 @@ from data import list_cme_products, load_cme_futures
 from utils.data_quality import check_ohlc_invariants
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
-MAX_SYMBOLS = 0  # 0 = all
+# 生产环境默认值；CI 中由 Papermill 注入覆盖值
+MAX_SYMBOLS = 0  # 0 表示全部品种
 
 # %% [markdown]
-# ## 1. Configuration and Data Discovery
+# ## 1. 配置与数据发现
 #
-# The futures data uses a Hive-partitioned structure for efficient queries:
-# - `futures/continuous/product={PRODUCT}/`: Volume-rolled continuous contracts (hourly)
-# - `futures/individual/{PRODUCT}/data.parquet`: Individual contract price data
+# 期货数据采用 Hive 分区结构，以提高查询效率：
+# - `futures/continuous/product={PRODUCT}/`：按成交量换月的小时频连续合约；
+# - `futures/individual/{PRODUCT}/data.parquet`：单合约价格数据。
 #
-# We use `load_cme_futures()` for proper data loading with partition pruning.
+# 使用 `load_cme_futures()` 读取数据，以利用分区裁剪。
 
 # %%
-# Discover available products via the CME loader
+# 通过 CME loader 获取可用品种
 products = list_cme_products()
 
 print("=== Futures Universe ===")
@@ -67,9 +65,8 @@ print(f"Available products: {len(products)}")
 print(f"\nProducts: {', '.join(products)}")
 
 # %% [markdown]
-# Map each product to a coarse asset-class bucket. The mapping covers every
-# product in the dataset; downstream chapters use the same bucket labels for
-# universe-construction and risk reporting.
+# 将每个品种映射到较粗的资产类别。该映射覆盖数据集中的全部品种；后续章节在构建交易池
+# 和编制风险报告时使用相同类别标签。
 
 # %%
 ASSET_CLASS_MAP = {
@@ -106,7 +103,7 @@ ASSET_CLASS_MAP = {
 }
 
 # %%
-# Count products by asset class
+# 按资产类别统计品种数量
 class_counts = (
     pl.DataFrame({"product": products})
     .with_columns(asset_class=pl.col("product").replace(ASSET_CLASS_MAP))
@@ -119,15 +116,15 @@ print("Products by Asset Class:")
 class_counts
 
 # %% [markdown]
-# ## 2. Data Structure Example: E-mini S&P 500 (ES)
+# ## 2. 数据结构示例：E-mini S&P 500（ES）
 #
-# ### Futures Key Hierarchy
+# ### 期货数据层级
 #
-# | Level | Example | Description |
+# | 层级 | 示例 | 含义 |
 # |-------|---------|-------------|
-# | **Product** | ES | The underlying (E-mini S&P 500) |
-# | **Contract** | ESH4 | Specific expiration (March 2024) |
-# | **Continuous** | c0, c1 | Front month, first deferred |
+# | **品种** | ES | 标的品种，即 E-mini S&P 500 |
+# | **单合约** | ESH4 | 特定到期月份，即 2024 年 3 月 |
+# | **连续合约** | c0, c1 | 近月、次近月 |
 
 # %%
 es_individual = load_cme_futures(products=["ES"], continuous=False, frequency="hourly")
@@ -146,9 +143,8 @@ print(f"Shape: {es_continuous.shape}")
 print(f"Date range: {es_continuous['timestamp'].min()} to {es_continuous['timestamp'].max()}")
 
 # %% [markdown]
-# Each individual contract trades for a finite window before expiry. Aggregating
-# by `instrument_id` shows the rollover pattern — quarterly contracts overlap
-# during the roll period.
+# 每个单合约只在到期前的有限时间内交易。按 `instrument_id` 汇总可以观察换月规律：
+# 季度合约在移仓期间会有一段重叠交易期。
 
 # %%
 contract_stats = (
@@ -166,19 +162,18 @@ print("Most recent 5 contracts:")
 contract_stats.tail(5)
 
 # %% [markdown]
-# ## 3. Coverage Summary
+# ## 3. 数据覆盖概览
 #
-# Check data availability across all products.
+# 检查全部品种的数据可用性。
 
 
 # %% [markdown]
-# Summarize per-product coverage by loading the front-month continuous series
-# (`tenor=0`) for every product and recording its row count and date range.
+# 读取每个品种的近月连续合约（`tenor=0`），记录行数与日期范围，以汇总各品种覆盖情况。
 
 
 # %%
 def get_product_coverage(product_list: list[str]) -> pl.DataFrame:
-    """Summarize continuous series coverage for each product (front month)."""
+    """汇总各品种近月连续合约的数据覆盖情况。"""
     summaries = []
     for product in product_list:
         df = load_cme_futures(products=[product], tenors=[0], continuous=True, frequency="hourly")
@@ -201,14 +196,14 @@ print("Coverage by asset class:")
 coverage.group_by("asset_class").len().sort(["len", "asset_class"], descending=[True, False])
 
 # %% [markdown]
-# A handful of representative products from each asset-class bucket:
+# 从各资产类别中选择若干代表性品种：
 
 # %%
 key_products = ["ES", "NQ", "CL", "GC", "ZN", "6E", "ZC"]
 coverage.filter(pl.col("product").is_in(key_products))
 
 # %% [markdown]
-# ## 4. Data Quality
+# ## 4. 数据质量
 
 # %%
 invariants = check_ohlc_invariants(es_continuous)
@@ -218,26 +213,20 @@ for row in invariants.iter_rows(named=True):
     print(f"  {status} {row['check']}: {row['valid_pct']:.2f}%")
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# 1. **30 products across 7 asset-class buckets**: FX (6), Grains (5),
-#    Energy / Equity Index / Metals / Rates (4 each), Livestock (3).
-# 2. **Hierarchy**: each product has 100+ individual contracts (194 for ES) and
-#    one or more continuous series; downstream notebooks operate on the
-#    continuous front month unless they specifically need contract-level data.
-# 3. **Hourly granularity**, full coverage 2011-01-02 through 2025-12-30 for
-#    products with the longest history. ES individual contract data starts
-#    later (2016) because earlier contracts have already rolled off.
-# 4. **Canonical schema**: `timestamp` for time and `product` for entity (CME's
-#    contract identity is non-trivial — see also `instrument_id` for individual
-#    contracts).
-# 5. **OHLC invariants hold at 100% for ES continuous** — all six checks pass
-#    on every observation.
+# 1. **30 个品种，覆盖 7 类资产**：外汇 6 个、谷物 5 个，能源、股票指数、金属和利率
+#    各 4 个，畜牧产品 3 个。
+# 2. **数据层级**：每个品种包含 100 多个单合约，ES 为 194 个，并有一条或多条连续合约序列。
+#    除非明确需要合约级数据，后续 notebook 默认使用近月连续合约。
+# 3. **小时频数据**：历史最长的品种完整覆盖 2011-01-02 至 2025-12-30。ES 单合约数据
+#    从 2016 年开始，因为更早的合约已经到期退出。
+# 4. **标准 schema**：时间字段为 `timestamp`，实体字段为 `product`。CME 合约身份较复杂，
+#    单合约还需结合 `instrument_id`。
+# 5. **ES 连续合约的 OHLC 不变量成立率为 100%**：六项检查在所有观测上均通过。
 #
-# ### Next Steps
+# ### 后续内容
 #
-# - **`05_futures_session_aggregation`**: Aligning hourly bars to CME trading
-#   sessions.
-# - **`06_futures_continuous`**: Roll detection and the three adjustment
-#   methods (ratio, difference, calendar).
-# - **Chapter 8**: Feature engineering on term structure and roll yield.
+# - **`05_futures_session_aggregation`**：将小时 bar 对齐到 CME 交易时段。
+# - **`06_futures_continuous`**：识别换月，并比较比例、价差和日历三种调整方法。
+# - **第 8 章**：基于期限结构和展期收益进行特征工程。

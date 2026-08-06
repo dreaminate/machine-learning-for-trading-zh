@@ -1,69 +1,70 @@
-"""Data loading utilities for ML4T third edition.
+"""ML4T 第三版的数据加载工具。
 
-This package provides canonical data loaders for all datasets used in the book.
+本包提供全书数据集统一使用的标准 loader。
 
-Usage:
+用法：
     from data import load_etfs
     etf_data = load_etfs()
 
-Available loaders:
+可用 loader：
 
-Reference data:
-- load_sp500_index: S&P 500 index OHLCV (1980-present)
+参考数据：
+- load_sp500_index：S&P 500 指数 OHLCV，1980 年至今。
 
-Downloaded data (requires ML4T_DATA_PATH):
-- load_etfs: 100-ETF cross-asset case study
-- load_crypto_premium: Crypto funding rate premium index
-- load_crypto_perps: Crypto perpetual futures hourly OHLCV
-- load_macro: FRED macroeconomic indicators
-- load_us_equities: US equities (NASDAQ Data Link, 1962-2018)
-- load_ff_factors: Fama-French factors
-- load_aqr_factors: AQR research factors
-- load_cme_futures: CME futures (frequency="daily" default, or "hourly")
-- load_cot: CFTC Commitment of Traders weekly positioning per product
-- load_fx_pairs: FX pairs (OANDA + Yahoo)
-- load_firm_characteristics: Firm characteristics for ML asset pricing (Chen-Pelger-Zhu)
-- load_nasdaq100_bars: AlgoSeek NASDAQ-100 bars (minute default, any frequency; optional quotes or full microstructure)
-- load_sp500_daily_bars: AlgoSeek daily OHLCV (S&P 500)
-- load_sp500_options_eda: AlgoSeek options chains for Chapter 2 / 8 demos
-  (8 symbols × 2019-2020, full schema)
-- load_sp500_options_straddles_raw: ATM-band raw chains for the
-  sp500_options case study (2017-2021, lifecycle-preserving)
-- load_sp500_options_surface: Daily IV surface summary (derived)
-- load_sp500_options_straddles: Daily 30D ATM straddles (derived)
-- load_nasdaq100_taq: AlgoSeek TAQ tick data (March 2020)
-- load_mbo_data: DataBento MBO tick data (NVDA, 10 trading days in Nov 2024)
-- load_nasdaq_itch: NASDAQ ITCH parsed messages
-- load_fnspid: FNSPID financial news dataset (HuggingFace)
-- load_financial_phrasebank: Financial Phrasebank sentiment dataset
-- load_sec_filings: SEC 10-K / 10-Q / 8-K filings (canonical schema)
-- iter_sec_filings: per-record generator over SEC filings (replaces resolve_sec_filings_dir)
-- load_sp500_10q_mda: convenience wrapper for load_sec_filings("10-Q", "sp500")
-- load_sec_xbrl_fundamentals: SEC XBRL fundamentals panel (Frames + Submissions APIs)
-- load_institutional_holdings_13f: Institutional holdings (13F, per-cik)
-- load_13f_bulk_holdings: Institutional holdings (13F, quarterly bulk universe)
-- load_defillama_chain_tvl: DeFi Total Value Locked (DefiLlama)
-- load_coingecko_ohlcv: Daily prices/volume for a coin (CoinGecko)
-- load_13f_stock_features: Stock-level features from 13F data
-- load_13f_edges: Institution-stock edge list (for graph construction)
-- load_kalshi: Kalshi prediction market OHLCV (CFTC-regulated, free)
-- load_polymarket: Polymarket prediction market OHLCV (crypto, free)
+下载后使用的数据（需要配置 ML4T_DATA_PATH）：
+- load_etfs：100 只 ETF 的跨资产案例；
+- load_crypto_premium：加密资产 funding rate premium index；
+- load_crypto_perps：加密资产永续期货小时频 OHLCV；
+- load_macro：FRED 宏观经济指标；
+- load_us_equities：NASDAQ Data Link 美国股票数据，1962-2018；
+- load_ff_factors：Fama-French 因子；
+- load_aqr_factors：AQR 研究因子；
+- load_cme_futures：CME 期货，默认 ``frequency="daily"``，也支持 ``"hourly"``；
+- load_cot：各品种 CFTC Commitment of Traders 周度持仓；
+- load_fx_pairs：OANDA 与 Yahoo 提供的 FX 货币对；
+- load_firm_characteristics：Chen-Pelger-Zhu 机器学习资产定价公司特征；
+- load_nasdaq100_bars：AlgoSeek NASDAQ-100 bar，默认分钟频，支持其他频率、
+  可选 quote 或完整微观结构字段；
+- load_sp500_daily_bars：AlgoSeek S&P 500 日频 OHLCV；
+- load_sp500_options_eda：第 2/8 章示例使用的 AlgoSeek 期权链，覆盖 8 个标的、
+  2019-2020 年并采用完整 schema；
+- load_sp500_options_straddles_raw：sp500_options 案例的 ATM 区间原始期权链，
+  覆盖 2017-2021 年并保留合约生命周期；
+- load_sp500_options_surface：派生的日频 IV surface 汇总；
+- load_sp500_options_straddles：派生的日频 30D ATM straddle；
+- load_nasdaq100_taq：2020 年 3 月 AlgoSeek TAQ tick 数据；
+- load_mbo_data：DataBento MBO tick 数据，覆盖 NVDA 2024 年 11 月 10 个交易日；
+- load_nasdaq_itch：已解析的 NASDAQ ITCH 消息；
+- load_fnspid：HuggingFace FNSPID 金融新闻数据集；
+- load_financial_phrasebank：Financial Phrasebank 情绪数据集；
+- load_sec_filings：采用标准 schema 的 SEC 10-K/10-Q/8-K filing；
+- iter_sec_filings：逐条遍历 SEC filing 的生成器，替代 resolve_sec_filings_dir；
+- load_sp500_10q_mda：``load_sec_filings("10-Q", "sp500")`` 的便捷封装；
+- load_sec_xbrl_fundamentals：由 Frames 与 Submissions API 构成的 SEC XBRL 基本面面板；
+- load_institutional_holdings_13f：按 CIK 获取的 13F 机构持仓；
+- load_13f_bulk_holdings：按季度批量获取的全标的池 13F 机构持仓；
+- load_defillama_chain_tvl：DefiLlama DeFi Total Value Locked；
+- load_coingecko_ohlcv：CoinGecko 单一币种日频价格与成交量；
+- load_13f_stock_features：由 13F 数据派生的股票层面特征；
+- load_13f_edges：用于构图的机构-股票边列表；
+- load_kalshi：CFTC 监管、免费获取的 Kalshi 预测市场 OHLCV；
+- load_polymarket：免费获取的加密预测市场 Polymarket OHLCV。
 
 
-Exceptions:
-    DataNotFoundError: Raised when required data is missing
-    DownloadError: Raised when a download fails
-    MissingDependencyError: Raised when a required package is not installed
+异常：
+    DataNotFoundError: 所需数据缺失时抛出。
+    DownloadError: 下载失败时抛出。
+    MissingDependencyError: 未安装必需依赖时抛出。
 """
 
-# Alternative (cross-asset third-party — news, text corpora)
+# 另类数据：跨资产第三方新闻与文本语料
 from data.alternative.loader import (
     load_bloomberg_news,
     load_financial_phrasebank,
     load_fnspid,
 )
 
-# Crypto (market + on-chain)
+# 加密资产：市场数据与 on-chain 数据
 from data.crypto.loader import (
     list_crypto_perps,
     load_coingecko_ohlcv,
@@ -72,7 +73,7 @@ from data.crypto.loader import (
     load_defillama_chain_tvl,
 )
 
-# Equities (market + fundamentals + positioning + firm_characteristics)
+# 股票：市场、基本面、持仓与公司特征
 from data.equities.loader import (
     iter_sec_filings,
     load_13f_bulk_holdings,
@@ -98,45 +99,45 @@ from data.equities.loader import (
     load_us_equities,
 )
 
-# ETFs
+# ETF
 from data.etfs.loader import list_etfs, load_etfs
 
-# Exceptions
+# 异常
 from data.exceptions import (
     DataNotFoundError,
     DownloadError,
     MissingDependencyError,
 )
 
-# Factors
+# 因子
 from data.factors.loader import load_aqr_factors, load_ff_factors
 
-# Futures
+# 期货
 from data.futures.loader import list_cme_products, list_cot_products, load_cme_futures, load_cot
 
 # FX
 from data.fx.loader import list_fx_pairs, load_fx_pairs
 
-# Macro
+# 宏观
 from data.macro.loader import load_macro, load_macro_metadata
 
-# Prediction Markets
+# 预测市场
 from data.prediction_markets.loader import load_kalshi, load_polymarket
 
 __all__ = [
-    # Reference data
+    # 参考数据
     "load_sp500_index",
-    # ETFs
+    # ETF
     "list_etfs",
     "load_etfs",
-    # Crypto
+    # 加密资产
     "list_crypto_perps",
     "load_crypto_premium",
     "load_crypto_perps",
-    # Macro
+    # 宏观
     "load_macro",
     "load_macro_metadata",
-    # Equities
+    # 股票
     "load_us_equities",
     "load_sp500_daily_bars",
     "load_sp500_options",
@@ -145,16 +146,16 @@ __all__ = [
     "load_sp500_options_surface",
     "load_sp500_options_straddles",
     "load_firm_characteristics",
-    # Microstructure
+    # 市场微观结构
     "load_nasdaq100_bars",
     "load_nasdaq100_taq",
     "load_mbo_data",
     "load_nasdaq_itch",
     "load_iex_hist",
-    # Factors
+    # 因子
     "load_ff_factors",
     "load_aqr_factors",
-    # Futures
+    # 期货
     "list_cme_products",
     "load_cme_futures",
     "list_cot_products",
@@ -162,7 +163,7 @@ __all__ = [
     # FX
     "list_fx_pairs",
     "load_fx_pairs",
-    # Alternative / NLP
+    # 另类数据 / NLP
     "load_institutional_holdings_13f",
     "load_13f_bulk_holdings",
     "load_13f_stock_features",
@@ -176,10 +177,10 @@ __all__ = [
     "load_financial_phrasebank",
     "load_defillama_chain_tvl",
     "load_coingecko_ohlcv",
-    # Prediction Markets
+    # 预测市场
     "load_kalshi",
     "load_polymarket",
-    # Exceptions
+    # 异常
     "DataNotFoundError",
     "DownloadError",
     "MissingDependencyError",

@@ -1,26 +1,21 @@
-"""Phase 3 — live external drift smoke (weekly, flake-tolerant, auto-issue).
+"""第 3 阶段：外部数据漂移在线 smoke test，每周运行，容忍偶发失败并自动建 issue。
 
-One tiny **real** pull per FREE data source. Each test asserts the source is
-reachable, returns non-empty data, and still carries the schema our download
-scripts depend on. When an upstream provider moves, renames a file, or changes
-its payload shape, the matching test fails and the weekly workflow opens a
-deduped GitHub issue — this is the drift detector.
+每个免费数据源只执行一次极小的真实请求。测试断言数据源可访问、返回非空数据，且仍包含
+下载脚本依赖的 schema。上游 provider 移动或重命名文件、改变 payload 结构时，对应测试
+失败，每周 workflow 创建去重的 GitHub issue，以此检测数据漂移。
 
-Design rules (mirror ``work/2026-07-06-public-test-suite/PLAN.md``):
-- **Tiny props only** — 2 symbols / a short window / a single product-year.
-  Never a full-universe or full-history pull.
-- **No billed APIs.** Only free sources run. Key-gated free sources (FRED,
-  OANDA) skip cleanly when their free key is absent; geo-restricted sources
-  (Kalshi / Polymarket) skip when blocked rather than fail.
-- **Provider-level, not script-level.** We call the same providers the
-  ``data/**/download.py`` scripts use, so a provider/API change surfaces here
-  without writing files or pulling gigabytes.
+设计规则与 ``work/2026-07-06-public-test-suite/PLAN.md`` 一致：
+- **只取极小样本**：2 个标的、短窗口或单个品种年度，绝不下载完整标的池或全历史；
+- **不调用计费 API**：只运行免费数据源。FRED、OANDA 等免费 key 数据源在缺 key 时跳过；
+  Kalshi、Polymarket 等受地区限制的数据源被阻断时跳过而非失败；
+- **在 provider 层测试**：调用与 ``data/**/download.py`` 相同的 provider，使 API 变化
+  在不写文件、不下载大数据的情况下暴露。
 
-Marked ``@pytest.mark.drift`` and collected only by the weekly ``drift`` job —
-never per-PR (they touch the network).
+测试标记为 ``@pytest.mark.drift``，只由每周 ``drift`` job 收集，不在每个 PR 运行，
+因为它们访问网络。
 
-``DRIFT_SOURCES`` is the public contract that ``tests/test_download_coverage.py``
-(Phase 4) ratchets against: every free dataset must keep a drift smoke here.
+``DRIFT_SOURCES`` 是 ``tests/test_download_coverage.py`` 第 4 阶段约束的公开契约：
+每个免费数据集都必须保留对应的 drift smoke test。
 """
 
 from __future__ import annotations
@@ -31,28 +26,27 @@ import pytest
 
 pytestmark = pytest.mark.drift
 
-# The free data sources this module keeps a live drift smoke for. Phase 4's
-# coverage ratchet asserts every free ``data/**/download.py`` maps to an entry
-# here, so a newly shipped free dataset can't land without a drift test.
+# 本模块持续检查的免费数据源。第 4 阶段 coverage ratchet 要求每个免费
+# ``data/**/download.py`` 都映射到这里，避免新数据集缺少 drift test
 DRIFT_SOURCES: tuple[str, ...] = (
-    "etf",  # data/etfs/market/download.py            (Yahoo Finance)
-    "crypto",  # data/crypto/market/download.py          (Binance public)
-    "fama_french",  # data/factors/ff_download.py             (Ken French library)
-    "aqr",  # data/factors/aqr_download.py            (AQR research)
-    "cot",  # data/futures/positioning/cot_download.py (CFTC)
-    "fred",  # data/macro/download.py                   (FRED — free key)
-    "firm_characteristics",  # data/equities/firm_characteristics/download.py (Google Drive)
-    "fx",  # data/fx/market/download.py               (OANDA — free key)
-    "prediction_markets",  # data/prediction_markets/download.py     (Kalshi + Polymarket)
+    "etf",  # data/etfs/market/download.py（Yahoo Finance）
+    "crypto",  # data/crypto/market/download.py（Binance 公共接口）
+    "fama_french",  # data/factors/ff_download.py（Ken French Library）
+    "aqr",  # data/factors/aqr_download.py（AQR Research）
+    "cot",  # data/futures/positioning/cot_download.py（CFTC）
+    "fred",  # data/macro/download.py（FRED，免费 key）
+    "firm_characteristics",  # 公司特征下载脚本（Google Drive）
+    "fx",  # data/fx/market/download.py（OANDA，免费 key）
+    "prediction_markets",  # 预测市场下载脚本（Kalshi 与 Polymarket）
 )
 
-# A short, recent window keeps every pull tiny and deterministic in size.
+# 使用近期短窗口，使每次请求足够小且规模确定
 _START = "2024-01-02"
 _END = "2024-01-10"
 
 
 def _assert_schema(df, required: set[str], source: str) -> None:
-    """A source is healthy only if it returns non-empty data with our columns."""
+    """只有返回非空数据且包含所需字段时，数据源才视为健康。"""
     import polars as pl
 
     assert isinstance(df, pl.DataFrame), f"{source}: expected a polars DataFrame"
@@ -62,12 +56,12 @@ def _assert_schema(df, required: set[str], source: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# No-key free sources — always run in the weekly job.
+# 无需 key 的免费数据源，每周任务始终运行
 # ---------------------------------------------------------------------------
 
 
 def test_etf_yahoo_reachable():
-    """ETF universe download source (Yahoo Finance) — canonical OHLCV schema."""
+    """检查 ETF 标的池数据源 Yahoo Finance 的标准 OHLCV schema。"""
     from ml4t.data.providers.yahoo import YahooFinanceProvider
 
     provider = YahooFinanceProvider()
@@ -79,7 +73,7 @@ def test_etf_yahoo_reachable():
 
 
 def test_crypto_binance_reachable():
-    """Crypto premium-index source (Binance public) — canonical premium schema."""
+    """检查 Binance 公共 premium index 数据源的标准 schema。"""
     from ml4t.data.providers.binance_public import BinancePublicProvider
 
     provider = BinancePublicProvider(market="futures")
@@ -93,7 +87,7 @@ def test_crypto_binance_reachable():
 
 
 def test_fama_french_reachable():
-    """Fama-French factor source (Ken French library) — ff3 factors present."""
+    """检查 Ken French Library 可访问且包含 FF3 因子。"""
     from ml4t.data.providers.fama_french import FamaFrenchProvider
 
     provider = FamaFrenchProvider()
@@ -101,20 +95,18 @@ def test_fama_french_reachable():
         df = provider.fetch("ff3", frequency="monthly", start="2023-01-01", end="2023-06-30")
     finally:
         provider.close()
-    # Ken French renames/reformats his CSV zips periodically; pin the columns
-    # the book's factor pipeline reads.
+    # Ken French 会不定期重命名或调整 CSV 压缩包格式，因此固定本书因子流水线读取的列。
     _assert_schema(df, {"timestamp", "Mkt-RF", "SMB", "HML", "RF"}, "fama_french")
 
 
 def test_aqr_reachable():
-    """AQR factor source — quality-minus-junk panel reachable (wide country panel)."""
+    """检查 AQR Quality Minus Junk 宽格式国家面板可访问。"""
     from ml4t.data.providers.aqr import AQRFactorProvider
 
     provider = AQRFactorProvider()
     try:
-        # No date filter: the provider's date-string filter path is brittle and
-        # the monthly QMJ panel is already small. We only need reachability +
-        # that the Excel workbook still parses to a timestamped frame.
+        # 不加日期筛选：provider 的日期字符串筛选路径较脆弱，而月频 QMJ 面板本身很小。
+        # 此处只检查可访问性，以及 Excel 工作簿仍能解析为带时间戳的数据表。
         df = provider.fetch("qmj_factors")
     finally:
         provider.close()
@@ -123,10 +115,10 @@ def test_aqr_reachable():
 
 
 def test_cot_cftc_reachable(tmp_path, monkeypatch):
-    """CFTC Commitment-of-Traders source — one product-year panel."""
+    """检查 CFTC 交易者持仓报告的单品种年度面板。"""
     from ml4t.data.cot import COTConfig, COTFetcher
 
-    # cot_reports writes a scratch .txt into the CWD; keep it out of the repo.
+    # cot_reports 会在当前工作目录写入临时 .txt 文件，因此将其隔离到仓库外。
     monkeypatch.chdir(tmp_path)
     fetcher = COTFetcher(COTConfig(products=["ES"], start_year=2024, end_year=2024))
     df = fetcher.fetch_product("ES")
@@ -134,11 +126,10 @@ def test_cot_cftc_reachable(tmp_path, monkeypatch):
 
 
 def test_firm_characteristics_gdrive_listing():
-    """Firm-characteristics source (Google Drive folder) — listing still resolves.
+    """检查公司特征数据的 Google Drive 目录仍可列出。
 
-    Lists the folder without downloading (``skip_download=True``), catching a
-    moved/renamed folder or a gdown API change — the class of bug that broke the
-    firm-char download — for a fraction of a second and zero of the ~1.5 GB.
+    使用 ``skip_download=True`` 只列目录、不下载，可在极短时间内发现目录移动、重命名或
+    gdown API 变化；这些问题曾导致公司特征下载失败，同时不会拉取约 1.5 GB 数据。
     """
     import os
 
@@ -148,10 +139,9 @@ def test_firm_characteristics_gdrive_listing():
 
     listing = gdown.download_folder(GDRIVE_FOLDER_URL, skip_download=True, quiet=True)
     assert listing, "firm_characteristics: Google Drive folder listing is empty (moved/renamed?)"
-    # The raw folder holds the source files the downloader fetches, then extracts:
-    # RetChar.csv (the ~1.1 GB characteristics table the converter reads) and
-    # datasets.zip (the char/macro/RF numpy splits). A rename of either breaks the
-    # download, so pin their presence by basename rather than the extracted layout.
+    # raw 目录包含下载器获取并解压的源文件：RetChar.csv（转换器读取的约 1.1 GB
+    # 特征表）和 datasets.zip（char/macro/RF 的 NumPy 切分）。任一文件重命名都会
+    # 破坏下载，因此按 basename 固定其存在性，而不依赖解压后的目录结构。
     names = {os.path.basename(getattr(f, "path", str(f))) for f in listing}
     for required in ("RetChar.csv", "datasets.zip"):
         assert required in names, (
@@ -161,12 +151,12 @@ def test_firm_characteristics_gdrive_listing():
 
 
 # ---------------------------------------------------------------------------
-# Key-gated free sources — skip cleanly when the free key is absent (no charge).
+# 需要免费 key 的数据源；缺 key 时正常跳过，不产生费用
 # ---------------------------------------------------------------------------
 
 
 def test_fred_reachable():
-    """Treasury/macro source (FRED) — free API key required, skip if unset."""
+    """检查 FRED 国债与宏观数据源；需要免费 API key，未设置时跳过。"""
     if not os.getenv("FRED_API_KEY"):
         pytest.skip("FRED_API_KEY not set — free-key source, nothing to charge")
 
@@ -174,7 +164,7 @@ def test_fred_reachable():
 
     provider = FREDProvider()
     try:
-        # DGS10 = 10-Year Treasury constant maturity, a stable free series.
+        # DGS10 是 10 年期美国国债恒定期限收益率，属于稳定的免费序列。
         df = provider.fetch_ohlcv("DGS10", _START, _END, "daily")
     finally:
         provider.close()
@@ -182,7 +172,7 @@ def test_fred_reachable():
 
 
 def test_fx_oanda_reachable():
-    """FX source (OANDA) — free API key required, skip if unset."""
+    """检查 OANDA 外汇数据源；需要免费 API key，未设置时跳过。"""
     if not os.getenv("OANDA_API_KEY"):
         pytest.skip("OANDA_API_KEY not set — free-key source, nothing to charge")
 
@@ -199,17 +189,16 @@ def test_fx_oanda_reachable():
 
 
 # ---------------------------------------------------------------------------
-# Geo-restricted free source — skip (not fail) when the region blocks access.
+# 受地区限制的免费数据源；地区阻断时跳过而非失败
 # ---------------------------------------------------------------------------
 
 
 def test_prediction_markets_reachable():
-    """Prediction-markets source (Kalshi) — geo-restricted, skip when blocked.
+    """检查 Kalshi 预测市场数据源；受地区限制时跳过。
 
-    Kalshi and Polymarket restrict API access by jurisdiction, so a listing can
-    fail at the network layer from some regions even though the endpoints are
-    up. This dataset is optional; a geo/network block skips rather than fails so
-    the weekly job doesn't file spurious drift issues from a blocked runner.
+    Kalshi 与 Polymarket 按司法辖区限制 API，因此端点正常时，部分地区的 listing 仍可能
+    在网络层失败。该数据集为可选项；地区或网络阻断时跳过，避免受限 runner 触发虚假
+    漂移 issue。
     """
     try:
         from ml4t.data.providers.kalshi import KalshiProvider
@@ -219,7 +208,7 @@ def test_prediction_markets_reachable():
     provider = KalshiProvider()
     try:
         markets = provider.list_markets(limit=1)
-    except Exception as exc:  # network/geo block — optional dataset
+    except Exception as exc:  # 网络或地区阻断；可选数据集
         pytest.skip(f"Kalshi unreachable from this runner (likely geo-restricted): {exc}")
     finally:
         close = getattr(provider, "close", None)

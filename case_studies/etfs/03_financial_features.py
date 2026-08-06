@@ -1,29 +1,28 @@
 # %% [markdown]
-# # ETFs: Feature Engineering
+# # ETF：特征工程
 #
-# This notebook implements feature engineering for the ETFs case study.
-# Features are organized around the core hypothesis: cross-asset momentum
-# combined with regime conditioning.
+# 本 notebook 为 ETF 案例研究构建特征。特征设计围绕一个核心假设展开：
+# 将跨资产动量与市场状态条件相结合。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# - Compute risk-adjusted momentum scores including skip-recent (12-1)
-# - Construct cross-sectional ranks for primary horizon features only
-# - Implement regime indicators (yield curve slope, SPY-TLT correlation)
-# - Enforce point-in-time eligibility on the feature matrix
-# - Diagnose feature quality via autocorrelation and rank stability
+# - 计算包含 skip-recent（12-1）的风险调整动量得分
+# - 只对主要期限特征构建截面排序
+# - 实现收益率曲线斜率、SPY-TLT 相关性等状态指标
+# - 对特征矩阵严格执行 point-in-time 可交易资格筛选
+# - 通过自相关和排序稳定性诊断特征质量
 #
-# ## Book Reference
+# ## 教材对应内容
 #
-# Chapter 8, Section 8.2 (Price-Derived Features)
+# 第 8 章第 8.2 节（价格衍生特征）
 #
-# ## Prerequisites
+# ## 前置条件
 #
-# - [`01_feasibility_analysis`](01_feasibility_analysis.ipynb) (produces `eligibility.csv`)
-# - [`02_labels`](02_labels.ipynb) (produces label parquet files and `config/cv_config.json`)
+# - [`01_feasibility_analysis`](01_feasibility_analysis.ipynb)（生成 `eligibility.csv`）
+# - [`02_labels`](02_labels.ipynb)（生成标签 parquet 文件和 `config/cv_config.json`）
 
 # %%
-"""ETFs: Feature Engineering."""
+"""ETF 案例研究：特征工程。"""
 
 import itertools
 import os
@@ -65,28 +64,28 @@ NUMERIC_DTYPES = {
 
 
 def as_float(value: object | None) -> float | None:
-    """Convert Polars scalar outputs to plain float for plotting."""
+    """将 Polars 标量输出转为普通 float，便于绘图。"""
     if value is None:
         return None
     return float(str(value))
 
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产环境默认值：CI 运行时由 Papermill 注入覆盖参数。
 
 # %% [markdown]
-# ## Configuration
+# ## 配置
 
 # %%
-# Feature parameters
-REGIME_THRESHOLD = 0.005  # 0.5% yield curve slope
+# 特征参数
+REGIME_THRESHOLD = 0.005  # 收益率曲线斜率阈值为 0.5%。
 
-# Multi-horizon lookback periods (trading days)
+# 多期限回看窗口，单位为交易日。
 MOMENTUM_HORIZONS = [5, 10, 21, 42, 63, 126, 189, 252]
 VOLATILITY_HORIZONS = [21, 63, 126, 252]
 
 # %% [markdown]
-# ## 1. Load Data
+# ## 1. 加载数据
 
 # %%
 prices = (
@@ -95,7 +94,7 @@ prices = (
     .sort(["symbol", "timestamp"])
 )
 
-# Load eligibility for PIT filtering
+# 加载可交易资格表，用于 PIT 筛选。
 eligibility = pl.read_csv(CASE_DIR / "eligibility.csv")
 if "symbol" in eligibility.columns and "symbol" not in eligibility.columns:
     eligibility = eligibility
@@ -105,12 +104,12 @@ n_assets = prices["symbol"].n_unique()
 print(f"ETF Universe: {n_assets} assets, {len(prices):,} rows")
 
 # %% [markdown]
-# ### Yield Curve Data
+# ### 收益率曲线数据
 
 # %%
 macro_data = load_macro()
 
-# Compute yield curve slope from dgs10 and dgs2
+# 根据 dgs10 与 dgs2 计算收益率曲线斜率。
 yield_curve = (
     macro_data.select(["timestamp", "dgs10", "dgs2"])
     .with_columns(
@@ -126,25 +125,24 @@ yield_curve = (
 print(f"Yield curve data: {len(yield_curve):,} rows")
 
 # %% [markdown]
-# ## 2. Feature Engineering
+# ## 2. 特征工程
 #
-# Features are organized into focused families aligned with the momentum +
-# regime hypothesis. We avoid feature inflation by ranking only primary
-# horizons and keeping a curated set of MA ratios.
+# 按照“动量 + 市场状态”假设，将特征划分为若干聚焦的特征族。为避免特征数量无效膨胀，
+# 只对主要期限进行排序，并仅保留经过筛选的 MA 比率。
 
 # %% [markdown]
-# ### 2.1 Momentum and Returns
+# ### 2.1 动量与收益率
 #
-# Multi-horizon raw returns, skip-recent momentum (12-1 and 6-1), risk-adjusted
-# momentum (Sharpe-like), and momentum acceleration.
+# 本节构建多期限原始收益率、skip-recent 动量（12-1 与 6-1）、风险调整动量
+# （类似 Sharpe）以及动量加速度。
 
 
 # %%
 def compute_momentum_features(df: pl.DataFrame) -> pl.DataFrame:
-    """Momentum, volatility, and risk-adjusted returns."""
+    """计算动量、波动率和风险调整收益特征。"""
     df = df.sort(["symbol", "timestamp"])
 
-    # Multi-horizon raw returns (clip(1e-8) guards against div-by-zero → inf)
+    # 多期限原始收益率；clip(1e-8) 用于防止除以 0 后得到 inf。
     momentum_cols = [
         (
             pl.col("close") / pl.col("close").shift(h).over("symbol").clip(lower_bound=1e-8) - 1
@@ -153,25 +151,25 @@ def compute_momentum_features(df: pl.DataFrame) -> pl.DataFrame:
     ]
     df = df.with_columns(momentum_cols)
 
-    # Skip-recent momentum (Jegadeesh and Titman 1993)
-    # 12-1: 252d return excluding most recent 21d
-    # 6-1: 126d return excluding most recent 21d
+    # Skip-recent 动量（Jegadeesh 与 Titman，1993）
+    # 12-1：剔除最近 21 日收益后的 252 日收益率
+    # 6-1：剔除最近 21 日收益后的 126 日收益率
     df = df.with_columns(
         (pl.col("ret_252d") - pl.col("ret_21d")).alias("skip_recent_12_1"),
         (pl.col("ret_126d") - pl.col("ret_21d")).alias("skip_recent_6_1"),
     )
 
-    # Log returns for volatility
+    # 用于计算波动率的对数收益率。
     df = df.with_columns(pl.col("close").log().diff().over("symbol").alias("log_return"))
 
-    # Multi-horizon volatility (annualized)
+    # 多期限年化波动率。
     volatility_cols = [
         pl.col("log_return").rolling_std(h).over("symbol").mul(np.sqrt(252)).alias(f"vol_{h}d")
         for h in VOLATILITY_HORIZONS
     ]
     df = df.with_columns(volatility_cols)
 
-    # Volatility-adjusted momentum (Sharpe-like)
+    # 波动率调整后的动量，形式类似 Sharpe ratio。
     sharpe_cols = [
         (
             pl.col("log_return").rolling_sum(h).over("symbol")
@@ -182,14 +180,14 @@ def compute_momentum_features(df: pl.DataFrame) -> pl.DataFrame:
     ]
     df = df.with_columns(sharpe_cols)
 
-    # Momentum acceleration
+    # 动量加速度。
     df = df.with_columns(
         (pl.col("ret_21d") - pl.col("ret_63d")).alias("mom_accel_short"),
         (pl.col("ret_63d") - pl.col("ret_126d")).alias("mom_accel_medium"),
         (pl.col("ret_126d") - pl.col("ret_252d")).alias("mom_accel_long"),
     )
 
-    # Volatility ratios (short/long)
+    # 短期与长期波动率之比。
     df = df.with_columns(
         (pl.col("vol_21d") / pl.col("vol_63d")).alias("vol_ratio_short"),
         (pl.col("vol_63d") / pl.col("vol_126d")).alias("vol_ratio_medium"),
@@ -199,17 +197,16 @@ def compute_momentum_features(df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### 2.2 Technical Indicators
+# ### 2.2 技术指标
 #
-# Curated set: oscillators (RSI, MACD, ADX, CCI, Stochastic, Aroon),
-# select MA ratios (SMA 50/200, EMA 26 only -- review recommended dropping
-# the rest), Bollinger %B, and NATR.
+# 经过筛选的特征包括：振荡指标（RSI、MACD、ADX、CCI、Stochastic、Aroon）、
+# 少量 MA 比率（仅保留 SMA 50/200 与 EMA 26）、Bollinger %B 和 NATR。
 
 
 # %%
 def compute_technical_features(df: pl.DataFrame) -> pl.DataFrame:
-    """Technical indicators and trend features."""
-    # Oscillators
+    """计算技术指标和趋势特征。"""
+    # 振荡指标。
     df = df.with_columns(
         rsi("close", period=7).over("symbol").alias("rsi_7"),
         rsi("close", period=14).over("symbol").alias("rsi_14"),
@@ -220,7 +217,7 @@ def compute_technical_features(df: pl.DataFrame) -> pl.DataFrame:
         stochastic("high", "low", "close", fastk_period=14).over("symbol").alias("stoch_k"),
     )
 
-    # Aroon oscillator
+    # Aroon 振荡指标。
     df = (
         df.with_columns(aroon("high", "low", timeperiod=25).over("symbol").alias("_aroon_struct"))
         .with_columns(
@@ -232,14 +229,14 @@ def compute_technical_features(df: pl.DataFrame) -> pl.DataFrame:
         .drop("_aroon_struct")
     )
 
-    # MA ratios -- curated set (SMA 50/200, EMA 26 only)
+    # 经筛选的 MA 比率：仅保留 SMA 50/200 与 EMA 26。
     df = df.with_columns(
         (pl.col("close") / sma("close", period=50).over("symbol")).alias("sma_ratio_50"),
         (pl.col("close") / sma("close", period=200).over("symbol")).alias("sma_ratio_200"),
         (pl.col("close") / ema("close", period=26).over("symbol")).alias("ema_ratio_26"),
     )
 
-    # Bollinger %B
+    # Bollinger %B。
     df = df.with_columns(
         pl.col("close").rolling_mean(20).over("symbol").alias("_bb_mid"),
         pl.col("close").rolling_std(20).over("symbol").alias("_bb_std"),
@@ -251,7 +248,7 @@ def compute_technical_features(df: pl.DataFrame) -> pl.DataFrame:
         ).alias("bb_pctb_20")
     ).drop(["_bb_mid", "_bb_std"])
 
-    # NATR
+    # NATR。
     df = df.with_columns(
         natr("high", "low", "close", period=14).over("symbol").alias("natr_14"),
     )
@@ -260,19 +257,19 @@ def compute_technical_features(df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### 2.3 Regime, Risk, Volume, and Distance Features
+# ### 2.3 市场状态、风险、成交量与极值距离特征
 
 
 # %%
 def compute_regime_volume_features(df: pl.DataFrame) -> pl.DataFrame:
-    """Regime indicators, risk metrics, volume features, distance extremes."""
-    # Regime indicators
+    """计算市场状态指标、风险指标、成交量特征和极值距离。"""
+    # 市场状态指标。
     df = df.with_columns(
         choppiness_index("high", "low", "close", period=14).over("symbol").alias("chop_14"),
         hurst_exponent("close", period=100).over("symbol").alias("hurst_100"),
     )
 
-    # Maximum drawdown
+    # 最大回撤。
     df = df.with_columns(
         (
             (pl.col("close") - pl.col("close").rolling_max(63).over("symbol"))
@@ -284,7 +281,7 @@ def compute_regime_volume_features(df: pl.DataFrame) -> pl.DataFrame:
         ).alias("max_dd_126d"),
     )
 
-    # Volume features (winsorize relative volume at 1st/99th)
+    # 成交量特征：在截面 1% 与 99% 分位点对相对成交量进行 Winsorize。
     df = df.with_columns(
         (
             pl.col("volume")
@@ -310,7 +307,7 @@ def compute_regime_volume_features(df: pl.DataFrame) -> pl.DataFrame:
         .alias("vol_ratio_63d"),
     ).drop(["vol_ratio_21d_raw", "vol_ratio_63d_raw"])
 
-    # OBV z-score
+    # OBV z-score。
     df = df.with_columns(obv("close", "volume").over("symbol").alias("_obv"))
     df = df.with_columns(
         (
@@ -319,7 +316,7 @@ def compute_regime_volume_features(df: pl.DataFrame) -> pl.DataFrame:
         ).alias("obv_zscore_63d"),
     ).drop("_obv")
 
-    # Consistency and distance from extremes
+    # 收益方向一致性以及与历史极值的距离。
     df = df.with_columns(
         (pl.col("log_return") > 0)
         .cast(pl.Float64)
@@ -340,17 +337,16 @@ def compute_regime_volume_features(df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### 2.4 Cross-Asset Correlation Feature
+# ### 2.4 跨资产相关性特征
 #
-# Rolling 63-day correlation between SPY and TLT captures the equity-bond
-# relationship. When this flips from negative to positive, diversification
-# breaks down -- a valuable regime indicator for cross-asset rotation.
+# SPY 与 TLT 的 63 日滚动相关性用于刻画股债关系。当相关性由负转正时，股债分散化
+# 效果可能失效，因此该指标对跨资产轮动具有状态识别价值。
 
 
 # %%
 def compute_cross_asset_features(df: pl.DataFrame) -> pl.DataFrame:
-    """Compute cross-asset correlation features (SPY vs TLT)."""
-    # Extract SPY and TLT log returns
+    """计算 SPY 与 TLT 的跨资产相关性特征。"""
+    # 提取 SPY 和 TLT 的对数收益率。
     spy_ret = (
         df.filter(pl.col("symbol") == "SPY")
         .select(["timestamp", "log_return"])
@@ -362,22 +358,22 @@ def compute_cross_asset_features(df: pl.DataFrame) -> pl.DataFrame:
         .rename({"log_return": "_tlt_ret"})
     )
 
-    # Join SPY and TLT returns on date
+    # 按日期连接 SPY 和 TLT 收益率。
     corr_df = spy_ret.join(tlt_ret, on="timestamp", how="inner").sort("timestamp")
 
-    # Rolling 63-day correlation
+    # 63 日滚动相关系数。
     corr_df = corr_df.with_columns(
         pl.rolling_corr(pl.col("_spy_ret"), pl.col("_tlt_ret"), window_size=63).alias(
             "corr_spy_tlt_63d"
         )
     ).select(["timestamp", "corr_spy_tlt_63d"])
 
-    # Broadcast to all assets
+    # 将日期级指标扩展到所有资产。
     return df.join(corr_df, on="timestamp", how="left")
 
 
 # %% [markdown]
-# ### Apply All Feature Groups
+# ### 计算全部特征组
 
 # %%
 features_raw = (
@@ -390,14 +386,13 @@ features_raw = (
 print(f"Shape after feature computation: {features_raw.shape}")
 
 # %% [markdown]
-# ### 2.5 Cross-Sectional Ranking
+# ### 2.5 截面排序
 #
-# Rank only the primary horizon features to avoid multicollinearity from
-# ranking every horizon. Three rank features: `ret_126d_rank`,
-# `sharpe_126d_rank`, `vol_63d_rank`.
+# 只对主要期限特征排序，避免为所有期限重复生成排序后引入多重共线性。最终保留三个
+# 排序特征：`ret_126d_rank`、`sharpe_126d_rank` 和 `vol_63d_rank`。
 
 # %%
-# Rank only primary features (review recommendation)
+# 只对主要期限特征进行截面排序。
 RANK_FEATURES = ["ret_126d", "sharpe_126d", "vol_63d"]
 
 rank_exprs = [
@@ -409,24 +404,24 @@ rank_exprs = [
 features_raw = features_raw.with_columns(rank_exprs)
 
 # %% [markdown]
-# ### 2.6 Regime Indicators
+# ### 2.6 市场状态指标
 #
-# Two regime features from the yield curve:
-# 1. Binary regime (slope > 0.5%)
-# 2. Continuous yield curve slope
-# 3. Rolling z-score of slope (review recommendation)
+# 根据收益率曲线构建三项状态特征：
+# 1. 二元状态指标（斜率 > 0.5%）
+# 2. 连续的收益率曲线斜率
+# 3. 斜率的滚动 z-score
 
 
 # %%
 def add_regime_indicators(
     df: pl.DataFrame, yield_curve: pl.DataFrame, threshold: float = 0.005
 ) -> pl.DataFrame:
-    """Add regime indicators from yield curve data."""
+    """根据收益率曲线数据添加市场状态指标。"""
     regime_df = (
         yield_curve.with_columns(
             pl.when(pl.col("slope") > threshold).then(1).otherwise(0).alias("regime"),
             pl.col("slope").alias("yield_curve_slope"),
-            # Rolling z-score of slope
+            # 收益率曲线斜率的滚动 z-score。
             (
                 (pl.col("slope") - pl.col("slope").rolling_mean(252))
                 / pl.col("slope").rolling_std(252)
@@ -445,14 +440,13 @@ regime_dist = features_raw.group_by("regime").agg(pl.len().alias("count"))
 print("Regime Distribution:", regime_dist)
 
 # %% [markdown]
-# ### 2.7 Point-in-Time Eligibility Filter
+# ### 2.7 Point-in-Time 可交易资格筛选
 #
-# Join features to eligibility.csv to ensure features are only kept for
-# ETFs that were tradable at each date. This prevents inflation of the
-# cross-section breadth in early years when fewer ETFs met the ADV threshold.
+# 将特征与 `eligibility.csv` 连接，只保留各日期当时可交易 ETF 的特征。早期年份达到
+# ADV 阈值的 ETF 较少，这一处理可以防止截面宽度被人为扩大。
 
 # %%
-# Add year for eligibility join
+# 增加年份列，作为资格表的连接键。
 features_raw = features_raw.with_columns(pl.col("timestamp").dt.year().alias("_year"))
 
 elig_pairs = eligibility.select(
@@ -460,7 +454,7 @@ elig_pairs = eligibility.select(
     pl.col("eligible_year").alias("_year"),
 )
 
-# Semi-join: keep only rows where (asset, year) exists in eligibility
+# Semi-join：只保留资格表中存在“资产—年份”组合的记录。
 features_eligible = features_raw.join(elig_pairs, on=["symbol", "_year"], how="semi").drop("_year")
 
 n_dropped = len(features_raw) - len(features_eligible)
@@ -469,10 +463,10 @@ print(
 )
 
 # %% [markdown]
-# ## 3. Prepare Final Feature Matrix
+# ## 3. 准备最终特征矩阵
 
 # %%
-# Columns to exclude from feature set
+# 不纳入特征集的列。
 exclude_cols = {
     "timestamp",
     "symbol",
@@ -510,14 +504,14 @@ required_core_features = {
 missing_core_features = required_core_features - set(feature_cols)
 assert not missing_core_features, f"Missing core curated features: {sorted(missing_core_features)}"
 
-# Prepare final DataFrame
+# 构建最终 DataFrame。
 features = (
     features_eligible.select(["timestamp", "symbol"] + feature_cols)
-    .drop_nulls(subset=["sharpe_126d"])  # Drop warmup rows
+    .drop_nulls(subset=["sharpe_126d"])  # 删除预热期记录。
     .sort(["timestamp", "symbol"])
 )
 
-# Missing values check
+# 检查缺失值。
 high_missing = [
     (c, features[c].null_count() / len(features))
     for c in feature_cols
@@ -536,7 +530,7 @@ print(f"  Rows: {len(features):,}")
 print(f"  Assets: {features['symbol'].n_unique()}")
 print(f"  Date range: {features['timestamp'].min()} to {features['timestamp'].max()}")
 
-# Feature category counts
+# 统计各特征类别的数量。
 cats = {
     "Momentum (raw)": sum(
         1 for c in feature_cols if c.startswith("ret_") and not c.endswith("_rank")
@@ -560,7 +554,7 @@ cats = {
     ),
     "Risk (DD)": sum(1 for c in feature_cols if c.startswith("max_dd")),
     "Ranks": sum(1 for c in feature_cols if c.endswith("_rank")),
-    "Other": 0,  # computed below
+    "Other": 0,  # 在下方计算。
 }
 accounted = sum(cats.values())
 cats["Other"] = len(feature_cols) - accounted
@@ -571,10 +565,10 @@ for cat, count in cats.items():
         print(f"  {cat}: {count}")
 
 # %% [markdown]
-# ## 4. Feature Diagnostics
+# ## 4. 特征诊断
 
 # %% [markdown]
-# ### 4.1 Autocorrelation (Signal Persistence)
+# ### 4.1 自相关（信号持续性）
 
 # %%
 acf_results = []
@@ -595,7 +589,7 @@ print("6-Month Sharpe Autocorrelation:")
 print(acf_summary.sort("lag"))
 
 # %% [markdown]
-# ### 4.2 Rank Stability
+# ### 4.2 排序稳定性
 
 # %%
 monthly = (
@@ -611,7 +605,7 @@ rank_corr = np.corrcoef(monthly["rank_prev"].to_numpy(), monthly["rank_end"].to_
 print(f"Monthly rank persistence (correlation): {rank_corr:.3f}")
 
 # %% [markdown]
-# ## 5. Save Features
+# ## 5. 保存特征
 
 # %%
 FEATURES_DIR.mkdir(parents=True, exist_ok=True)
@@ -619,38 +613,33 @@ features.write_parquet(FEATURES_DIR / "financial.parquet")
 print(f"Saved {len(feature_cols)} features to {FEATURES_DIR / 'financial.parquet'}")
 print(f"  {len(features):,} rows, {features['symbol'].n_unique()} assets")
 # %% [markdown]
-# **Note on frequency**: The feature matrix is saved at daily frequency
-# (all trading days), while the decision cadence is monthly month-end.
-# This means ~21 rows per decision point. Features are saved daily for
-# flexibility (enabling weekly variant analysis), but downstream modeling
-# (Ch11+) should sample at the decision cadence. The IC evaluation below
-# uses all daily cross-sections with HAC adjustment for the resulting
-# autocorrelation in overlapping 21-day labels.
+# **频率说明**：特征矩阵按日频保存，包含所有交易日，而实际决策频率为每月月末。
+# 因此，每个决策点大约对应 21 行数据。保留日频特征是为了支持周度期限等灵活分析，
+# 但第 11 章及之后的建模应按实际决策频率取样。下方 IC 评估使用全部日频截面，
+# 并通过 HAC 调整 21 日重叠标签造成的自相关。
 
 # %% [markdown]
-# ## 6. Feature Evaluation
+# ## 6. 特征评估
 #
-# We evaluate each feature's predictive power using cross-sectional Spearman IC
-# against 21-day forward returns. Two critical adjustments:
+# 使用各特征相对于 21 日前瞻收益率的截面 Spearman IC 评估预测能力，并进行两项关键调整：
 #
-# - **HAC standard errors** (Newey-West): Overlapping 21-day returns create
-#   autocorrelated IC time series, inflating naive t-statistics
-# - **BH-FDR correction**: With 57 simultaneous tests, naive p-values overstate
-#   significance; we control the false discovery rate at 5%
+# - **HAC 标准误**（Newey-West）：21 日收益窗口重叠会使 IC 序列产生自相关，
+#   从而抬高未经调整的 t 统计量
+# - **BH-FDR 校正**：同时检验 57 个特征时，未经校正的 p-value 会高估显著性；
+#   这里将 false discovery rate 控制在 5%
 #
-# The cross-sectional IC on date $t$ is:
+# 日期 $t$ 的横截面 IC 为：
 #
 # $$IC_t = \rho_S\bigl(f_{t,i},\; r_{t \to t+21, i}\bigr)$$
 #
-# where $f_{t,i}$ is the feature value for asset $i$ on date $t$.
+# 其中，$f_{t,i}$ 表示资产 $i$ 在日期 $t$ 的特征值。
 #
-# **Caveat**: This is a preliminary evaluation of financial features only.
-# The authoritative evaluation — covering both financial and temporal features
-# with consistent methodology — is in [`05_evaluation`](05_evaluation.ipynb). Results may differ
-# due to different feature sets and evaluation scope.
+# **注意**：这里仅对金融特征进行初步评估。采用统一方法、同时覆盖金融特征与时序特征的
+# 正式评估见 [`05_evaluation`](05_evaluation.ipynb)。由于特征集合和评估范围不同，
+# 两处结果可能存在差异。
 
 # %%
-# Load 21-day forward return labels
+# 加载 21 日前瞻收益率标签。
 labels = pl.read_parquet(CASE_DIR / "labels" / "fwd_ret_21d.parquet")
 label_col = "fwd_ret_21d"
 
@@ -663,10 +652,10 @@ print(
 )
 
 # %% [markdown]
-# ### Cross-Sectional IC with HAC Adjustment
+# ### 经 HAC 调整的截面 IC
 
 # %%
-# Compute cross-sectional Spearman IC per feature per date
+# 计算每项特征在各日期的截面 Spearman IC。
 dates = eval_df["timestamp"].unique().sort().to_list()
 n_dates = len(dates)
 ic_matrix = np.full((n_dates, len(feature_cols)), np.nan)
@@ -686,7 +675,7 @@ for i, date_val in enumerate(dates):
             rho, _ = spearmanr(x[valid], y[valid])
             ic_matrix[i, j] = rho
 
-# Build per-feature HAC statistics
+# 计算每项特征的 HAC 统计量。
 ic_stats = {}
 for j, feat in enumerate(feature_cols):
     ic_series = ic_matrix[:, j]
@@ -699,7 +688,7 @@ for j, feat in enumerate(feature_cols):
 print(f"Computed IC stats for {len(ic_stats)} features ({n_dates:,} dates)")
 
 # %% [markdown]
-# ### BH-FDR Multiple Testing Correction
+# ### BH-FDR 多重检验校正
 
 # %%
 feat_names = list(ic_stats.keys())
@@ -731,15 +720,13 @@ print("\nTop 10 by IC:")
 print(eval_summary.head(10))
 
 # %% [markdown]
-# **Note on date-level features**: Features like `regime_binary`,
-# `yield_curve_slope`, `corr_spy_tlt_63d`, and `choppiness_63d` are identical
-# across all symbols on a given date. Their cross-sectional IC is zero by
-# construction because they cannot differentiate between assets. These features
-# add value through interactions with cross-sectional features (e.g., conditional
-# momentum) rather than standalone ranking ability.
+# **日期级特征说明**：`regime_binary`、`yield_curve_slope`、`corr_spy_tlt_63d`
+# 和 `choppiness_63d` 等特征，在同一日期对所有标的取值相同。由于它们无法区分资产，
+# 其截面 IC 按定义为 0。这类特征的价值主要来自与截面特征的交互，例如条件动量，
+# 而不是单独用于资产排序。
 
 # %% [markdown]
-# ### IC Bar Chart
+# ### IC 柱状图
 
 # %%
 top20 = eval_summary.sort(pl.col("ic_mean").abs(), descending=True).head(20)
@@ -764,7 +751,7 @@ fig_ic.update_layout(
 fig_ic.show()
 
 # %% [markdown]
-# ### Naive vs HAC t-Statistics
+# ### 未调整与 HAC 调整后的 t 统计量
 
 # %%
 sig_colors = [
@@ -810,11 +797,11 @@ fig_tstat.update_layout(
 fig_tstat.show()
 
 # %% [markdown]
-# ### Feature Correlation Heatmap
+# ### 特征相关性热力图
 
 # %%
 sample_df = features.filter(pl.col("timestamp").is_in(dates[::5]))
-# Rank in polars (fast), then Pearson on ranks = Spearman
+# 先在 Polars 中快速计算秩，再对秩计算 Pearson 相关系数，结果等于 Spearman 相关系数。
 corr_matrix = (
     sample_df.select(feature_cols).select(pl.all().rank(method="average")).to_pandas().corr()
 )
@@ -848,15 +835,14 @@ for f1, f2, rho in sorted(high_corr_pairs, key=lambda x: abs(x[2]), reverse=True
     print(f"  {f1} x {f2}: {rho:.3f}")
 
 # %% [markdown]
-# **Expected vs surprising correlations**: Pairs like `ret_126d`/`ret_252d`
-# and `sharpe_126d`/`sharpe_252d` are correlated by construction (overlapping
-# lookback windows). Similarly, `vol_252d`/`vol_126d` share data. These
-# structural correlations are expected and handled by regularization (Ridge/Lasso)
-# in Ch11. Surprising high correlations (e.g., between volatility and momentum
-# features) would warrant investigation but are not observed here.
+# **预期相关性与异常相关性**：`ret_126d`/`ret_252d` 和
+# `sharpe_126d`/`sharpe_252d` 等特征使用重叠回看窗口，按构造就会相关；
+# `vol_252d`/`vol_126d` 也共享样本。这些结构性相关符合预期，并在第 11 章通过
+# Ridge/Lasso 正则化处理。若波动率与动量等不同特征族之间出现异常高相关，则需要
+# 进一步调查；当前结果未发现此类现象。
 
 # %% [markdown]
-# ### Feature Family IC
+# ### 特征族 IC
 
 # %%
 FAMILY_MAP = {
@@ -917,17 +903,14 @@ print("\nFeature Family IC:")
 print(family_ic)
 
 # %% [markdown]
-# **Evaluation Results**:
+# **评估结果**：
 #
-# - HAC adjustment deflates t-statistics relative to naive, reflecting the
-#   autocorrelation in overlapping 21-day returns
-# - BH-FDR correction further culls features that appeared significant only
-#   due to multiple testing
-# - Feature correlation heatmap reveals redundancy clusters that downstream
-#   models should address through regularization or explicit selection
+# - 与未经调整的结果相比，HAC 调整后的 t 统计量更低，反映了 21 日收益窗口重叠造成的自相关
+# - BH-FDR 校正进一步剔除仅因多重检验而显得显著的特征
+# - 特征相关性热力图揭示了冗余特征簇，后续模型应通过正则化或显式特征选择处理
 
 # %% [markdown]
-# ## 7. Results Collection
+# ## 7. 汇总结果
 
 # %%
 top_features = (
@@ -939,22 +922,21 @@ top_features = (
 family_ic_dict = {row["family"]: round(row["avg_ic"], 4) for row in family_ic.to_dicts()}
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 主要结论
 #
-# 1. **Skip-recent momentum** (12-1 and 6-1) is the most important literature-standard
-#    feature that was missing -- it avoids short-term reversal contamination
-# 2. **Cross-sectional ranks** limited to 3 primary features (ret_126d, sharpe_126d,
-#    vol_63d) to reduce multicollinearity
-# 3. **MA ratio proliferation** reduced from 8 to 3 (SMA 50/200, EMA 26)
-# 4. **Point-in-time eligibility** enforced on feature matrix -- no phantom ETFs
-#    inflating early-period cross-section breadth
-# 5. **SPY-TLT 63d correlation** added as cross-asset regime indicator
-# 6. **Yield curve z-score** provides continuous regime signal (better than binary)
-# 7. **IC evaluation with HAC + FDR** validates feature significance -- overlapping
-#    labels inflate naive t-stats; multiple testing further culls spurious features
-# 8. **Gap: regime dynamics**: Cross-sectional features capture relative
-#    positioning but not market-level regime shifts. Ch9 adds data-driven
-#    regime detection (HMM) and memory-preserving transforms (FFD) that
-#    complement the rule-based regime indicators here.
+# 1. **Skip-recent 动量**（12-1 与 6-1）是此前遗漏的关键文献标准特征，
+#    它可以避免短期反转对中长期动量的污染。
+# 2. **截面排序**仅用于三个主要特征（ret_126d、sharpe_126d、vol_63d），
+#    以降低多重共线性。
+# 3. **MA 比率**由 8 个精简为 3 个（SMA 50/200、EMA 26）。
+# 4. 特征矩阵严格执行 **point-in-time 可交易资格**，不会用并不存在的 ETF
+#    扩大早期样本的截面宽度。
+# 5. 增加 **SPY-TLT 63 日相关性**作为跨资产状态指标。
+# 6. **收益率曲线 z-score**提供连续状态信号，比二元指标保留更多信息。
+# 7. 使用 **HAC + FDR 的 IC 评估**检验特征显著性：重叠标签会抬高未经调整的
+#    t 统计量，多重检验校正则进一步剔除伪显著特征。
+# 8. **当前缺口是状态动态**：截面特征能够刻画资产的相对位置，却无法识别市场整体
+#    状态变化。第 9 章增加数据驱动的状态识别（HMM）和保留记忆的变换（FFD），
+#    与这里基于规则的状态指标形成互补。
 #
-# **Next**: `04_temporal.py` fits HMM regimes and fractional differencing models.
+# **下一步**：`04_temporal.py` 将拟合 HMM 状态模型和分数阶差分模型。

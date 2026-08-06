@@ -14,49 +14,43 @@
 # ---
 
 # %% [markdown]
-# # DataBento MBO: Multi-Day Bar Calibration Study
+# # Databento MBO：多日 bar 阈值校准
 #
-# **Chapter 3: Market Microstructure**
+# **第 3 章：市场微观结构**
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
+# ## 目的
 #
-# Calibrate bar-sampling parameters across 10 trading days of NVDA MBO data,
-# something single-day ITCH samples can't support. The study answers: how
-# does daily volume variability translate to bar-count instability, and how
-# robust are imbalance-bar parameters across market conditions?
+# 使用 10 个 NVDA 交易日的 MBO 数据校准 bar 采样参数，这是单日 ITCH 样本无法完成的
+# 工作。本研究回答两个问题：每日成交量变化如何转化为 bar 数量不稳定性，以及
+# imbalance bar 参数在不同市场状态下有多稳健？
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# After completing this notebook, you will be able to:
-# - Load and process multi-day MBO trade data efficiently with polars
-#   streaming.
-# - Quantify day-to-day volume variability and its impact on fixed-threshold
-#   bar counts.
-# - Calibrate dollar / volume / imbalance bar thresholds for a target daily
-#   bar count.
-# - Recommend production-ready calibration methodology grounded in the
-#   per-day diagnostics.
+# 完成本 notebook 后，你将能够：
+# - 使用 Polars streaming 高效加载并处理多日 MBO 成交数据；
+# - 量化每日成交量变化及其对固定阈值 bar 数量的影响；
+# - 为目标每日 bar 数校准 dollar、volume 和 imbalance bar 阈值；
+# - 根据逐日诊断结果提出可用于生产的校准方法。
 #
-# ## Book reference
+# ## 对应章节
 #
-# Section §3.4, *The Art of Sampling* — multi-day calibration paragraph
-# referencing fixed-threshold imbalance bars.
+# 第 §3.4 节 *The Art of Sampling* 中关于多日校准与固定阈值 imbalance bar 的段落。
 #
-# ## Prerequisites
+# ## 前置条件
 #
-# - DataBento XNAS-ITCH MBO parquets at
-#   `data/equities/market/microstructure/market_by_order/NVDA/` (10 trading
-#   days, November 2024).
+# - DataBento XNAS-ITCH MBO Parquet 位于
+#   `data/equities/market/microstructure/market_by_order/NVDA/`，包含 2024 年 11 月的
+#   10 个交易日。
 #
 # ---
 
 # %% [markdown]
-# ## 1. Setup
+# ## 1. 环境设置
 
 # %%
-"""DataBento MBO: Multi-Day Bar Calibration Study — calibrating bar sampling parameters across trading days."""
+"""Databento MBO 多日 bar 校准研究：跨交易日校准采样参数。"""
 
 import warnings
 from pathlib import Path
@@ -69,34 +63,33 @@ from scipy import stats
 
 warnings.filterwarnings("ignore")
 
-# ML4T imports - path resolution
-# Import loader for MBO data
+# ML4T 路径解析与 MBO 数据加载器
 from data import load_mbo_data
 from utils.paths import get_output_dir
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
-N_DAYS = 10  # Number of trading days to analyze
-MAX_ROWS_PER_DAY = 0  # 0 = all rows
+# 生产默认值；Papermill 在 CI 中注入覆盖参数
+N_DAYS = 10  # 分析的交易日数量
+MAX_ROWS_PER_DAY = 0  # 0 表示读取全部行
 
 # %%
-# Style configuration
+# 绘图样式配置
 sns.set_style("whitegrid")
 
-# Polars display config
+# Polars 显示配置
 
 # %%
-# Directories and configuration
+# 目录与参数配置
 OUTPUT_DIR = get_output_dir(3, "databento")
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 SYMBOL = "NVDA"
-# Get file paths from the canonical loader (handles legacy/new path resolution)
+# 通过规范 loader 获取文件路径，同时兼容新旧路径
 data_files = load_mbo_data(symbols=[SYMBOL], list_files=True)
 SYMBOL_DATA_DIR = data_files[0].parent if data_files else None
 
-# Multi-day configuration
-TARGET_BARS_PER_DAY = 500  # ~1 bar per minute of RTH (6.5 hours)
+# 多日校准配置
+TARGET_BARS_PER_DAY = 500  # RTH 共 6.5 小时，约每分钟一根 bar
 THRESHOLD_LABEL_FMTS = {
     "time": lambda t: f"{int(t)}m",
     "tick": lambda t: f"{int(t):,}",
@@ -104,49 +97,46 @@ THRESHOLD_LABEL_FMTS = {
     "dollar": lambda t: f"${int(t / 1000)}K",
 }
 
-# Normalize MAX_ROWS_PER_DAY: 0 means no limit
+# 标准化 MAX_ROWS_PER_DAY；0 表示不限制
 if MAX_ROWS_PER_DAY == 0:
     MAX_ROWS_PER_DAY = None
 
 # %% [markdown]
-# ## 2. Multi-Day Data Loading
+# ## 2. 多日数据加载
 #
-# Load trade data from multiple days and prepare for calibration analysis.
-# We filter to Regular Trading Hours (RTH: 9:30-16:00 ET = 13:30-21:00 UTC).
+# 从多个交易日加载成交数据并准备校准分析。筛选 Regular Trading Hours，
+# 即美东时间 09:30–16:00，对应 UTC 13:30–21:00。
 
 # %% [markdown]
-# ### Load Single-Day Trades
+# ### 加载单日成交
 #
-# Parse one parquet file into RTH trades with aggressor side classification.
+# 将单个 Parquet 文件解析为带主动方方向分类的 RTH 成交记录。
 
 
 # %%
 def _load_day_trades(file_path: Path, max_rows_per_day: int | None = None) -> pl.DataFrame:
-    """Load and process trades from a single daily parquet file.
+    """从单日 parquet 加载并处理成交记录。
 
-    Filters to Regular Trading Hours (13:30-21:00 UTC) and maps
-    aggressor side from DataBento MBO conventions.
+    筛选常规交易时段（13:30-21:00 UTC），并按 Databento MBO 约定映射主动成交方向。
     """
-    # Extract date from filename (xnas-itch-YYYYMMDD.mbo.dbn.parquet)
+    # 从文件名 xnas-itch-YYYYMMDD.mbo.dbn.parquet 提取日期
     date_str = file_path.name.split("-")[2].split(".")[0]
     trade_date = f"{date_str[:4]}-{date_str[4:6]}-{date_str[6:8]}"
 
-    # Load raw MBO data
+    # 加载原始 MBO 数据
     df = pl.read_parquet(file_path)
 
-    # Select columns — data uses canonical "timestamp" column
+    # 选择所需字段；数据采用规范 timestamp 列
     df = df.select(["timestamp", "action", "side", "price", "size"])
 
-    # Cast timestamp
+    # 转换 timestamp 类型
     df = df.with_columns(pl.col("timestamp").cast(pl.Datetime("ns")))
 
-    # Filter to trades only (action == 'T')
+    # 仅保留成交记录（action == 'T'）
     df = df.filter(pl.col("action") == "T")
 
-    # Filter to RTH (13:30-21:00 UTC covers both EDT and EST)
-    # Note: This conservative filter works year-round but may include
-    # 30-60 minutes of pre/post market during DST transitions.
-    # Production systems should use proper market calendar.
+    # 筛选 RTH；13:30-21:00 UTC 同时覆盖 EDT 与 EST。该保守区间全年可用，但在
+    # 夏令时切换附近可能包含 30 至 60 分钟盘前或盘后数据；生产系统应使用正式交易日历。
     df = df.filter(
         (
             (pl.col("timestamp").dt.hour() > 13)
@@ -155,23 +145,21 @@ def _load_day_trades(file_path: Path, max_rows_per_day: int | None = None) -> pl
         & (pl.col("timestamp").dt.hour() < 21)
     )
 
-    # Add date column
+    # 添加日期列
     df = df.with_columns(pl.lit(trade_date).alias("date"))
 
-    # Map side: DataBento MBO 'side' is the RESTING order's side (the side hit)
-    # A = trade hit resting ASK → BUY aggressor (+1)
-    # B = trade hit resting BID → SELL aggressor (-1)
-    # N = unknown (0)
+    # 映射成交方向：Databento MBO 的 side 表示被击中的静态订单一侧。
+    # A：成交击中 ASK，主动买入（+1）；B：成交击中 BID，主动卖出（-1）；N：未知（0）。
     df = df.with_columns(
         pl.when(pl.col("side") == "A")
-        .then(1)  # Buy aggressor (hit ask)
+        .then(1)  # 主动买入，击中 ask
         .when(pl.col("side") == "B")
-        .then(-1)  # Sell aggressor (hit bid)
+        .then(-1)  # 主动卖出，击中 bid
         .otherwise(0)
         .alias("side_num")
     )
 
-    # Select final columns
+    # 选择最终输出列
     df = df.select(
         [
             "timestamp",
@@ -189,30 +177,30 @@ def _load_day_trades(file_path: Path, max_rows_per_day: int | None = None) -> pl
 
 
 # %% [markdown]
-# ### Combine Multi-Day Trades
+# ### 合并多日成交
 #
-# Discover daily files, load each via the helper, and concatenate into a single DataFrame.
+# 发现每日文件，使用辅助函数逐个加载，再拼接为一个 DataFrame。
 
 
 # %%
 def load_multiday_trades(
     data_dir: Path, n_days: int, max_rows_per_day: int | None = None
 ) -> pl.DataFrame:
-    """Load trade data from multiple days.
+    """加载多个交易日的成交数据。
 
-    Parameters
-    ----------
+    参数
+    ----
     data_dir : Path
-        Directory containing daily parquet files
+        存放单日 parquet 文件的目录。
     n_days : int
-        Number of trading days to load
+        需要加载的交易日数量。
     max_rows_per_day : int, optional
-        Limit rows per day (for testing)
+        每日最大行数，用于测试。
 
-    Returns
-    -------
+    返回
+    ----
     pl.DataFrame
-        Combined trades with columns: timestamp, date (str), price, volume, side
+        合并后的成交表，包含 timestamp、date（字符串）、price、volume 与 side。
     """
     data_files = sorted(data_dir.glob("*.parquet"))[:n_days]
 
@@ -225,7 +213,7 @@ def load_multiday_trades(
     for file_path in data_files:
         df = _load_day_trades(file_path, max_rows_per_day)
         all_trades.append(df)
-        # Extract date for logging from the loaded frame
+        # 从已加载数据中提取日期，用于日志
         trade_date = df["date"][0] if len(df) > 0 else file_path.name
         print(f"  {trade_date}: {len(df):,} trades")
 
@@ -239,7 +227,7 @@ def load_multiday_trades(
 
 
 # %%
-# Load multi-day trade data
+# 加载多日成交数据
 print(f"Loading {N_DAYS} days of {SYMBOL} trade data...\n")
 trades = load_multiday_trades(SYMBOL_DATA_DIR, n_days=N_DAYS, max_rows_per_day=MAX_ROWS_PER_DAY)
 
@@ -248,15 +236,13 @@ if len(trades) == 0:
     trades = None
 
 # %% [markdown]
-# ## 3. Daily Volume Profile
+# ## 3. 每日成交量概况
 #
-# Before calibrating bar thresholds, we need to understand the day-to-day
-# variability in trading activity. This justifies why single-day calibration
-# is insufficient.
+# 校准 bar 阈值前，先了解交易活动的日间变化。这说明为什么单日校准并不充分。
 
 # %%
 if trades is not None and len(trades) > 0:
-    # Compute daily statistics
+    # 计算逐日统计量
     daily_stats = (
         trades.group_by("date")
         .agg(
@@ -270,7 +256,7 @@ if trades is not None and len(trades) > 0:
         .sort("date")
     )
 
-    # Add derived metrics
+    # 添加派生指标
     daily_stats = daily_stats.with_columns(
         [
             (pl.col("dollar_volume") / 1e6).alias("dollar_volume_M"),
@@ -281,7 +267,7 @@ if trades is not None and len(trades) > 0:
     print("=== Daily Trading Profile ===\n")
     print(daily_stats.select(["date", "trade_count", "volume_M", "dollar_volume_M"]))
 
-    # Compute variability metrics
+    # 计算日间变异指标
     cv_trades = daily_stats["trade_count"].std() / daily_stats["trade_count"].mean()
     cv_volume = daily_stats["total_volume"].std() / daily_stats["total_volume"].mean()
     cv_dollar = daily_stats["dollar_volume"].std() / daily_stats["dollar_volume"].mean()
@@ -293,12 +279,12 @@ if trades is not None and len(trades) > 0:
     print("\nConclusion: ~20-40% daily variability means single-day calibration is unreliable.")
 
 # %% [markdown]
-# ## 4. Bar Samplers
+# ## 4. Bar 采样器
 #
-# Import the vectorized bar samplers from ml4t.engineer.bars.
+# 导入 `ml4t.engineer.bars` 提供的向量化 sampler。
 
 # %%
-# Import bar samplers
+# 导入 bar sampler
 from ml4t.engineer.bars import (
     DollarBarSampler,
     ImbalanceBarSampler,
@@ -310,19 +296,19 @@ from ml4t.engineer.bars import (
 print("Bar samplers imported successfully")
 
 # %% [markdown]
-# ## 5. Calibration Functions
+# ## 5. 校准函数
 #
-# Define functions to build bars and compute statistics for calibration.
+# 定义构造 bar 和计算校准统计量的函数。
 
 # %% [markdown]
-# ### Time Bar Construction
+# ### 构造时间 Bar（Time Bar）
 #
-# Build OHLCV bars by grouping trades into fixed time intervals.
+# 按固定时间间隔聚合 OHLCV。
 
 
 # %%
 def _build_time_bars(day_trades: pl.DataFrame, threshold: float) -> pl.DataFrame:
-    """Aggregate trades into time bars using group_by_dynamic."""
+    """使用 ``group_by_dynamic`` 将成交聚合为时间 Bar。"""
     return (
         day_trades.group_by_dynamic("timestamp", every=f"{int(threshold)}m")
         .agg(
@@ -340,37 +326,37 @@ def _build_time_bars(day_trades: pl.DataFrame, threshold: float) -> pl.DataFrame
 
 
 # %% [markdown]
-# ### Imbalance Bar Construction
+# ### 构造 imbalance bar
 #
-# Filter trades to those with known aggressor side and build imbalance bars.
+# 只使用具有 Databento B/A aggressor side 的成交构造 imbalance bar。
 
 
 # %%
 def _build_imbalance_bars(
     day_trades: pl.DataFrame, bar_type: str, threshold: float, alpha: float
 ) -> pl.DataFrame | None:
-    """Build volume or tick imbalance bars from trades with known side.
+    """根据方向已知的成交构造 volume 或 tick imbalance bar。
 
-    Returns None if fewer than 50% of trades have a classified side.
+    已分类方向的成交不足 50% 时返回 ``None``。
     """
     usable = day_trades.filter(pl.col("side") != 0)
     if len(usable) < len(day_trades) * 0.5:
         return None
 
     if bar_type == "imbalance":
-        # Volume Imbalance Bars (VIBs): θ = Σ b_t × v_t
+        # 成交量不平衡 Bar（Volume Imbalance Bar，VIB）：θ = Σ b_t × v_t
         sampler = ImbalanceBarSampler(expected_ticks_per_bar=int(threshold), alpha=alpha)
     else:
-        # Tick Imbalance Bars (TIBs): θ = Σ b_t
+        # Tick 不平衡 Bar（Tick Imbalance Bar，TIB）：θ = Σ b_t
         sampler = TickImbalanceBarSampler(expected_ticks_per_bar=int(threshold), alpha=alpha)
 
     return sampler.sample(usable)
 
 
 # %% [markdown]
-# ### Build Bars for a Day
+# ### 构造单日 bar
 #
-# Dispatch to the appropriate bar sampler for one trading day.
+# 根据类型为单个交易日调用相应的 bar 采样器。
 
 
 # %%
@@ -380,23 +366,24 @@ def build_bars_for_day(
     threshold: float,
     alpha: float = 0.1,
 ) -> pl.DataFrame | None:
-    """Build bars for a single day with given parameters.
+    """按给定参数构造单日 bar。
 
-    Parameters
-    ----------
+    参数
+    ----
     day_trades : pl.DataFrame
-        Trades for one day (timestamp, price, volume, side)
+        单日成交数据，包含 timestamp、price、volume 与 side。
     bar_type : str
-        One of: 'time', 'tick', 'volume', 'dollar', 'imbalance', 'tick_imbalance'
+        可选 ``time``、``tick``、``volume``、``dollar``、``imbalance`` 或
+        ``tick_imbalance``。
     threshold : float
-        Bar threshold (meaning depends on bar_type)
+        bar 阈值，具体含义取决于 ``bar_type``。
     alpha : float
-        EWMA alpha for imbalance bars
+        imbalance bar 的 EWMA alpha。
 
-    Returns
-    -------
+    返回
+    ----
     pl.DataFrame or None
-        OHLCV bars or None if insufficient data
+        OHLCV bar；数据不足时返回 ``None``。
     """
     if len(day_trades) < 100:
         return None
@@ -428,36 +415,30 @@ def build_bars_for_day(
 
 
 # %% [markdown]
-# ### Compute Bar Statistics
+# ### 计算 bar 收益统计量
 #
-# Compute statistical properties (normality, autocorrelation, variance ratio) for bar returns.
+# 计算 bar 收益的统计性质，包括正态性、自相关和 variance ratio。
 
 
 # %%
 def compute_bar_statistics(bars: pl.DataFrame) -> dict | None:
-    """Compute statistical properties for bar returns.
+    """计算 bar 收益的统计特征。
 
-    Metrics explained:
-    - **Jarque-Bera (JB)**: Tests deviation from normality. Lower = more normal.
-      JB=0 is perfectly normal; higher values indicate fat tails/skewness.
-      Event-driven bars typically show lower JB than time bars.
+    指标含义如下：
+    - **Jarque-Bera（JB）**：检验偏离正态分布的程度，越低越接近正态。JB=0 表示
+      完全符合正态分布，较高值反映厚尾或偏度；event-driven bar 的 JB 通常低于
+      time bar。
+    - **一阶自相关**：``r(t)`` 与 ``r(t-1)`` 的相关系数。有效市场下应接近 0，
+      较高值可能反映可预测性或微观结构效应。
+    - **偏度**：收益分布的不对称程度，0 表示对称。股票收益常见负偏，即左尾较厚。
+    - **超额峰度**：尾部权重，正态分布为 0；正值表示厚尾，金融收益通常大于 0。
+    - **方差比 VR(q)**：q 期收益方差除以 q 倍单期收益方差。随机游走下 VR(q)=1，
+      VR>1 表示动量，VR<1 表示均值回归。
 
-    - **Autocorrelation(1)**: Correlation of r(t) with r(t-1). Should be ~0
-      for efficient markets. High values suggest predictability or microstructure effects.
-
-    - **Skewness**: Asymmetry of return distribution. 0 = symmetric.
-      Negative skew (fat left tail) is common in equity returns.
-
-    - **Kurtosis**: Tail weight (excess kurtosis, 0 = normal). Positive values
-      indicate fat tails. Financial returns typically show kurtosis > 0.
-
-    - **Variance Ratio VR(q)**: Var(q-period returns) / (q × Var(1-period returns)).
-      Under random walk, VR(q) = 1. VR > 1 = momentum; VR < 1 = mean reversion.
-
-    Returns
-    -------
+    返回
+    ----
     dict or None
-        Dictionary of statistics or None if insufficient data
+        统计量字典；数据不足时返回 ``None``。
     """
     if bars is None or len(bars) < 30:
         return None
@@ -469,22 +450,22 @@ def compute_bar_statistics(bars: pl.DataFrame) -> dict | None:
     if len(returns) < 20:
         return None
 
-    # Jarque-Bera test
+    # Jarque-Bera 检验
     jb_stat, jb_pval = stats.jarque_bera(returns)
 
-    # Moments
+    # 各阶矩
     skewness = stats.skew(returns)
-    kurtosis = stats.kurtosis(returns)  # Excess kurtosis
+    kurtosis = stats.kurtosis(returns)  # 超额峰度
 
-    # Lag-1 autocorrelation
+    # 一阶自相关
     autocorr = np.corrcoef(returns[:-1], returns[1:])[0, 1]
 
-    # Variance Ratio VR(5) - tests random walk
+    # 方差比 VR(5)，用于检验随机游走
     # VR(q) = Var(r_t + ... + r_{t+q-1}) / (q * Var(r_t))
-    # Under random walk, VR(q) = 1
+    # 随机游走下 VR(q) = 1
     q = 5
     if len(returns) > q * 2:
-        # Multi-period returns
+        # 多期收益
         multi_returns = np.array([np.sum(returns[i : i + q]) for i in range(len(returns) - q + 1)])
         var_ratio = np.var(multi_returns) / (q * np.var(returns))
     else:
@@ -504,45 +485,43 @@ def compute_bar_statistics(bars: pl.DataFrame) -> dict | None:
 
 
 # %% [markdown]
-# ## 6. Calibration Experiment
+# ## 6. 校准实验
 #
-# Run the calibration experiment across all days and bar types.
-# We test multiple thresholds to find those producing ~500 bars/day.
+# 对全部交易日和 bar 类型运行校准实验。测试多组阈值，寻找每天约 500 根 bar 的配置。
 
 # %%
-# Define calibration grid
-# NVDA trades ~$6-10B/day, so need $10-20M thresholds for ~500 bars
+# 定义校准网格。NVDA 日成交金额约 60 亿至 100 亿美元，因此约 1,000 万至
+# 2,000 万美元的阈值可得到约 500 根 bar。
 CALIBRATION_GRID = {
-    "time": [1, 2, 5, 10],  # minutes
+    "time": [1, 2, 5, 10],  # 分钟
     "tick": [500, 1000, 2000, 4000],
     "volume": [25_000, 50_000, 100_000, 200_000],
     "dollar": [5_000_000, 10_000_000, 15_000_000, 25_000_000],
 }
-# Information bars calibration
-# Critical: Use slow adaptation (α=0.001) to prevent threshold spiral
-# with persistent order flow imbalance (NVDA ~52-60% buys)
+# Information bar 校准。持续订单流失衡下（NVDA 买入占比约 52%-60%），使用较慢的
+# α=0.001 自适应速度，避免阈值螺旋。
 
-# Volume Imbalance Bars (VIBs): θ = Σ b_t × v_t
-# Threshold: E[T] × |2v⁺ - E[v]|
+# 成交量不平衡 Bar（Volume Imbalance Bar，VIB）：θ = Σ b_t × v_t
+# 阈值：E[T] × |2v⁺ - E[v]|
 VIB_EXPECTED_T = [5_000, 10_000, 20_000, 50_000]
 
-# Tick Imbalance Bars (TIBs): θ = Σ b_t
-# Threshold: E[T] × |2P[b=1] - 1|
-# TIBs produce ~800x more bars than VIBs at same E[T]
+# Tick 不平衡 Bar（Tick Imbalance Bar，TIB）：θ = Σ b_t
+# 阈值：E[T] × |2P[b=1] - 1|
+# 相同 E[T] 下，TIB 产生的 bar 数约为 VIB 的 800 倍
 TIB_EXPECTED_T = [500, 1_000, 2_000, 3_000]
 
-# Shared parameters - SLOW adaptation to prevent threshold spiral
-IMBALANCE_ALPHA = [0.001]  # Not 0.1! Prevents feedback loop
-IMBALANCE_WARMUP = 100  # Longer warmup for stable initialization
+# 共用参数：采用较慢自适应，防止阈值螺旋
+IMBALANCE_ALPHA = [0.001]  # 不使用 0.1，以避免反馈循环
+IMBALANCE_WARMUP = 100  # 延长 warmup，使初始化更稳定
 
 # %%
 if trades is not None and len(trades) > 0:
     print("=== Running Calibration Experiment ===\n")
 
-    # Get unique dates
+    # 取得唯一交易日期
     dates = trades["date"].unique().sort().to_list()
 
-    # Storage for results (accumulates across cells)
+    # 保存跨单元累计的结果
     calibration_results = []
     stats_results = []
 
@@ -575,7 +554,7 @@ if trades is not None and len(trades) > 0:
                         bar_stats["date"] = date
                         stats_results.append(bar_stats)
 
-            # Summary for this threshold
+            # 汇总当前阈值
             threshold_bars = [
                 r["n_bars"]
                 for r in calibration_results
@@ -588,15 +567,15 @@ if trades is not None and len(trades) > 0:
                 )
 
 # %% [markdown]
-# ### Imbalance Bar Single-Day Helper
-# Process one day of trades for a given imbalance bar configuration, appending results.
+# ### Imbalance bar 单日辅助函数
+# 使用一组 imbalance bar 配置处理单个交易日，并追加结果。
 
 
 # %%
 def _process_imbalance_day(
     day_trades, date, sampler_cls, expected_t, alpha, bar_type_name, tkey, cal_results, stat_results
 ):
-    """Sample imbalance bars for one day and record calibration + stat results."""
+    """对单日采样 imbalance bar，并记录校准与统计结果。"""
     known = day_trades.filter(pl.col("side") != 0)
     if len(known) < 1000:
         return
@@ -636,8 +615,8 @@ def _process_imbalance_day(
 
 
 # %% [markdown]
-# ### Imbalance Bar Calibration Sweep
-# Run calibration sweep for a single imbalance bar type across thresholds and alphas.
+# ### Imbalance bar 校准扫描
+# 对一种 imbalance bar 类型，在多个阈值和 alpha 上运行校准扫描。
 
 
 # %%
@@ -651,7 +630,7 @@ def _calibrate_imbalance_bars(
     cal_results,
     stat_results,
 ):
-    """Run calibration sweep for one imbalance bar type."""
+    """对一种 imbalance bar 执行校准参数扫描。"""
     for expected_t in expected_t_list:
         for alpha in alpha_list:
             tkey = f"E[T]={expected_t},α={alpha}"
@@ -730,12 +709,12 @@ if trades is not None and len(trades) > 0:
     print(f"Statistical analysis runs: {len(stats_df):,}")
 
 # %% [markdown]
-# ## 7. Visualizations
+# ## 7. 可视化
 #
-# Create figures showing calibration results and statistical comparisons.
+# 绘制校准结果和统计性质比较图。
 
 # %% [markdown]
-# ### Figure 1: Daily Volume Profile
+# ### 图 1：每日成交量概况
 
 # %%
 if trades is not None and "daily_stats" in dir() and len(daily_stats) > 0:
@@ -744,7 +723,7 @@ if trades is not None and "daily_stats" in dir() and len(daily_stats) > 0:
     dates_plot = range(len(daily_stats))
     date_labels = [d[:5] for d in daily_stats["date"].to_list()]  # MM-DD
 
-    # Trade count
+    # 成交笔数
     ax = axes[0]
     ax.bar(dates_plot, daily_stats["trade_count"].to_numpy() / 1000, color="steelblue")
     ax.axhline(daily_stats["trade_count"].mean() / 1000, color="red", linestyle="--", label="Mean")
@@ -754,7 +733,7 @@ if trades is not None and "daily_stats" in dir() and len(daily_stats) > 0:
     ax.set_title("Daily Trade Count")
     ax.legend()
 
-    # Volume
+    # 成交量
     ax = axes[1]
     ax.bar(dates_plot, daily_stats["volume_M"].to_numpy(), color="forestgreen")
     ax.axhline(daily_stats["volume_M"].mean(), color="red", linestyle="--", label="Mean")
@@ -764,7 +743,7 @@ if trades is not None and "daily_stats" in dir() and len(daily_stats) > 0:
     ax.set_title("Daily Volume")
     ax.legend()
 
-    # Dollar volume
+    # 成交金额
     ax = axes[2]
     ax.bar(dates_plot, daily_stats["dollar_volume_M"].to_numpy() / 1000, color="coral")
     ax.axhline(
@@ -785,17 +764,17 @@ if trades is not None and "daily_stats" in dir() and len(daily_stats) > 0:
     print("\nThis variability (CV=20-40%) is why multi-day calibration matters.")
 
 # %% [markdown]
-# ### Figure 2: Bar Count by Threshold
+# ### 图 2：不同阈值下的 bar 数量
 
 
 # %% [markdown]
-# ### Bar Calibration Subplot Helper
-# Plot bar count vs threshold for one bar type with error bars and target line.
+# ### 校准子图辅助函数
+# 绘制一种 bar 类型的 bar 数量与阈值关系，并显示误差条和目标线。
 
 
 # %%
 def _plot_bar_calibration(ax, calibration_df, bar_type):
-    """Plot bar count vs threshold for one bar type."""
+    """绘制单类 bar 的阈值与 bar 数量关系。"""
     type_data = calibration_df.filter(
         (pl.col("bar_type") == bar_type) & (pl.col("threshold").str.contains("=").not_())
     )
@@ -851,11 +830,11 @@ if "calibration_df" in dir() and len(calibration_df) > 0:
     plt.show()
 
 # %% [markdown]
-# ### Figure 3: Statistical Properties Comparison
+# ### 图 3：统计性质比较
 
 # %%
 if "stats_df" in dir() and len(stats_df) > 0:
-    # Select best threshold for each bar type (closest to 500 bars)
+    # 为每类 bar 选择最接近每日 500 根的阈值
     best_thresholds = {}
 
     for bar_type in ["time", "tick", "volume", "dollar"]:
@@ -866,7 +845,7 @@ if "stats_df" in dir() and len(stats_df) > 0:
             thresh_means = type_cal.group_by("threshold").agg(
                 pl.col("n_bars").mean().alias("mean_bars")
             )
-            # Find threshold closest to target
+            # 查找最接近目标值的阈值
             thresh_means = thresh_means.with_columns(
                 (pl.col("mean_bars") - TARGET_BARS_PER_DAY).abs().alias("dist")
             )
@@ -875,7 +854,7 @@ if "stats_df" in dir() and len(stats_df) > 0:
 
 # %%
 if "stats_df" in dir() and len(stats_df) > 0:
-    # Add TIBs - find best from calibration results
+    # 从校准结果中选择最佳 TIB 参数
     tib_cal = calibration_df.filter(pl.col("bar_type") == "tick_imbalance")
     if len(tib_cal) > 0:
         tib_means = tib_cal.group_by("threshold").agg(pl.col("n_bars").mean().alias("mean_bars"))
@@ -887,7 +866,7 @@ if "stats_df" in dir() and len(stats_df) > 0:
     else:
         best_thresholds["tick_imbalance"] = "E[T]=1000,α=0.001"
 
-    # Add VIBs - find best from calibration results
+    # 从校准结果中选择最佳 VIB 参数
     vib_cal = calibration_df.filter(pl.col("bar_type") == "volume_imbalance")
     if len(vib_cal) > 0:
         vib_means = vib_cal.group_by("threshold").agg(pl.col("n_bars").mean().alias("mean_bars"))
@@ -963,23 +942,21 @@ if combined_stats is not None and len(combined_stats) > 0:
     plt.show()
 
 # %% [markdown]
-# ### Figure 4: Tick Imbalance Bar Sensitivity (E[T] at fixed α)
+# ### 图 4：固定 α 下 Tick Imbalance Bar 对 E[T] 的敏感度
 #
-# Tick imbalance bars (TIBs) are the type that hits the ~500 bars/day target —
-# volume imbalance bars produce far fewer bars at the same E[T]. With α pinned at
-# the stable value (larger α feeds the threshold-spiral), the sweep below isolates
-# how the bar count and its day-to-day stability respond to the E[T] threshold.
+# Tick imbalance bar（TIB）可以接近每天约 500 根的目标，而相同 E[T] 下的 volume
+# imbalance bar 数量要少得多。将 α 固定在稳定值，较大的 α 会导致 threshold spiral，
+# 下方扫描专门分析 E[T] 阈值如何影响 bar 数量及其日间稳定性。
 
 # %%
 imb_has_data = False
 if "calibration_df" in dir() and len(calibration_df) > 0:
-    # Extract tick-imbalance results (the calibration sweep stores this label;
-    # there is no bare "imbalance" bar_type).
+    # 提取 tick-imbalance 结果；校准扫描使用该标签，不存在单独的 ``imbalance`` bar_type。
     imb_results = calibration_df.filter(pl.col("bar_type") == "tick_imbalance")
 
     if len(imb_results) > 0 and "expected_t" in imb_results.columns:
         imb_has_data = True
-        # Pivot to create heatmap data
+        # 透视生成热力图数据
         heatmap_data = (
             imb_results.group_by(["expected_t", "alpha"])
             .agg(
@@ -991,12 +968,12 @@ if "calibration_df" in dir() and len(calibration_df) > 0:
             .sort(["expected_t", "alpha"])
         )
 
-        # Create pivot table
+        # 创建透视表
         pivot = heatmap_data.pivot(index="expected_t", on="alpha", values="mean_bars").sort(
             "expected_t"
         )
 
-        # Extract data for heatmap
+        # 提取热力图矩阵
         expected_t_vals = pivot["expected_t"].to_list()
         alpha_vals = [col for col in pivot.columns if col != "expected_t"]
         heatmap_matrix = pivot.select(alpha_vals).to_numpy()
@@ -1015,7 +992,7 @@ if imb_has_data:
     ax.set_ylabel("Expected Ticks per Bar")
     ax.set_title("Mean Bars per Day")
 
-    # Add text annotations
+    # 添加数值标注
     for i in range(len(expected_t_vals)):
         for j in range(len(alpha_vals)):
             val = heatmap_matrix[i, j]
@@ -1024,7 +1001,7 @@ if imb_has_data:
 
     plt.colorbar(im, ax=ax, label="Bars/Day")
 
-    # Target highlight - find cell closest to 500
+    # 标出最接近 500 根目标的单元格
     target_diff = np.abs(heatmap_matrix - TARGET_BARS_PER_DAY)
     best_idx = np.unravel_index(np.nanargmin(target_diff), target_diff.shape)
     ax.add_patch(
@@ -1040,7 +1017,7 @@ if imb_has_data:
 
 # %%
 if imb_has_data:
-    # CV heatmap (stability)
+    # CV 热力图，用于观察稳定性
     cv_pivot = (
         heatmap_data.with_columns((pl.col("std_bars") / pl.col("mean_bars")).alias("cv"))
         .pivot(index="expected_t", on="alpha", values="cv")
@@ -1074,28 +1051,28 @@ if imb_has_data:
     print(f"  E[T]={expected_t_vals[best_idx[0]]}, α={alpha_vals[best_idx[1]]}")
 
 # %% [markdown]
-# ## 8. Bar Timing Comparison: How Bars Stretch Along Time
+# ## 8. Bar 时间比较：bar 如何沿时间伸缩
 #
-# The key insight of information-driven bars is that they **cluster during active periods**
-# and **spread during quiet periods**. This section visualizes that phenomenon directly.
+# 信息驱动 bar 的核心特征是：它们在活跃时段**聚集**，在平静时段**拉开**。
+# 本节直接展示这一现象。
 #
-# For a fixed time window (e.g., one hour), we show:
-# - Time bars: evenly spaced regardless of activity
-# - Event bars: clustered during high-activity periods
+# 对固定时间窗口，例如一小时，比较：
+# - Time bar：无论市场活动如何都均匀分布；
+# - Event bar：在高活动时段聚集。
 
 # %%
-# Build bars for one day to create timing visualization
+# 构造单日 bar，用于时间位置可视化
 if trades is not None and len(trades) > 0:
-    # Use first trading day
+    # 使用第一个交易日
     first_date = trades["date"].unique().sort().head(1).item()
     day_trades = trades.filter(pl.col("date") == first_date).drop("date")
 
     print(f"Building bars for {first_date} ({len(day_trades):,} trades)")
 
-    # Build bars with calibrated thresholds targeting ~500 bars/day
+    # 使用目标为每日约 500 根的校准阈值构造 bar
     bar_data = {}
 
-    # Time bars (1 minute)
+    # 1 分钟 time bar
     time_bars = (
         day_trades.group_by_dynamic("timestamp", every="1m")
         .agg(
@@ -1119,12 +1096,12 @@ if trades is not None and len(trades) > 0:
 
 # %%
 if trades is not None and len(trades) > 0:
-    # Tick bars (target ~500/day based on tick count)
+    # tick bar：按成交笔数将目标设为每日约 500 根
     avg_daily_ticks = len(day_trades)
     tick_threshold = max(100, avg_daily_ticks // 500)
     tick_sampler = TickBarSampler(ticks_per_bar=tick_threshold)
     tick_bars = tick_sampler.sample(day_trades)
-    # Add duration
+    # 添加形成间隔
     if "timestamp" in tick_bars.columns:
         tick_bars = (
             tick_bars.with_columns(pl.col("timestamp").alias("bar_start"))
@@ -1135,7 +1112,7 @@ if trades is not None and len(trades) > 0:
         )
     bar_data["tick"] = tick_bars
 
-    # Volume bars
+    # 成交量 Bar（Volume Bar）
     total_volume = day_trades["volume"].sum()
     vol_threshold = max(1000, int(total_volume / 500))
     vol_sampler = VolumeBarSampler(volume_per_bar=vol_threshold)
@@ -1168,10 +1145,10 @@ if trades is not None and len(trades) > 0:
 
 # %%
 if trades is not None and len(trades) > 0:
-    # Information bars - use slow adaptation to prevent threshold spiral
+    # information bar：采用较慢自适应，避免阈值螺旋
     known_side = day_trades.filter(pl.col("side") != 0)
     if len(known_side) > 1000:
-        # Tick Imbalance Bars (TIBs): θ = Σ b_t
+        # Tick 不平衡 Bar（Tick Imbalance Bar，TIB）：θ = Σ b_t
         tib_sampler = TickImbalanceBarSampler(
             expected_ticks_per_bar=1000, alpha=0.001, min_bars_warmup=100
         )
@@ -1188,7 +1165,7 @@ if trades is not None and len(trades) > 0:
             )
         bar_data["tick_imbalance"] = tib_bars
 
-        # Volume Imbalance Bars (VIBs): θ = Σ b_t × v_t
+        # 成交量不平衡 Bar（Volume Imbalance Bar，VIB）：θ = Σ b_t × v_t
         vib_sampler = ImbalanceBarSampler(
             expected_ticks_per_bar=10000, alpha=0.001, min_bars_warmup=100
         )
@@ -1210,10 +1187,10 @@ if trades is not None and len(trades) > 0:
         print(f"  {name}: {len(df)} bars")
 
 # %% [markdown]
-# ### Figure 5: Bar Timing on Time Axis
+# ### 图 5：时间轴上的 bar 形成位置
 #
-# This visualization shows how different bar types sample the same time period differently.
-# Each horizontal line represents one bar type; each marker shows when a bar forms.
+# 该图展示不同 bar 类型如何以不同方式对同一时间段采样。每条水平线代表一种 bar，
+# 每个标记表示一根 bar 的形成时间。
 
 # %%
 y_positions = {
@@ -1236,7 +1213,7 @@ timing_colors = {
 # %%
 timestamps = []
 if "bar_data" in dir() and bar_data:
-    # Find the actual timestamps for filtering
+    # 取得实际时间戳，用于筛选
     sample_bars = bar_data.get("time", list(bar_data.values())[0])
     timestamps = sample_bars["timestamp"].to_list() if "timestamp" in sample_bars.columns else []
 
@@ -1246,7 +1223,7 @@ if "bar_data" in dir() and bar_data:
         for bar_type, bars in bar_data.items():
             if "timestamp" not in bars.columns:
                 continue
-            # Get timestamps and filter to first 100 bars for clarity
+            # 取得时间戳，并只保留前 100 根以便阅读
             ts = bars["timestamp"].head(100).to_list()
             y = [y_positions[bar_type]] * len(ts)
             ax.scatter(
@@ -1282,17 +1259,17 @@ if "bar_data" in dir() and bar_data:
         print("Event-driven bars cluster during high-activity periods.")
 
 # %% [markdown]
-# ## 9. Cross-Perspective Distributions
+# ## 9. 跨视角分布
 #
-# Each bar type holds something constant while letting other properties vary:
-# - **Time bars**: Fixed duration → variable volume, ticks
-# - **Tick bars**: Fixed tick count → variable duration, volume
-# - **Volume bars**: Fixed volume → variable duration, ticks
-# - **Dollar bars**: Fixed dollar volume → variable duration, ticks
-# - **TIBs**: Adaptive tick-imbalance threshold → everything varies
-# - **VIBs**: Adaptive volume-imbalance threshold → everything varies
+# 各类 bar 固定某一维度，同时允许其他属性变化：
+# - **Time bar**：固定时长，成交量和 tick 数可变；
+# - **Tick bar**：固定 tick 数，时长和成交量可变；
+# - **Volume bar**：固定成交量，时长和 tick 数可变；
+# - **Dollar bar**：固定成交金额，时长和 tick 数可变；
+# - **TIB**：自适应 tick imbalance 阈值，所有维度都可变；
+# - **VIB**：自适应 volume imbalance 阈值，所有维度都可变。
 #
-# This section shows those distributions explicitly.
+# 本节明确展示这些分布。
 
 # %%
 if "bar_data" in dir() and bar_data:
@@ -1308,10 +1285,8 @@ if "bar_data" in dir() and bar_data:
         "volume_imbalance": "#8c564b",
     }
 
-    # Plot 1: Duration per bar (seconds)
-    # Cap x-axis at the cross-series 99th percentile so a single long tail
-    # (time bars on quiet sessions) doesn't crush the other distributions
-    # into the first bin.
+    # 图 1：每根 bar 的形成间隔（秒）。横轴截断在跨序列第 99 百分位，避免安静时段
+    # time bar 的单个长尾把其他分布压缩到第一个 bin。
     ax = axes[0, 0]
     all_durations = []
     for bt in bar_types:
@@ -1329,7 +1304,7 @@ if "bar_data" in dir() and bar_data:
         xmax = float(np.quantile(np.concatenate(all_durations), 0.99))
         ax.set_xlim(0, xmax)
 
-    # Plot 2: Volume per bar
+    # 图 2：每根 bar 的成交量
     ax = axes[0, 1]
     all_volumes = []
     for bt in bar_types:
@@ -1348,7 +1323,7 @@ if "bar_data" in dir() and bar_data:
         xmax = float(np.quantile(np.concatenate(all_volumes), 0.99))
         ax.set_xlim(0, xmax)
 
-    # Plot 3: Tick count per bar
+    # 图 3：每根 bar 的成交笔数
     ax = axes[0, 2]
     all_ticks = []
     for bt in bar_types:
@@ -1365,7 +1340,7 @@ if "bar_data" in dir() and bar_data:
         xmax = float(np.quantile(np.concatenate(all_ticks), 0.99))
         ax.set_xlim(0, xmax)
 
-    # Plot 4: CV comparison (coefficient of variation)
+    # 图 4：变异系数 CV 对比
     ax = axes[1, 0]
     cv_data = []
     for bt in bar_types:
@@ -1404,7 +1379,7 @@ if "bar_data" in dir() and bar_data:
         ax.legend()
         ax.axhline(0, color="black", linewidth=0.5)
 
-    # Plot 5: Box plots of duration
+    # 图 5：形成间隔箱线图
     ax = axes[1, 1]
     duration_data = []
     duration_labels = []
@@ -1424,7 +1399,7 @@ if "bar_data" in dir() and bar_data:
     ax.set_title("Duration Distribution by Bar Type")
     plt.setp(ax.get_xticklabels(), rotation=30, ha="right")
 
-    # Plot 6: Summary statistics table
+    # 图 6：描述性统计表
     ax = axes[1, 2]
     ax.axis("off")
     summary_text = "=== Bar Characteristics ===\n\n"
@@ -1465,11 +1440,11 @@ if "bar_data" in dir() and bar_data:
     print("- Information bars: All dimensions vary based on market activity")
 
 # %% [markdown]
-# ## 10. Summary Statistics Table (Calibrated Thresholds)
+# ## 10. 校准阈值统计汇总表
 
 # %%
 if "stats_df" in dir() and len(stats_df) > 0 and "best_thresholds" in dir():
-    # Compute summary for best thresholds
+    # 汇总最佳阈值对应的统计量
     summary_rows = []
 
     for bar_type, threshold in best_thresholds.items():
@@ -1496,7 +1471,7 @@ if "stats_df" in dir() and len(stats_df) > 0 and "best_thresholds" in dir():
     print("\n=== Summary Statistics (Best Thresholds) ===\n")
     print(summary_df)
 
-    # Interpretation
+    # 结果解释
     print("\n--- Interpretation ---")
     print("| Metric | Meaning | Better Value |")
     print("|--------|---------|--------------|")
@@ -1506,11 +1481,11 @@ if "stats_df" in dir() and len(stats_df) > 0 and "best_thresholds" in dir():
     print("| VR(5) | Random walk test | Closer to 1 |")
 
 # %% [markdown]
-# ## 11. Save Calibration Results
+# ## 11. 保存校准结果
 
 # %%
 if "calibration_df" in dir() and len(calibration_df) > 0:
-    # Save calibration results
+    # 保存校准结果
     calibration_df.write_parquet(OUTPUT_DIR / f"{SYMBOL}_calibration_results.parquet")
     print(f"Saved: {SYMBOL}_calibration_results.parquet")
 
@@ -1518,12 +1493,12 @@ if "stats_df" in dir() and len(stats_df) > 0:
     stats_df.write_parquet(OUTPUT_DIR / f"{SYMBOL}_bar_statistics.parquet")
     print(f"Saved: {SYMBOL}_bar_statistics.parquet")
 
-# Save daily profile
+# 保存逐日概况
 if "daily_stats" in dir() and len(daily_stats) > 0:
     daily_stats.write_parquet(OUTPUT_DIR / f"{SYMBOL}_daily_profile.parquet")
     print(f"Saved: {SYMBOL}_daily_profile.parquet")
 
-# Save bar data for downstream use (e.g., Ch5 GT-GAN)
+# 保存 bar 数据，供第 5 章 GT-GAN 等下游任务使用
 if "bar_data" in dir() and bar_data:
     for bar_type_name, bars_df in bar_data.items():
         if bars_df is not None and len(bars_df) > 0:
@@ -1532,69 +1507,65 @@ if "bar_data" in dir() and bar_data:
             print(f"Saved: {bar_file.name} ({len(bars_df)} bars)")
 
 # %% [markdown]
-# ## 12. Calibration Recommendations
+# ## 12. 校准建议
 #
-# Based on this multi-day analysis, here are production-ready recommendations:
+# 根据多日分析，可以得到以下生产校准建议：
 #
-# ### Recommended Thresholds for NVDA (~500 bars/day)
+# ### NVDA 推荐阈值（约 500 bars/day）
 #
-# | Bar Type | Threshold | Bars/Day | Std |
-# |----------|-----------|----------|-----|
-# | Time | 1 minute | 450 | 0 (fixed) |
-# | Tick | 500 ticks | ~496 | ±103 |
-# | Volume | 50K shares | ~471 | ±86 |
-# | Dollar | $10M | ~343 | ±64 |
-# | TIB | E[T]=2000, α=0.001 | ~237 | ±239 |
-# | VIB | E[T]=5000, α=0.001 | ~150 | ±141 |
+# | Bar 类型 | 阈值 | Bars/Day | 标准差 |
+# |----------|------|----------|--------|
+# | Time | 1 分钟 | 450 | 0（固定） |
+# | Tick | 500 ticks | 约 496 | ±103 |
+# | Volume | 50K shares | 约 471 | ±86 |
+# | Dollar | \$10M | 约 343 | ±64 |
+# | TIB | E[T]=2000, α=0.001 | 约 237 | ±239 |
+# | VIB | E[T]=5000, α=0.001 | 约 150 | ±141 |
 #
-# **Note**: Imbalance bars show high variability (std > mean), reflecting
-# genuine day-to-day variation in order flow persistence. Dollar bars at
-# $5M give ~679 bars/day if more bars are desired.
+# **注意**：Imbalance bar 的波动很大，标准差高于均值，反映订单流持续性的真实日间变化。
+# 如果希望获得更多 bar，\$5M 阈值的 dollar bar 每天约产生 679 根。
 #
-# ### Calibration Methodology
+# ### 校准方法
 #
-# 1. **Use median daily volume** for threshold calibration, not mean
-#    (more robust to outlier days)
+# 1. 使用**每日成交量中位数**校准阈值，而不是均值，因为它对异常交易日更稳健。
 #
-# 2. **Accept ±30% daily bar count variation** as normal for standard bars;
-#    imbalance bars can vary more (reflects genuine market activity changes)
+# 2. 对标准 bar 而言，每日 bar 数量在 ±30% 内变化属于正常情况；imbalance bar 的变化
+#    可以更大，因为它反映真实市场活动变化。
 #
-# 3. **Dollar bars recommended** as default choice:
-#    - Value-weighted (natural for portfolio math)
-#    - Accounts for both price and volume changes
-#    - More stable than volume bars for high-price stocks
+# 3. 推荐将 **Dollar bar** 作为默认选择：
+#    - 以价值加权，适合组合计算；
+#    - 同时考虑价格和成交量变化；
+#    - 对高价股票而言，比 volume bar 更稳定。
 #
-# 4. **Imbalance bars for information-driven sampling**:
-#    - Use α=0.001 (very slow adaptation) to avoid threshold spiral
-#    - Higher E[T] for fewer, more significant bars
-#    - Expect higher day-to-day variability than standard bars
+# 4. **Imbalance bar 用于信息驱动采样**：
+#    - 使用 α=0.001，适应速度很慢，以避免 threshold spiral；
+#    - 使用更高的 E[T] 获得更少、但更显著的 bar；
+#    - 预期其日间变化高于标准 bar。
 #
-# ### Key Findings
+# ### 主要发现
 #
-# 1. **Event-driven bars produce lower Jarque-Bera and lower lag-1
-#    autocorrelation than time bars** on the configurations tested above
-#    (see the comparison table for the per-bar-type numbers). This notebook
-#    does not evaluate downstream ML performance on the resulting series.
+# 1. 在上述测试配置中，**event-driven bar 的 Jarque–Bera 统计量和一阶自相关都低于
+#    time bar**，各 bar 类型的具体数值见比较表。本 notebook 不评估由这些序列产生的
+#    下游机器学习表现。
 #
-# 2. **Single-day calibration is unreliable**:
-#    - 20-40% CV in daily volume
-#    - Thresholds from one day may fail on another
+# 2. **单日校准不可靠**：
+#    - 每日成交量的 CV 为 20%–40%；
+#    - 根据单日得到的阈值可能在其他交易日失效。
 #
-# 3. **Variance Ratio VR(5) ≈ 1** for all bar types:
-#    - Returns are not distinguishable from a random walk by VR(5)
-#    - No predictability detected at the 5-bar horizon in this test
+# 3. 所有 bar 类型的 **Variance Ratio VR(5) ≈ 1**：
+#    - 根据 VR(5)，收益无法与随机游走区分；
+#    - 本测试在 5 个 bar 的周期上没有检测到可预测性。
 #
 # ---
 
 # %% [markdown]
-# ## Bar Type Summary Comparison (Single Day)
+# ## Bar 类型汇总比较（单日）
 #
-# For direct comparison in Chapter 3 (Table 3.7), we build bars for one
-# representative day using recommended thresholds and report statistical
-# properties. This uses DataBento's direct aggressor labels (no estimation).
+# 为便于在第 3 章表 3.7 中直接比较，本节使用推荐阈值为一个代表性交易日构造 bar，
+# 并报告统计性质。这里使用 DataBento 直接提供的主动方标签，不需要估计。
 
 # %%
-# Build all bar types for first trading day with recommended thresholds
+# 使用建议阈值为第一个交易日构造全部 bar 类型
 if trades is not None and len(trades) > 0:
     summary_date = trades["date"].unique().sort().head(1).item()
     summary_day = trades.filter(pl.col("date") == summary_date).drop("date")
@@ -1605,7 +1576,7 @@ if trades is not None and len(trades) > 0:
     print(f"Day: {summary_date}, Trades: {n_summary:,}, P[buy] = {buy_frac_summary:.3f}")
     print(f"  Usable (with side): {len(summary_usable):,} ({len(summary_usable) / n_summary:.1%})")
 
-    # Build bars with thresholds targeting ~400-500 bars/day
+    # 使用目标为每日约 400 至 500 根的阈值构造 bar
     summary_configs = [
         ("Time (1-min)", None, None),
         ("Tick (500)", "tick", 500),
@@ -1616,7 +1587,7 @@ if trades is not None and len(trades) > 0:
     summary_results = []
     for label, bt, thresh in summary_configs:
         if bt is None:
-            # Time bars
+            # 时间 Bar（Time Bar）
             bars = (
                 summary_day.group_by_dynamic("timestamp", every="1m")
                 .agg(
@@ -1637,13 +1608,13 @@ if trades is not None and len(trades) > 0:
         if s:
             summary_results.append({"label": label, **s})
 
-    # Volume Imbalance bars (use usable trades with known side)
+    # Volume Imbalance bar：只使用方向已知的有效成交
     vib_bars = build_bars_for_day(summary_usable, "imbalance", 500, alpha=0.001)
     vib_stats = compute_bar_statistics(vib_bars)
     if vib_stats:
         summary_results.append({"label": "Vol Imbalance", **vib_stats})
 
-    # Print summary table (Table 3.7 format)
+    # 按表 3.7 的格式打印汇总表
     print(f"\n{'Bar Type':<20} {'N Bars':>8} {'JB Stat':>12} {'Lag-1 AC':>10}")
     print("=" * 54)
     for row in summary_results:
@@ -1653,41 +1624,40 @@ if trades is not None and len(trades) > 0:
     print(f"\nTotal trades: {n_summary:,}, P[buy] = {buy_frac_summary:.3f}")
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 核心要点
 #
-# ### Multi-Day Calibration is Essential
+# ### 多日校准是必要条件
 #
-# ITCH provides single-day data, limiting calibration to one day's activity.
-# DataBento's multi-day MBO data enables robust threshold selection that
-# accounts for day-to-day variability.
+# ITCH 只提供单日数据，因此校准仅能基于一天的市场活动。DataBento 的多日 MBO 数据
+# 支持更稳健的阈值选择，并能纳入日间变化。
 #
-# ### Bar Type Selection Guide
+# ### Bar 类型选择指南
 #
-# | Goal | Recommended Bar | Reason |
-# |------|-----------------|--------|
-# | General ML features | Dollar bars | Value-weighted, stable |
-# | Information arrival | Imbalance bars | Adaptive to order flow |
-# | High-frequency signals | Tick bars | Normalize by activity |
-# | Familiar analysis | Time bars | Easy alignment |
+# | 目标 | 推荐 Bar | 原因 |
+# |------|----------|------|
+# | 通用机器学习特征 | Dollar bar | 价值加权、稳定 |
+# | 信息到达 | Imbalance bar | 适应订单流 |
+# | 高频信号 | Tick bar | 按市场活动标准化 |
+# | 常规分析 | Time bar | 易于对齐 |
 #
-# ### DataBento vs. ITCH for Bar Sampling
+# ### DataBento 与 ITCH 的 Bar 采样比较
 #
-# | Feature | DataBento | ITCH |
-# |---------|-----------|------|
-# | Multi-day data | [OK] 62+ days | [FAIL] Single day |
-# | Calibration | [OK] Robust | WARNING: Unstable |
-# | Aggressor side | [OK] Direct (~83%) | WARNING: Lee-Ready estimate |
-# | Imbalance bars | [OK] Ground truth | WARNING: Estimated |
+# | 特征 | DataBento | ITCH |
+# |------|-----------|------|
+# | 多日数据 | [OK] 62 天以上 | [FAIL] 单日 |
+# | 校准 | [OK] 稳健 | WARNING：不稳定 |
+# | 主动方方向 | [OK] 直接标签，约 83% | WARNING：Lee–Ready 估计 |
+# | Imbalance bar | [OK] ground truth | WARNING：估计值 |
 #
-# ### Next Steps
+# ### 后续内容
 #
-# 1. **OFI Analysis**: See `09_databento_mbo_analysis` for order flow imbalance
-# 2. **Lee-Ready Validation**: See `15_itch_lee_ready` for classification
-# 3. **ITCH Comparison**: See `14_itch_bar_sampling` for single-day analysis
-# 4. **Feature Engineering**: See Chapter 8 for bar-based ML features
+# 1. **OFI 分析**：参见 `09_databento_mbo_analysis` 的 order flow imbalance；
+# 2. **Lee–Ready 验证**：参见 `15_itch_lee_ready` 的分类方法；
+# 3. **ITCH 比较**：参见 `14_itch_bar_sampling` 的单日分析；
+# 4. **特征工程**：参见第 8 章的 bar 型机器学习特征。
 #
 # ---
 #
-# **References**:
-# - López de Prado (2018): "Advances in Financial Machine Learning" - Ch. 2
-# - DataBento Documentation: MBO Schema
+# **参考资料**：
+# - López de Prado（2018）：*Advances in Financial Machine Learning*，第 2 章；
+# - DataBento 文档：MBO Schema。

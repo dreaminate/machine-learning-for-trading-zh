@@ -14,28 +14,26 @@
 # ---
 
 # %% [markdown]
-# # Spectral and Wavelet Features
+# # 频谱与小波特征
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# This notebook demonstrates frequency-domain feature engineering:
-# wavelet decomposition for multi-resolution analysis, rolling FFT for
-# production spectral features, and Welch's method for robust power
-# spectral density estimation.
+# 本 notebook 介绍频域特征工程：使用小波分解进行多分辨率分析，使用滚动 FFT 构造
+# 生产级频谱特征，并使用 Welch 方法稳健估计功率谱密度。
 #
-# **Learning Objectives**:
-# - Decompose returns into frequency components via wavelets (research tool)
-# - Compute rolling FFT features: spectral energy, dominant frequency, entropy
-# - Estimate power spectral density with Welch's method
-# - Build a rolling spectral heatmap for time-frequency visualization
-# - Compute `low_freq_ratio` as a regime-sensitive feature
+# **学习目标**：
+# - 使用小波将收益率分解为不同频率成分，作为研究工具
+# - 计算滚动 FFT 特征：频谱能量、主导频率和熵
+# - 使用 Welch 方法估计功率谱密度
+# - 构造滚动频谱热力图，观察时频结构
+# - 计算对市场状态敏感的 `low_freq_ratio` 特征
 #
-# **Book Reference**: Chapter 9, Section 9.2 (Signal Transforms and Spectral Features)
+# **教材对应章节**：第 9 章第 9.2 节（信号变换与频谱特征）
 #
-# **Prerequisites**: `01_visual_diagnostics` for stationarity concepts.
+# **前置内容**：`01_visual_diagnostics` 中的平稳性概念。
 
 # %%
-"""Spectral and Wavelet Features — frequency-domain feature engineering."""
+"""频谱与小波特征：频域特征工程。"""
 
 import importlib
 import warnings
@@ -58,14 +56,14 @@ from data import load_etfs
 pywt = cast(Any, importlib.import_module("pywt"))
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产环境默认值；CI 通过 Papermill 注入覆盖参数
 START_DATE = "2015-01-01"
 END_DATE = "2024-12-31"
 
 # %% [markdown]
-# ## Load Data
+# ## 加载数据
 #
-# SPY returns provide a stationary signal suitable for spectral analysis.
+# SPY 收益率是一类适合频谱分析的平稳信号。
 
 # %%
 etfs = load_etfs(symbols=["SPY"])
@@ -87,26 +85,24 @@ print(f"SPY: {len(spy_pd):,} obs ({dates.min().date()} to {dates.max().date()})"
 # %% [markdown]
 # ---
 #
-# # Part 1: Wavelet Analysis (Offline Research Tool)
+# # 第一部分：小波分析（离线研究工具）
 #
-# Wavelets provide **multi-resolution analysis** — they reveal what time horizons
-# carry signal vs noise. This is an **analysis tool**, not a production feature
-# generator: standard DWT is non-causal (uses the entire series).
+# 小波能够进行**多分辨率分析**，用于识别不同时间尺度上信号与噪声的分布。标准 DWT
+# 会使用完整序列，因而不具备因果性；它适合分析，不应直接作为生产特征生成器。
 #
-# **Key insight**: Use wavelet analysis to understand scale relationships, then
-# translate those insights into simpler **causal proxies** (rolling averages,
-# filters).
+# **核心思路**：先用小波分析理解尺度关系，再将结论转换为更简单的**因果代理特征**，
+# 例如滚动均值与滤波器输出。
 
 # %% [markdown]
-# ### Wavelet Families for Financial Data
+# ### 适用于金融数据的小波族
 #
-# Different wavelet families offer different trade-offs:
+# 不同小波族的取舍如下：
 #
-# | Family | Key Property | Best For |
-# |--------|-------------|----------|
-# | `db6` (Daubechies 6) | Good time-frequency localization | General purpose |
-# | `sym6` (Symlet 6) | Near-symmetric, reduces phase distortion | Trend analysis |
-# | `coif3` (Coiflet 3) | Near-zero moments, good reconstruction | Feature design |
+# | 小波族 | 主要性质 | 适用场景 |
+# |--------|----------|----------|
+# | `db6`（Daubechies 6） | 时频局部化效果较好 | 通用分析 |
+# | `sym6`（Symlet 6） | 近似对称，可减小相位失真 | 趋势分析 |
+# | `coif3`（Coiflet 3） | 近零矩，重构效果较好 | 特征设计 |
 
 # %%
 families = pywt.families()
@@ -117,10 +113,9 @@ for name, wname in [("Daubechies-6", "db6"), ("Symlet-6", "sym6"), ("Coiflet-3",
     print(f"  {name:15s} ({wname}): filter length={w.dec_len}, vanishing moments={w.dec_len // 2}")
 
 # %% [markdown]
-# ### Multi-Resolution Decomposition
+# ### 多分辨率分解
 #
-# Decompose returns into approximation (trend) and detail (fluctuation)
-# components at increasing time scales.
+# 将收益率分解为不同时间尺度上的近似分量（趋势）和细节分量（波动）。
 
 
 # %%
@@ -129,18 +124,18 @@ def wavelet_decompose(
     wavelet: str = "db6",
     level: int = 5,
 ) -> dict[str, np.ndarray]:
-    """Decompose signal into approximation and detail components.
+    """将信号分解为近似分量和细节分量。
 
-    WARNING: Non-causal — uses entire series. For analysis only.
+    注意：该方法使用完整序列，不具备因果性，仅用于分析。
     """
     coeffs = pywt.wavedec(signal, wavelet, level=level)
     result = {}
 
-    # Approximation (lowest frequency / trend)
+    # 近似分量，即最低频率或趋势成分
     approx = pywt.upcoef("a", coeffs[0], wavelet, level=level, take=len(signal))
     result[f"A{level}"] = approx
 
-    # Details (higher frequencies)
+    # 细节分量，即较高频率成分
     for i, detail in enumerate(coeffs[1:], 1):
         d = pywt.upcoef("d", detail, wavelet, level=level - i + 1, take=len(signal))
         result[f"D{level - i + 1}"] = d
@@ -176,9 +171,9 @@ plt.suptitle("Wavelet Decomposition of SPY Returns (db6, 5 levels)", fontsize=14
 plt.show()
 
 # %% [markdown]
-# ### Scale Variance Analysis
+# ### 尺度方差分析
 #
-# Which time scales contain the most variance (and potentially signal)?
+# 哪些时间尺度包含最多方差，以及潜在的有效信号？
 
 # %%
 total_var = np.var(returns)
@@ -199,9 +194,9 @@ ax.invert_yaxis()
 plt.show()
 
 # %% [markdown]
-# ### Wavelet Family Comparison
+# ### 小波族比较
 #
-# Compare how db6, sym6, and coif3 decompose the same signal.
+# 比较 db6、sym6 与 coif3 对同一信号的分解结果。
 
 # %%
 fig, axes = plt.subplots(3, 2, figsize=(14, 9), sharex=True)
@@ -211,7 +206,7 @@ for row, (wname, label) in enumerate(
 ):
     dec = wavelet_decompose(returns, wavelet=wname, level=5)
 
-    # Show A5 (trend) and D1 (noise)
+    # 展示 A5 趋势分量与 D1 噪声分量
     axes[row, 0].plot(dates, dec["A5"], linewidth=0.8)
     axes[row, 0].set_title(f"{label}: A5 (Trend)")
 
@@ -222,47 +217,44 @@ plt.suptitle("Wavelet Family Comparison", fontsize=14, fontweight="bold")
 plt.show()
 
 # %% [markdown]
-# **Finding**: The three wavelet families produce nearly identical trend components
-# (A5) but differ in high-frequency detail (D1). Daubechies-6 (`db6`) is the
-# recommended default — it provides the best balance of time-frequency localization
-# for financial data. The choice of wavelet family matters far less than the choice
-# of decomposition level.
+# **结论**：三种小波族得到的趋势分量（A5）几乎一致，但高频细节（D1）存在差异。
+# Daubechies-6（`db6`）在金融数据的时频局部化之间取得较好平衡，可作为默认选择。
+# 与分解层级相比，小波族的具体选择通常影响较小。
 
 # %% [markdown]
-# ### Scale Insights → Causal Proxies
+# ### 从尺度分析到因果代理特征
 #
-# Production features must be causal. Translate wavelet scale insights into
-# rolling window features:
+# 生产特征必须满足因果性要求。可将小波尺度分析的结论转换为滚动窗口特征：
 #
-# | Wavelet Scale | Time Horizon | Causal Proxy |
-# |---------------|-------------|--------------|
-# | D1 | 2-4 days | 3-day rolling features |
-# | D2 | 4-8 days | 5-day rolling features |
-# | D3 | 8-16 days | 10-day rolling features |
-# | D4 | 16-32 days | 21-day rolling features |
-# | D5 | 32-64 days | 63-day rolling features |
-# | A5 | >64 days | 126-day rolling features |
+# | 小波尺度 | 时间范围 | 因果代理特征 |
+# |----------|----------|--------------|
+# | D1 | 2-4 日 | 3 日滚动特征 |
+# | D2 | 4-8 日 | 5 日滚动特征 |
+# | D3 | 8-16 日 | 10 日滚动特征 |
+# | D4 | 16-32 日 | 21 日滚动特征 |
+# | D5 | 32-64 日 | 63 日滚动特征 |
+# | A5 | 64 日以上 | 126 日滚动特征 |
 
 # %%
 scale_to_window = {"D1": 3, "D2": 5, "D3": 10, "D4": 21, "D5": 63, "A5": 126}
 
 proxy_results = {}
 for scale, window in scale_to_window.items():
-    # Rolling volatility as causal proxy for scale energy
+    # 使用滚动波动率作为尺度能量的因果代理
     vol = np.full(len(returns), np.nan)
     for t in range(window, len(returns)):
         vol[t] = np.std(returns[t - window : t])
     proxy_results[f"vol_{window}d"] = vol
 
-    # Compare with wavelet scale energy
+    # 与小波尺度能量比较
     wavelet_energy = np.abs(decomp[scale])
-    # Rolling mean of wavelet energy
+    # 小波能量的滚动均值
     wav_roll = np.full(len(returns), np.nan)
     for t in range(window, len(returns)):
         wav_roll[t] = np.mean(wavelet_energy[t - window : t])
     proxy_results[f"wav_energy_{scale}"] = wav_roll
 
-# Show correlation between causal proxy and wavelet energy
+# 计算因果代理特征与小波能量之间的相关系数
 proxy_corr_rows = []
 for scale, window in scale_to_window.items():
     vol = proxy_results[f"vol_{window}d"]
@@ -277,17 +269,15 @@ display(pd.DataFrame(proxy_corr_rows))
 # %% [markdown]
 # ---
 #
-# # Part 2: Rolling FFT Features (Production)
+# # 第二部分：滚动 FFT 特征（生产应用）
 #
-# Fourier analysis decomposes time series into frequency components, revealing
-# periodic structure invisible in the time domain. **Rolling FFT** provides
-# production-ready causal features.
+# Fourier 分析将时间序列分解为不同频率成分，可揭示时域中不易观察的周期结构。
+# **滚动 FFT** 能够构造满足因果性要求的生产级特征。
 
 # %% [markdown]
-# ### Rolling FFT Implementation
+# ### 滚动 FFT 实现
 #
-# For each rolling window, compute the FFT and extract features from the
-# power spectrum.
+# 在每个滚动窗口内计算 FFT，并从功率谱中提取特征。
 
 
 # %%
@@ -296,14 +286,14 @@ def rolling_fft_features(
     window: int = 63,
     target_periods: list[int] | None = None,
 ) -> dict[str, np.ndarray]:
-    """Compute spectral features using rolling FFT.
+    """使用滚动 FFT 计算频谱特征。
 
-    Features extracted:
-    - spectral_energy: Total power (excluding DC)
-    - dominant_period: Period of peak frequency (in samples)
-    - spectral_entropy: Entropy of normalized power spectrum
-    - low_freq_ratio: Fraction of energy below 1/21 cycles/sample
-    - energy at target periods: Power near specific calendar frequencies
+    提取的特征包括：
+    - spectral_energy：总功率，不含直流分量
+    - dominant_period：峰值频率对应的周期，以样本数计
+    - spectral_entropy：归一化功率谱的熵
+    - low_freq_ratio：低于 1/21 周期/样本的能量占比
+    - 目标周期能量：指定日历频率附近的功率
     """
     if target_periods is None:
         target_periods = [5, 21, 63]
@@ -319,7 +309,7 @@ def rolling_fft_features(
     for t in range(window, n):
         segment = signal[t - window : t]
 
-        # Detrend (remove mean)
+        # 去除趋势，即减去均值
         segment = segment - segment.mean()
 
         # FFT
@@ -327,28 +317,28 @@ def rolling_fft_features(
         power = np.abs(fft_vals) ** 2
         freqs = np.fft.rfftfreq(window)
 
-        # Total spectral energy (excluding DC)
+        # 总频谱能量，不含直流分量
         total_power = np.sum(power[1:])
         spectral_energy[t] = total_power
 
-        # Dominant period
+        # 主导周期
         if len(power) > 1 and total_power > 0:
             dom_idx = np.argmax(power[1:]) + 1
             if freqs[dom_idx] > 0:
                 dominant_period[t] = 1.0 / freqs[dom_idx]
 
-        # Spectral entropy
+        # 频谱熵
         if total_power > 0:
             p_norm = power[1:] / total_power
             p_norm = p_norm[p_norm > 0]
             spectral_entropy[t] = -np.sum(p_norm * np.log(p_norm))
 
-        # Low-frequency ratio: energy below 1/21 cycles/sample (monthly+)
+        # 低频占比：低于 1/21 周期/样本的能量，即月度及更长周期
         low_mask = (freqs > 0) & (freqs < 1.0 / 21)
         if low_mask.any() and total_power > 0:
             low_freq_ratio[t] = np.sum(power[low_mask]) / total_power
 
-        # Energy at target periods
+        # 目标周期附近的能量
         for tp in target_periods:
             target_freq = 1.0 / tp
             freq_idx = np.argmin(np.abs(freqs - target_freq))
@@ -411,10 +401,9 @@ plt.suptitle("Rolling FFT Spectral Features (63-Day Window)", fontsize=14, fontw
 plt.show()
 
 # %% [markdown]
-# ### Calendar-Cycle Detection
+# ### 日历周期识别
 #
-# Compare energy at weekly, monthly, and quarterly frequencies to detect
-# periodic patterns.
+# 比较周度、月度和季度频率上的能量，以识别周期性模式。
 
 # %%
 fig, ax = plt.subplots(figsize=(14, 4))
@@ -432,23 +421,21 @@ plt.show()
 # %% [markdown]
 # ---
 #
-# # Part 3: Welch's Method (Robust PSD Estimation)
+# # 第三部分：Welch 方法（稳健 PSD 估计）
 #
-# Welch's method averages periodograms over overlapping segments, reducing
-# variance at the cost of frequency resolution. It is more robust than a
-# single FFT for estimating the power spectral density (PSD).
+# Welch 方法对重叠区间的周期图取平均，以牺牲部分频率分辨率为代价降低估计方差。
+# 在估计功率谱密度（PSD）时，它通常比单次 FFT 更稳健。
 
 # %% [markdown]
-# ### Full-Sample PSD
+# ### 全样本 PSD
 #
-# Compute the PSD of the entire return series to identify persistent
-# periodicities.
+# 计算完整收益率序列的 PSD，识别持续存在的周期结构。
 
 # %%
-# Welch PSD of full return series
+# 完整收益率序列的 Welch PSD
 freqs_welch, psd_welch = welch(returns, fs=1.0, nperseg=128, noverlap=64)
 
-# Convert frequency to period for interpretability
+# 将频率转换为周期，便于解释
 periods_welch = np.where(freqs_welch > 0, 1.0 / freqs_welch, np.inf)
 
 fig, axes = plt.subplots(1, 2, figsize=(14, 5))
@@ -479,10 +466,9 @@ plt.suptitle("Welch PSD Estimation — SPY Returns", fontsize=14, fontweight="bo
 plt.show()
 
 # %% [markdown]
-# ### Rolling Welch PSD
+# ### 滚动 Welch PSD
 #
-# Compute Welch PSD in a rolling window to track how the spectral profile
-# changes over time.
+# 在滚动窗口内计算 Welch PSD，跟踪频谱轮廓随时间的变化。
 
 
 # %%
@@ -492,10 +478,10 @@ def rolling_welch_psd(
     step: int = 5,
     nperseg: int = 64,
 ) -> tuple[np.ndarray, Any, np.ndarray]:
-    """Compute rolling Welch PSD.
+    """计算滚动 Welch PSD。
 
-    Returns (time_indices, frequencies, psd_matrix) where psd_matrix
-    has shape (n_windows, n_freqs).
+    返回 (time_indices, frequencies, psd_matrix)，其中 psd_matrix 的形状为
+    (n_windows, n_freqs)。
     """
     n = len(signal)
     time_indices = []
@@ -517,22 +503,21 @@ def rolling_welch_psd(
 time_idx, freqs_w, psd_matrix = rolling_welch_psd(returns, window=252, step=5, nperseg=64)
 
 # %% [markdown]
-# ### Time-Frequency Heatmap
+# ### 时频热力图
 #
-# A spectrogram-like visualization showing how spectral energy shifts over
-# time. Bright regions indicate periods with concentrated energy at a
-# particular frequency.
+# 采用类似声谱图的形式展示频谱能量随时间的迁移。颜色较亮的区域表示能量集中在
+# 某一频率的时段。
 
 # %%
-# Convert to periods for y-axis, cap at 126 days
-period_mask = freqs_w > 1.0 / 126  # Only show periods up to 126 days
+# 将纵轴转换为周期，并截断至 126 日
+period_mask = freqs_w > 1.0 / 126  # 只显示不超过 126 日的周期
 freqs_plot = freqs_w[period_mask]
 periods_plot = 1.0 / freqs_plot
 psd_plot = psd_matrix[:, period_mask]
 
 fig, ax = plt.subplots(figsize=(14, 6))
 
-# Log-scale PSD for better visibility
+# 使用对数尺度 PSD，提高可读性
 log_psd = np.log10(psd_plot.T + 1e-15)
 
 im = ax.pcolormesh(
@@ -547,7 +532,7 @@ ax.set_ylabel("Period (trading days)")
 ax.set_title("Rolling Spectral Heatmap (Welch PSD)")
 ax.set_ylim(2, 126)
 
-# Mark calendar frequencies
+# 标记日历频率
 for period, label in [(5, "Weekly"), (21, "Monthly"), (63, "Quarterly")]:
     ax.axhline(period, color="cyan", linestyle="--", linewidth=0.8, alpha=0.7)
     ax.text(dates[time_idx[-1]], period * 1.05, label, fontsize=8, color="cyan", va="bottom")
@@ -559,15 +544,14 @@ plt.show()
 # %% [markdown]
 # ---
 #
-# # Part 4: Consolidated Feature Extraction
+# # 第四部分：统一提取特征
 #
-# Combine spectral features from FFT and Welch into a single feature table
-# suitable for downstream ML.
+# 将 FFT 与 Welch 方法得到的频谱特征汇总为一张特征表，供下游机器学习任务使用。
 
 # %% [markdown]
-# ### Multi-Window Spectral Features
+# ### 多窗口频谱特征
 #
-# Use multiple FFT window sizes to capture different frequency resolutions.
+# 使用多个 FFT 窗口长度，覆盖不同的频率分辨率。
 
 # %%
 windows = [21, 63, 126]
@@ -586,12 +570,12 @@ print(f"Feature table: {len(feature_df):,} rows x {len(feature_df.columns)} colu
 feature_df.tail(10)
 
 # %% [markdown]
-# ### Predictive Value of Spectral Features
+# ### 频谱特征的预测价值
 #
-# Compute information coefficient (rank correlation with forward returns).
+# 计算信息系数，即特征与未来收益率之间的秩相关系数。
 
 # %%
-# Add forward returns
+# 加入未来收益率
 fwd_5d = np.full(len(returns), np.nan)
 fwd_5d[:-5] = (prices[5:] - prices[:-5]) / prices[:-5]
 
@@ -613,30 +597,29 @@ ic_df = pd.DataFrame(ic_rows).sort_values("ic_5d_fwd", key=lambda s: s.abs(), as
 display(ic_df)
 
 # %% [markdown]
-# ## Feature Catalog: Spectral Features
+# ## 频谱特征目录
 #
-# | Feature | Source | Computation | Update |
-# |---------|--------|-------------|--------|
-# | `spectral_energy` | Rolling FFT | Total power (excl. DC) | Daily |
-# | `dominant_period` | Rolling FFT | Period of peak frequency | Daily |
-# | `spectral_entropy` | Rolling FFT | Normalized spectrum entropy | Daily |
-# | `low_freq_ratio` | Rolling FFT | Energy below 1/21 cycles/sample | Daily |
-# | `energy_period_5` | Rolling FFT | Power near weekly frequency | Daily |
-# | `energy_period_21` | Rolling FFT | Power near monthly frequency | Daily |
+# | 特征 | 来源 | 计算方式 | 更新频率 |
+# |------|------|----------|----------|
+# | `spectral_energy` | 滚动 FFT | 总功率，不含直流分量 | 每日 |
+# | `dominant_period` | 滚动 FFT | 峰值频率对应的周期 | 每日 |
+# | `spectral_entropy` | 滚动 FFT | 归一化频谱熵 | 每日 |
+# | `low_freq_ratio` | 滚动 FFT | 低于 1/21 周期/样本的能量 | 每日 |
+# | `energy_period_5` | 滚动 FFT | 周度频率附近的功率 | 每日 |
+# | `energy_period_21` | 滚动 FFT | 月度频率附近的功率 | 每日 |
 #
-# **Wavelet features** are for research only (non-causal). Translate scale
-# insights into rolling-window causal proxies.
+# **小波特征**不具备因果性，仅用于研究。实际建模时，应将尺度分析结论转换为滚动窗口
+# 因果代理特征。
 
 # %% [markdown]
-# ## ml4t-engineer: Spectral and Entropy Features
+# ## ml4t-engineer：频谱与熵特征
 #
-# The manual rolling FFT above requires ~30 lines of NumPy code per feature.
-# `ml4t-engineer` provides `fourier_features()` for spectral decomposition
-# and `rolling_entropy()` for information-theoretic features — both as
-# Polars expressions.
+# 上述手工滚动 FFT 每类特征约需 30 行 NumPy 代码。`ml4t-engineer` 提供用于频谱
+# 分解的 `fourier_features()`，以及用于构造信息论特征的 `rolling_entropy()`；
+# 两者均以 Polars 表达式形式返回。
 
 # %%
-# Load SPY for ml4t-engineer demonstration
+# 加载 SPY，演示 ml4t-engineer
 spy_ml4t = (
     etfs.filter(pl.col("symbol") == "SPY")
     .select(["timestamp", "close"])
@@ -645,11 +628,11 @@ spy_ml4t = (
     .drop_nulls()
 )
 
-# Fourier features capture periodic patterns
+# Fourier 特征用于刻画周期性模式
 fourier_exprs = fourier_features("close", n_components=5)
 spy_spectral = spy_ml4t.with_columns(**fourier_exprs)
 
-# Rolling entropy measures predictability
+# 滚动熵用于衡量可预测性
 spy_spectral = spy_spectral.with_columns(
     entropy=rolling_entropy("returns", window=50, n_bins=10),
 )
@@ -662,29 +645,23 @@ print("  High entropy = unpredictable (efficient market)")
 print("  Low entropy = patterned (potential signal)")
 
 # %% [markdown]
-# `fourier_features()` generates sin/cos pairs at different frequencies,
-# capturing periodic structure in the price series. `rolling_entropy()`
-# quantifies the predictability of returns using Shannon entropy — a
-# complement to spectral energy that works in the information domain.
+# `fourier_features()` 在不同频率上生成成对的正弦与余弦项，用于刻画价格序列中的
+# 周期结构。`rolling_entropy()` 使用 Shannon 熵衡量收益率的可预测性，是信息域中
+# 对频谱能量的补充。
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# 1. **Wavelets are analysis tools**: Multi-resolution decomposition reveals
-#    which time scales carry signal, but DWT is non-causal — translate
-#    insights into rolling window proxies for production
-# 2. **Rolling FFT provides production features**: `spectral_energy`,
-#    `dominant_period`, `spectral_entropy`, and `low_freq_ratio` are all
-#    causal and can update daily
-# 3. **Welch's method is more robust**: Averaging over overlapping segments
-#    reduces variance in PSD estimates; use for full-sample analysis and
-#    time-frequency heatmaps
-# 4. **`low_freq_ratio` is regime-sensitive**: High values indicate
-#    trend-dominated regimes; low values indicate noisy, mean-reverting
-#    markets — useful as a conditioning feature
-# 5. **Multiple window sizes capture different scales**: 21-day (short-term),
-#    63-day (medium), 126-day (long-term) windows provide complementary
-#    frequency resolution
+# 1. **小波属于分析工具**：多分辨率分解可以识别承载信号的时间尺度，但 DWT 不具备
+#    因果性；生产环境应将其结论转换为滚动窗口代理特征
+# 2. **滚动 FFT 可生成生产特征**：`spectral_energy`、`dominant_period`、
+#    `spectral_entropy` 与 `low_freq_ratio` 均满足因果性，可每日更新
+# 3. **Welch 方法更稳健**：对重叠区间取平均可降低 PSD 估计方差，适合全样本分析和
+#    时频热力图
+# 4. **`low_freq_ratio` 对市场状态敏感**：高值表示趋势成分占主导，低值表示市场噪声
+#    较强且更倾向均值回归，可用作条件特征
+# 5. **多窗口覆盖不同尺度**：21 日、63 日和 126 日窗口分别提供短期、中期与长期的
+#    互补频率分辨率
 #
-# **Next**: See `06_path_signatures` for path-based features and
-# `07_arima_features` for time-domain forecasting features.
+# **下一步**：`06_path_signatures` 介绍基于路径的特征，`07_arima_features` 介绍
+# 时域预测特征。

@@ -58,14 +58,12 @@ def main() -> None:
     from ml4t.data.etfs import ETFDataManager
 
     data_root = resolve_data_dir(args.data_path)
-    config_path = args.config.expanduser()  # honor --config ~/... like other helpers
+    config_path = args.config.expanduser()  # 与其他工具一致，支持 --config ~/... 写法
     manager = ETFDataManager.from_config(config_path)
-    # ETFDataManager.from_config() absolutizes storage_path against the repo
-    # directory, which ignores ML4T_DATA_PATH; passing that absolute path back
-    # through resolve_storage_path is a no-op (it preserves absolute paths). Read
-    # the raw (relative) config value and re-resolve under the selected data root
-    # so ETF data lands alongside every other dataset — $ML4T_DATA_PATH/etfs/market
-    # — the same pattern the crypto/fx downloaders use.
+    # ETFDataManager.from_config() 会以仓库目录为基准，将 storage_path 转为绝对路径，
+    # 因而绕过 ML4T_DATA_PATH；将该绝对路径再传给 resolve_storage_path 也不会改变结果。
+    # 这里读取配置中的原始相对路径，再以选定的数据根目录重新解析，使 ETF 数据与其他
+    # 数据集一同写入 $ML4T_DATA_PATH/etfs/market。crypto 与 FX 下载脚本采用相同做法。
     configured_storage = load_section(config_path, "etfs").get("storage_path")
     manager.config.storage_path = resolve_storage_path(data_root, configured_storage, "etfs")
 

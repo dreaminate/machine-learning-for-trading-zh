@@ -5,40 +5,40 @@ description = "ML4T 3rd Edition - Storage Benchmark (ARM64 compatible)"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 
-# ARM64-compatible benchmark environment
-# Excludes ArcticDB (no Linux ARM64 wheels on PyPI)
-# For ArcticDB benchmarks, use benchmark-full on x86 systems
+# 兼容 ARM64 的 benchmark 环境
+# 不包含 ArcticDB，因为 PyPI 不提供 Linux ARM64 wheel
+# 如需测试 ArcticDB，请在 x86 系统上使用 benchmark-full
 
 dependencies = [
-    # Core data processing
+    # 核心数据处理
     "numpy>=1.26",
     "polars>=1.0",
     "pandas>=2.2",
 
-    # Visualization
+    # 可视化
     "plotly>=5.20",
     "kaleido>=0.2,<1.0",
     "matplotlib>=3.8",
 
-    # Jupyter
+    # Jupyter 环境
     "jupyter>=1.0",
     "notebook>=7.0",
     "jupyterlab>=4.1",
     "anywidget>=0.9",
 
-    # File-based storage (ARM64 compatible)
+    # 文件存储（兼容 ARM64）
     "pyarrow>=15.0",
     "duckdb>=1.0",
     "tables>=3.9",       # HDF5/PyTables
 
-    # Database clients (ARM64 compatible)
+    # 数据库客户端（兼容 ARM64）
     "clickhouse-connect>=0.7",
     "psycopg[binary]>=3.1",
     "psycopg2-binary>=2.9",
     "influxdb-client>=1.45",
     "questdb>=2.0",
 
-    # Utilities
+    # 工具库
     "python-dotenv>=1.0",
     "tqdm>=4.66",
 ]

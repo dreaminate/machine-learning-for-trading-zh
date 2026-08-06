@@ -1,6 +1,6 @@
-"""Reader-facing API for exploring backtest results from the registry.
+"""面向读者的 registry 回测结果探索 API。
 
-Usage::
+用法::
 
     from case_studies.utils.backtest_explorer import BacktestExplorer
 
@@ -26,12 +26,12 @@ import polars as pl
 from case_studies.utils.backtest_presets import cost_view, strategy_view
 from case_studies.utils.notebook_contracts import excluded_family_sql, filter_active_model_rows
 
-# Sentinel distinguishing "no filter" from "match exit_at_max_days IS NULL".
+# Sentinel，用于区分“不筛选”和“匹配 exit_at_max_days IS NULL”。
 _UNSET = object()
 
-# Canonical schema for BacktestExplorer.best() output. Used to construct
-# schema-stable empty DataFrames so downstream `.select("source", ...)`
-# surfaces "(no matching rows)" instead of a cryptic ColumnNotFoundError.
+# BacktestExplorer.best() 输出的 canonical schema。用于构建 schema 稳定的空
+# DataFrame，使下游 `.select("source", ...)` 显示“无匹配记录”，而不是抛出晦涩的
+# ColumnNotFoundError。
 _BEST_SCHEMA: dict[str, pl.DataType] = {
     "backtest_hash": pl.Utf8,
     "prediction_hash": pl.Utf8,
@@ -51,13 +51,13 @@ _BEST_SCHEMA: dict[str, pl.DataType] = {
 }
 
 # ---------------------------------------------------------------------------
-# Result containers
+# 结果容器。
 # ---------------------------------------------------------------------------
 
 
 @dataclass
 class BacktestDetail:
-    """Full detail for a single backtest run."""
+    """单次回测运行的完整详情。"""
 
     backtest_hash: str
     prediction_hash: str
@@ -71,39 +71,35 @@ class BacktestDetail:
 
 
 # ---------------------------------------------------------------------------
-# Spec-string parsing helpers
+# Spec 字符串解析辅助函数。
 # ---------------------------------------------------------------------------
 
 
 def _parse_spec(spec_str: str | None) -> dict | None:
-    """Return the parsed JSON spec as a dict, or None if not parseable.
+    """将 JSON spec 解析为字典；无法解析时返回 None。
 
-    Failure modes that return None:
+    以下情况返回 None：
       1. ``spec_str is None`` (NULL in the registry)
-      2. ``spec_str == ""`` (empty string)
-      3. ``spec_str`` is malformed JSON (truncated writes)
-      4. The parsed value is not a dict (e.g. ``"42"`` → int, ``"null"``
-         → None, ``"[1, 2]"`` → list) — callers that feed this into
-         ``strategy_view`` or ``cost_view`` rely on dict-shaped input
+      2. ``spec_str == ""``（空字符串）
+      3. ``spec_str`` 是格式错误的 JSON，例如写入被截断
+      4. 解析结果不是字典，例如 ``"42"`` → int、``"null"`` → None、
+         ``"[1, 2]"`` → list；传给 ``strategy_view`` 或 ``cost_view`` 的调用方
+         依赖字典形状输入
 
-    Callers that don't care about distinguishing "not parseable" from
-    "empty dict" can write ``_parse_spec(s) or {}`` to get a
-    guaranteed-dict. Callers that DO need to distinguish (e.g.
-    ``compare_allocators`` which returns "unknown" for unparseable
-    rows and "equal_weight" for a successfully-parsed spec missing
-    the allocation method) check ``is None`` explicitly.
+    不需要区分“无法解析”和“空字典”的调用方，可以使用 ``_parse_spec(s) or {}``
+    保证得到字典。确实需要区分的调用方应显式检查 ``is None``。例如
+    ``compare_allocators`` 对无法解析的行返回 "unknown"；若 spec 成功解析但缺少
+    allocation method，则返回 "equal_weight"。
 
-    Replaces five copies of the same parse-and-default pattern.
+    本函数替代五处重复的解析与默认值处理逻辑。
     """
     if not spec_str:
         return None
-    # Note: only catching JSONDecodeError here, not TypeError. The
-    # original sites caught both defensively, but json.loads only raises
-    # TypeError on non-string input, which the ``if not spec_str`` guard
-    # plus the str|None type annotation make unreachable from well-typed
-    # callers. The ``(A, B)`` tuple form is also what ruff 0.15 on a
-    # py314 target rewrites to the Python-2-style comma form, which then
-    # fails on Python 3.12 CI.
+    # 这里只捕获 JSONDecodeError，不捕获 TypeError。旧代码防御性地同时捕获两者，
+    # 但 json.loads 只会对非字符串输入抛出 TypeError；``if not spec_str`` 守卫加上
+    # str|None 类型标注，使类型正确的调用方不可能触发该异常。ruff 0.15 在 py314
+    # target 下还会把 ``(A, B)`` tuple 形式改写为 Python 2 风格逗号形式，
+    # 导致 Python 3.12 CI 失败。
     try:
         value = json.loads(spec_str)
     except json.JSONDecodeError:
@@ -112,14 +108,14 @@ def _parse_spec(spec_str: str | None) -> dict | None:
 
 
 # ---------------------------------------------------------------------------
-# Explorer
+# Explorer。
 # ---------------------------------------------------------------------------
 
 
 class BacktestExplorer:
-    """High-level reader API for querying backtest results.
+    """查询回测结果的高层读取 API。
 
-    All data is read from ``registry.db`` — no JSON files needed.
+    全部数据从 ``registry.db`` 读取，不需要 JSON 文件。
     """
 
     def __init__(self, case_study: str, *, case_dir: Path | None = None):
@@ -131,7 +127,7 @@ class BacktestExplorer:
         if not self._db_path.exists():
             raise FileNotFoundError(f"No registry.db found for '{case_study}' at {self._db_path}")
 
-    # -- helpers --
+    # 辅助函数。
 
     def _query(self, sql: str, params: tuple = ()) -> pl.DataFrame:
         db = sqlite3.connect(str(self._db_path))
@@ -151,16 +147,16 @@ class BacktestExplorer:
         return filter_active_model_rows(df, self.case_study)
 
     # -----------------------------------------------------------------
-    # summary: what has been run?
+    # summary：已运行哪些回测？
     # -----------------------------------------------------------------
 
     def summary(self) -> dict[str, int]:
-        """Count of backtest runs by stage.
+        """统计各阶段的回测运行数量。
 
-        Returns
-        -------
+        返回
+        ----
         dict[str, int]
-            e.g. {"signal": 3336, "allocation": 329, ...}
+            例如 {"signal": 3336, "allocation": 329, ...}。
         """
         df = self._query(
             "SELECT stage, COUNT(*) AS n FROM backtest_runs GROUP BY stage ORDER BY n DESC"
@@ -170,7 +166,7 @@ class BacktestExplorer:
         return dict(zip(df["stage"].to_list(), df["n"].to_list(), strict=False))
 
     # -----------------------------------------------------------------
-    # best: top backtests at a stage
+    # best：指定阶段的最佳回测。
     # -----------------------------------------------------------------
 
     def best(
@@ -180,14 +176,14 @@ class BacktestExplorer:
         top_n: int = 10,
         metric: str = "sharpe",
     ) -> pl.DataFrame:
-        """Top-N backtests at a given stage, ranked by ``metric``.
+        """按 ``metric`` 排序，返回指定阶段的 Top-N 回测。
 
-        Returns
-        -------
+        返回
+        ----
         pl.DataFrame
-            Columns: backtest_hash, prediction_hash, source, family,
+            列包括：backtest_hash, prediction_hash, source, family,
             config_name, label, signal_method, sharpe, cagr, max_drawdown,
-            total_return, volatility, ic_mean
+            total_return, volatility, ic_mean。
         """
         df = self._query(
             f"""
@@ -226,23 +222,21 @@ class BacktestExplorer:
         if df.is_empty():
             return pl.DataFrame(schema=_BEST_SCHEMA)
 
-        # Build source and extract signal_method from spec
+        # 构建 source，并从 spec 提取 signal_method。
         df = df.with_columns(
             (
                 pl.col("family") + pl.lit("/") + pl.col("config_name").fill_null(pl.lit("default"))
             ).alias("source"),
         )
 
-        # Extract signal_method, universe_filter, exit_at_max_days from spec_json.
-        # The (universe_filter, exit_at_max_days) pair identifies the execution
-        # regime in the O'Donovan-Yu (2025) cost-mitigation cascade for
-        # sp500_options:
-        #   - Rung-1 (naive round-trip): universe_filter="full",  exit_at_max_days=10
-        #   - Rung-2 (HTM, full):        universe_filter="full",  exit_at_max_days=None
-        #   - Rung-3 (HTM, liquid q20):  universe_filter="liquid", exit_at_max_days=None
-        # Both Rung-1 and Rung-2 carry universe_filter="full"; pinning the
-        # chapter-wide rank-1 to the HTM baseline therefore needs both fields.
-        # Other case studies default to ("full", None) and are unaffected.
+        # 从 spec_json 提取 signal_method、universe_filter、exit_at_max_days。
+        # `(universe_filter, exit_at_max_days)` 对用于识别 sp500_options 的
+        # O'Donovan-Yu（2025）成本缓解级联执行层级：
+        #   - 第 1 层（朴素 round-trip）：universe_filter="full", exit_at_max_days=10
+        #   - 第 2 层（HTM，完整范围）：universe_filter="full", exit_at_max_days=None
+        #   - 第 3 层（HTM，流动性 q20）：universe_filter="liquid", exit_at_max_days=None
+        # 第 1、2 层的 universe_filter 都是 "full"，因此若要把全章 rank-1 固定到
+        # HTM 基线，必须同时使用两个字段。其他案例默认 ("full", None)，不受影响。
         parsed = [_parse_spec(s) or {} for s in df["spec_json"].to_list()]
         methods = [strategy_view(sp).get("signal", {}).get("method", "") for sp in parsed]
         universe_filters = [
@@ -277,17 +271,17 @@ class BacktestExplorer:
         )
 
     # -----------------------------------------------------------------
-    # compare_families: model family comparison at a stage
+    # compare_families：比较指定阶段的模型族。
     # -----------------------------------------------------------------
 
     def compare_families(self, stage: str = "signal") -> pl.DataFrame:
-        """Compare model families by backtest Sharpe at a given stage.
+        """按回测 Sharpe 比较指定阶段的模型族。
 
-        Returns
-        -------
+        返回
+        ----
         pl.DataFrame
-            Columns: family, n, sharpe_median, sharpe_max, sharpe_q75,
-            pct_positive
+            列包括：family, n, sharpe_median, sharpe_max, sharpe_q75,
+            pct_positive。
         """
         df = self._query(
             f"""
@@ -325,7 +319,7 @@ class BacktestExplorer:
         )
 
     # -----------------------------------------------------------------
-    # compare_allocators: allocation method comparison
+    # compare_allocators：比较资产配置方法。
     # -----------------------------------------------------------------
 
     def compare_allocators(
@@ -334,26 +328,24 @@ class BacktestExplorer:
         prediction_hash: str | None = None,
         stages: tuple[str, ...] = ("allocation",),
     ) -> pl.DataFrame:
-        """Compare allocation methods from the allocation stage.
+        """比较 allocation 阶段的资产配置方法。
 
-        Parameters
-        ----------
+        参数
+        ----
         prediction_hash : str, optional
-            If provided, restrict the comparison to backtests carrying this
-            prediction_hash (full or prefix match). Used by Ch20 to align the
-            allocator-heatmap pool to the spine rank-1 carrier so Figure 20.7
-            and Table 20.6 read off the same prediction.
+            可选。传入后，只比较携带该 prediction_hash 的回测，支持完整或前缀匹配。
+            第 20 章用它将 allocator heatmap 样本池对齐到 spine rank-1 carrier，
+            使图 20.7 与表 20.6 使用同一预测。
         stages : tuple of str, default ``("allocation",)``
-            Which backtest stages to include. Ch20 Figure 20.14 / Table 20.6
-            isolate the allocator layer and read off ``"allocation"`` only; the
-            risk overlay (ch19) is a downstream layer covered in §20.7, so
-            folding it in here would credit the allocator with the overlay's
-            work. Pass ``"risk_overlay"`` explicitly only for cross-stage views.
+            待包含的回测阶段。第 20 章图 20.14 / 表 20.6 单独考察 allocator 层，
+            因此只读取 ``"allocation"``。第 19 章风险覆盖属于下游层，在第 20.7 节
+            另行讨论；若在这里合并，会把风险覆盖的贡献误计给 allocator。
+            仅在跨阶段视图中显式传入 ``"risk_overlay"``。
 
-        Returns
-        -------
+        返回
+        ----
         pl.DataFrame
-            Columns: allocator, n, avg_sharpe, best_sharpe, avg_max_dd
+            列包括：allocator, n, avg_sharpe, best_sharpe, avg_max_dd。
         """
         if not stages:
             return pl.DataFrame()
@@ -381,12 +373,10 @@ class BacktestExplorer:
         if df.is_empty():
             return df
 
-        # Extract allocator from spec_json. Unparseable spec → "unknown";
-        # missing allocation key → "unknown" so risk_overlay rows whose
-        # spec carries only the risk overlay (no explicit allocator) are
-        # not silently bucketed under equal_weight (Ch20 Figure 20.7 / Table
-        # 20.6 pin allocator-method semantics to the spec, not to an engine
-        # default).
+        # 从 spec_json 提取 allocator。无法解析的 spec 记为 "unknown"；缺少 allocation
+        # 键也记为 "unknown"。这样，spec 只包含风险覆盖而未显式声明 allocator 的
+        # risk_overlay 记录，不会被静默归入 equal_weight。第 20 章图 20.7 / 表 20.6
+        # 以 spec 而非 engine 默认值定义 allocator 方法语义。
         def _allocator_from(s: str | None) -> str:
             spec = _parse_spec(s)
             if spec is None:
@@ -412,22 +402,22 @@ class BacktestExplorer:
         )
 
     # -----------------------------------------------------------------
-    # inspect: full detail for one backtest
+    # inspect：查看单次回测的完整详情。
     # -----------------------------------------------------------------
 
     def inspect(self, backtest_hash: str) -> BacktestDetail:
-        """Load full details for a single backtest run.
+        """加载单次回测运行的完整详情。
 
-        Parameters
-        ----------
+        参数
+        ----
         backtest_hash : str
-            Full or prefix of the backtest hash.
+            回测 hash 的完整值或前缀。
 
-        Returns
-        -------
+        返回
+        ----
         BacktestDetail
         """
-        # Support prefix matching
+        # 支持前缀匹配。
         df = self._query(
             """
             SELECT
@@ -451,7 +441,7 @@ class BacktestExplorer:
         row = df.row(0, named=True)
         b_hash = row["backtest_hash"]
 
-        # Load metrics (wide format — each column is a metric)
+        # 加载宽表格式指标，每列对应一项指标。
         metrics_df = self._query(
             "SELECT * FROM backtest_metrics WHERE backtest_hash = ?",
             (b_hash,),
@@ -465,7 +455,7 @@ class BacktestExplorer:
                 if k not in ("backtest_hash", "computed_at") and v is not None
             }
 
-        # Parse spec
+        # 解析 spec。
         spec = {}
         if row["spec_json"]:
             import contextlib
@@ -473,7 +463,7 @@ class BacktestExplorer:
             with contextlib.suppress(json.JSONDecodeError, TypeError):
                 spec = json.loads(row["spec_json"])
 
-        # File paths
+        # 文件路径。
         bt_dir = self._backtest_dir(b_hash)
         returns_path = bt_dir / "daily_returns.parquet"
         trades_path = bt_dir / "trades.parquet"
@@ -497,7 +487,7 @@ class BacktestExplorer:
         )
 
     # -----------------------------------------------------------------
-    # progression: Sharpe across stages for a prediction
+    # progression：查看同一预测在各阶段的 Sharpe。
     # -----------------------------------------------------------------
 
     def progression(
@@ -507,35 +497,30 @@ class BacktestExplorer:
         universe_filter: str | None | object = _UNSET,
         exit_at_max_days: int | None | object = _UNSET,
     ) -> pl.DataFrame:
-        """Show Sharpe progression across stages for a given prediction.
+        """展示指定预测的 Sharpe 如何随 pipeline 阶段变化。
 
-        Finds the best backtest at each stage for this prediction hash
-        and shows how performance changes as allocation, costs, and risk
-        overlays are added.
+        查找该 prediction hash 在各阶段的最佳回测，并展示依次加入资产配置、成本和
+        风险覆盖后，表现如何变化。
 
-        Parameters
-        ----------
+        参数
+        ----
         prediction_hash : str
-            Prediction set to trace through the pipeline.
+            待沿 pipeline 追踪的预测集。
         universe_filter : str, None, or _UNSET, optional
-            If set to a string, restrict to backtests whose
-            ``strategy.signal.universe_filter`` matches (defaulting null
-            spec entries to ``"full"`` so case studies without an explicit
-            universe_filter still match). If left at ``_UNSET`` (default),
-            no filter is applied. Used to scope sp500_options to its full
-            vs. liquid execution regime.
+            可选。设为字符串时，只保留 ``strategy.signal.universe_filter`` 匹配的回测；
+            spec 中空值默认视为 ``"full"``，使未显式配置 universe_filter 的案例仍可匹配。
+            保持默认 ``_UNSET`` 时不筛选。用于区分 sp500_options 的完整范围与
+            流动性执行状态。
         exit_at_max_days : int, None, or _UNSET, optional
-            If set to ``None`` explicitly, restrict to backtests whose
-            spec has no ``exit_at_max_days`` set (HTM regime). If set to
-            an integer, match exactly. If left at ``_UNSET`` (default),
-            no filter is applied. Together with ``universe_filter`` this
-            pins sp500_options to a specific cascade rung across all
-            stages, not just the signal stage.
+            可选。显式设为 ``None`` 时，只保留 spec 未设置 ``exit_at_max_days`` 的回测，
+            即 HTM 状态；设为整数时精确匹配；保持默认 ``_UNSET`` 时不筛选。
+            它与 ``universe_filter`` 配合，可在全部阶段将 sp500_options 固定到
+            特定级联层级，而不仅是信号阶段。
 
-        Returns
-        -------
+        返回
+        ----
         pl.DataFrame
-            Columns: stage, sharpe, cagr, max_drawdown, backtest_hash
+            列包括：stage, sharpe, cagr, max_drawdown, backtest_hash。
         """
         clauses = [
             "b.prediction_hash = ?",
@@ -578,11 +563,11 @@ class BacktestExplorer:
         if df.is_empty():
             return df
 
-        # Take best Sharpe per stage
+        # 每个阶段保留 Sharpe 最佳结果。
         stage_order = {"signal": 0, "allocation": 1, "cost_sensitivity": 2, "risk_overlay": 3}
         best_per_stage = df.sort("sharpe", descending=True).group_by("stage").first()
 
-        # Sort by pipeline order
+        # 按 pipeline 顺序排序。
         return (
             best_per_stage.with_columns(
                 pl.col("stage").replace_strict(stage_order, default=99).alias("_order")
@@ -592,7 +577,7 @@ class BacktestExplorer:
         )
 
     # -----------------------------------------------------------------
-    # deflated_sharpe: DSR from registry data
+    # deflated_sharpe：根据 registry 数据计算 DSR。
     # -----------------------------------------------------------------
 
     def deflated_sharpe(
@@ -602,30 +587,26 @@ class BacktestExplorer:
         top_n: int = 20,
         periods_per_year: int = 252,
     ) -> pl.DataFrame:
-        """Per-variant Sharpe with selection-bias DSR for family leaders.
+        """返回逐变体 Sharpe，并为模型族领先者提供选择偏差 DSR。
 
-        Per-variant PSR (single-strategy probability of skill, no
-        multiple-testing correction) is computed on the fly from
-        ``daily_returns.parquet``.
+        逐变体 PSR，即单策略 skill 概率且不做多重检验校正，根据
+        ``daily_returns.parquet`` 即时计算。
 
-        Selection-bias DSR / RAS / Reality Check / PBO come from the
-        persisted ``cohort_metrics`` table (cohort_type='family',
-        leader_hash=backtest_hash). Backward-compatible columns
-        ``deflated_sharpe``, ``expected_max_sharpe``, ``dsr_pvalue``,
-        ``significant`` carry the **effective-rank (ER) DSR** — the
-        library maintainer's recommended default. ``dsr_mp`` and
-        ``dsr_raw`` are surfaced alongside for sensitivity. Rows that
-        are not the family leader for their ``(stage, label, family)``
-        have NULL selection-bias columns.
+        选择偏差 DSR / RAS / Reality Check / PBO 来自持久化的 ``cohort_metrics`` 表，
+        条件为 cohort_type='family'、leader_hash=backtest_hash。为保持向后兼容，
+        ``deflated_sharpe``、``expected_max_sharpe``、``dsr_pvalue``、
+        ``significant`` 列承载 **effective-rank（ER）DSR**，这是库维护者建议的默认值。
+        同时提供 ``dsr_mp`` 和 ``dsr_raw`` 供敏感性分析。若某行不是对应
+        ``(stage, label, family)`` 的模型族领先者，其选择偏差列为 NULL。
 
-        Returns
-        -------
+        返回
+        ----
         pl.DataFrame
-            Columns: source, sharpe, psr_pvalue, deflated_sharpe,
+            列包括：source, sharpe, psr_pvalue, deflated_sharpe,
             expected_max_sharpe, dsr_pvalue, significant, is_best,
             dsr_mp, dsr_mp_pvalue, dsr_raw, dsr_raw_pvalue, k_variants,
             n_trials_effective_er, n_trials_effective_mp, ras_leader,
-            ras_pvalue, reality_check_pvalue, pbo, family, label.
+            ras_pvalue, reality_check_pvalue, pbo, family, label。
         """
         from ml4t.diagnostic.evaluation.stats import deflated_sharpe_ratio
 
@@ -723,31 +704,28 @@ class BacktestExplorer:
         return pl.DataFrame(rows).sort("sharpe", descending=True, nulls_last=True)
 
     # -----------------------------------------------------------------
-    # cost_sensitivity: breakeven analysis from registry
+    # cost_sensitivity：根据 registry 进行盈亏平衡分析。
     # -----------------------------------------------------------------
 
     def cost_sensitivity(self, *, prediction_hash: str | None = None) -> pl.DataFrame:
-        """Load cost sensitivity results from the cost_sensitivity stage.
+        """加载 cost_sensitivity 阶段的成本敏感性结果。
 
-        Only the bps (``commission.model='percentage'``) regime is returned;
-        per-share rows have ``commission.rate=0`` and ``slippage.rate=0`` so
-        their derived ``cost_bps`` is mechanically 0 and would otherwise pile
-        up on the bps-axis origin. Notebooks rendering both regimes must
-        query the registry directly (see ``etfs/16_costs.py::load_cost_rows``
-        for the pattern).
+        只返回 bps 状态，即 ``commission.model='percentage'``。按股成本记录的
+        ``commission.rate=0`` 且 ``slippage.rate=0``，因此推导出的 ``cost_bps``
+        会机械性等于 0，并全部堆积在 bps 轴原点。需要同时绘制两种状态的 notebooks
+        必须直接查询 registry，示例见 ``etfs/16_costs.py::load_cost_rows``。
 
-        Parameters
-        ----------
+        参数
+        ----
         prediction_hash : str, optional
-            When provided, restrict to cost rows on this prediction. Case
-            studies with a pinned carrier (e.g. nasdaq's cost-feasible
-            ensemble) must scope to the carrier so the full-universe
-            cost-defeat demonstration rows do not pool into the headline.
+            可选。传入后，只保留该预测对应的成本记录。对固定 carrier 的案例，
+            例如 nasdaq 的 cost-feasible ensemble，必须限定 carrier，避免完整投资范围的
+            成本失败演示记录混入主要结果。
 
-        Returns
-        -------
+        返回
+        ----
         pl.DataFrame
-            Columns: cost_bps, sharpe, max_drawdown, allocator
+            列包括：cost_bps, sharpe, max_drawdown, allocator。
         """
         pred_clause = "" if prediction_hash is None else " AND b.prediction_hash = ?"
         params = () if prediction_hash is None else (prediction_hash,)
@@ -773,7 +751,7 @@ class BacktestExplorer:
         if df.is_empty():
             return df
 
-        # Extract cost_bps and allocator from spec
+        # 从 spec 提取 cost_bps 与 allocator。
         rows = []
         for spec_str, sharpe, max_dd in zip(
             df["spec_json"].to_list(),
@@ -797,25 +775,24 @@ class BacktestExplorer:
         return pl.DataFrame(rows).sort("cost_bps")
 
     # -----------------------------------------------------------------
-    # risk_impact: risk overlay comparison from registry
+    # risk_impact：根据 registry 比较风险覆盖效果。
     # -----------------------------------------------------------------
 
     def risk_impact(self, *, prediction_hash: str | None = None) -> pl.DataFrame:
-        """Load risk overlay results and compute impact vs baseline.
+        """加载风险覆盖结果，并计算其相对于基线的影响。
 
-        Parameters
-        ----------
+        参数
+        ----
         prediction_hash : str, optional
-            When provided, restrict to risk-overlay rows on this prediction.
-            Case studies with a pinned carrier (e.g. nasdaq's cost-feasible
-            ensemble) must scope to the carrier so the full-universe overlay
-            demonstration rows do not pool into the headline.
+            可选。传入后，只保留该预测对应的风险覆盖记录。对固定 carrier 的案例，
+            例如 nasdaq 的 cost-feasible ensemble，必须限定 carrier，避免完整投资范围的
+            风险覆盖演示记录混入主要结果。
 
-        Returns
-        -------
+        返回
+        ----
         pl.DataFrame
-            Columns: risk_name, risk_type, sharpe, max_drawdown,
-            num_trades, baseline_sharpe, sharpe_delta
+            列包括：risk_name, risk_type, sharpe, max_drawdown,
+            num_trades, baseline_sharpe, sharpe_delta。
         """
         pred_clause = "" if prediction_hash is None else " AND b.prediction_hash = ?"
         pred_params = () if prediction_hash is None else (prediction_hash,)
@@ -858,7 +835,7 @@ class BacktestExplorer:
             risk = strategy_view(spec).get("risk", {})
             risk_name = risk.get("name", "unknown")
 
-            # Determine risk type
+            # 判断风险类型。
             pos_rules = risk.get("position_rules", [])
             port_limits = risk.get("portfolio_limits", [])
             if risk_name == "baseline":
@@ -882,14 +859,12 @@ class BacktestExplorer:
 
         result = pl.DataFrame(rows)
 
-        # Compute baseline: the no-overlay Sharpe the overlays are measured
-        # against. Registry-wide (unpinned) this is the best allocation-stage
-        # Sharpe — the normal pipeline where overlays sit on an allocator. When
-        # the comparison is pinned to a carrier prediction (e.g. nasdaq's
-        # signal-stage slot ensemble, which has no allocation stage), the
-        # baseline is the carrier's own no-overlay Sharpe over its signal and
-        # allocation rows; the registry-wide allocation max would otherwise
-        # return an unrelated full-universe strategy.
+        # 计算基线：风险覆盖效果相对于未覆盖 Sharpe 衡量。未固定 carrier、使用整个
+        # registry 时，基线是 allocation 阶段最佳 Sharpe，这是风险覆盖位于 allocator
+        # 下游的常规 pipeline。若比较固定到某个 carrier 预测，例如没有 allocation
+        # 阶段的 nasdaq 信号阶段 slot ensemble，则基线应是该 carrier 在 signal 和
+        # allocation 记录中的自身未覆盖 Sharpe；否则 registry 全局 allocation 最大值
+        # 会返回无关的完整投资范围策略。
         baseline_stage_clause = (
             "b.stage = 'allocation'"
             if prediction_hash is None
@@ -928,22 +903,22 @@ class BacktestExplorer:
         return result.sort("sharpe", descending=True)
 
     # -----------------------------------------------------------------
-    # fold_performance: per-fold backtest metrics
+    # fold_performance：逐 fold 回测指标。
     # -----------------------------------------------------------------
 
     def fold_performance(self, backtest_hash: str) -> pl.DataFrame:
-        """Per-fold backtest metrics (Sharpe, max_dd, etc.) for one backtest.
+        """返回单次回测的逐 fold 指标，例如 Sharpe、max_dd。
 
-        Parameters
-        ----------
+        参数
+        ----
         backtest_hash : str
-            Full or prefix of the backtest hash.
+            回测 hash 的完整值或前缀。
 
-        Returns
-        -------
+        返回
+        ----
         pl.DataFrame
-            Columns: fold_id, sharpe, cagr, max_drawdown, volatility,
-            total_return, n_days, ...
+            列包括：fold_id, sharpe, cagr, max_drawdown, volatility,
+            total_return, n_days, ...。
         """
         df = self._query(
             """
@@ -957,14 +932,14 @@ class BacktestExplorer:
         if df.is_empty():
             return df
 
-        # Drop internal columns, already in wide format
+        # 当前已经是宽表格式，删除内部字段。
         drop_cols = [c for c in ["backtest_hash", "computed_at"] if c in df.columns]
         if drop_cols:
             df = df.drop(drop_cols)
         return df.sort("fold_id")
 
     # -----------------------------------------------------------------
-    # ic_sharpe_scatter: IC vs backtest Sharpe per fold
+    # ic_sharpe_scatter：逐 fold 比较 IC 与回测 Sharpe。
     # -----------------------------------------------------------------
 
     def ic_sharpe_scatter(
@@ -973,25 +948,24 @@ class BacktestExplorer:
         *,
         top_n: int = 10,
     ) -> pl.DataFrame:
-        """Join prediction IC per fold with backtest Sharpe per fold.
+        """连接逐 fold 预测 IC 与逐 fold 回测 Sharpe。
 
-        This enables the empirical fundamental law test: plotting IC
-        against realized Sharpe at the fold level to see whether
-        better predictions produce better portfolio returns.
+        该结果支持对 fundamental law 进行实证检验：在 fold 层面绘制 IC 与已实现
+        Sharpe 的关系，检查更好的预测是否确实带来更高组合收益。
 
-        Parameters
-        ----------
+        参数
+        ----
         stage : str
-            Pipeline stage to filter backtests.
+            用于筛选回测的 pipeline 阶段。
         top_n : int
-            Number of top backtests (by headline Sharpe) to include.
+            纳入的最佳回测数量，按 headline Sharpe 排序。
 
-        Returns
-        -------
+        返回
+        ----
         pl.DataFrame
-            Columns: source, fold_id, ic, sharpe, cagr, max_drawdown
+            列包括：source, fold_id, ic, sharpe, cagr, max_drawdown。
         """
-        # Get top backtests at this stage
+        # 获取该阶段的最佳回测。
         top = self.best(stage=stage, top_n=top_n)
         if top.is_empty():
             return pl.DataFrame()
@@ -1002,7 +976,7 @@ class BacktestExplorer:
             p_hash = row["prediction_hash"]
             source = row.get("source", b_hash[:8])
 
-            # Get backtest fold metrics (wide format)
+            # 获取宽表格式的回测 fold 指标。
             bt_wide = self._query(
                 """
                 SELECT *
@@ -1014,12 +988,12 @@ class BacktestExplorer:
             if bt_wide.is_empty():
                 continue
 
-            # Drop internal columns
+            # 删除内部字段。
             drop_cols = [c for c in ["backtest_hash", "computed_at"] if c in bt_wide.columns]
             if drop_cols:
                 bt_wide = bt_wide.drop(drop_cols)
 
-            # Get prediction fold metrics (IC) — wide format
+            # 获取宽表格式的预测 fold 指标 IC。
             pred_folds = self._query(
                 """
                 SELECT fold_id, ic
@@ -1043,7 +1017,7 @@ class BacktestExplorer:
 
         result = pl.concat(rows, how="diagonal")
 
-        # Select core columns (others available but less critical)
+        # 选择核心字段；其余字段仍可用，但重要性较低。
         cols = ["source", "fold_id"]
         for c in ["ic", "sharpe", "cagr", "max_drawdown", "volatility", "n_days"]:
             if c in result.columns:
@@ -1052,7 +1026,7 @@ class BacktestExplorer:
         return result.select(cols).sort("source", "fold_id")
 
     # -----------------------------------------------------------------
-    # backfill_fold_metrics: compute fold metrics for existing backtests
+    # backfill_fold_metrics：为现有回测补算 fold 指标。
     # -----------------------------------------------------------------
 
     def backfill_fold_metrics(
@@ -1062,32 +1036,31 @@ class BacktestExplorer:
         label: str = "",
         limit: int = 0,
     ) -> int:
-        """Compute and store fold metrics for existing backtests.
+        """为现有回测计算并保存 fold 指标。
 
-        Finds backtests at the given stage that have daily_returns.parquet
-        but no entries in backtest_fold_metrics, then computes and registers
-        fold-level performance metrics.
+        查找指定阶段中已有 daily_returns.parquet、但 backtest_fold_metrics 尚无记录的
+        回测，然后计算并登记 fold 层面表现指标。
 
-        Parameters
-        ----------
+        参数
+        ----
         stage : str
-            Pipeline stage to backfill.
+            待补算的 pipeline 阶段。
         label : str
-            Label name for fold boundary computation.
+            计算 fold 边界所用的标签名称。
         limit : int
-            Max backtests to process (0 = all).
+            最多处理的回测数量，0 表示全部。
 
-        Returns
-        -------
+        返回
+        ----
         int
-            Number of backtests backfilled.
+            已补算的回测数量。
         """
         from case_studies.utils.registry import (
             compute_backtest_fold_metrics,
             register_backtest_fold_metrics,
         )
 
-        # Find backtests without fold metrics
+        # 查找没有 fold 指标的回测。
         df = self._query(
             """
             SELECT b.backtest_hash
@@ -1122,21 +1095,20 @@ class BacktestExplorer:
         return count
 
     # -----------------------------------------------------------------
-    # search_context: distribution stats for a stage
+    # search_context：指定阶段的分布统计。
     # -----------------------------------------------------------------
 
     def search_context(self, stage: str = "signal") -> dict[str, Any]:
-        """Distribution statistics for all backtests at a stage.
+        """统计指定阶段全部回测的分布。
 
-        Quantifies search risk: how exceptional is the champion relative
-        to the full sweep?
+        用于量化搜索风险：相对于完整参数扫描，最佳结果究竟有多特殊？
 
-        Returns
-        -------
+        返回
+        ----
         dict
-            Keys: total, median_sharpe, mean_sharpe, p90_sharpe,
+            键包括：total, median_sharpe, mean_sharpe, p90_sharpe,
             champion_sharpe, champion_source, champion_percentile,
-            pct_positive
+            pct_positive。
         """
         df = self._query(
             """
@@ -1172,21 +1144,20 @@ class BacktestExplorer:
         }
 
     # -----------------------------------------------------------------
-    # champion_lineage: locked path through all stages
+    # champion_lineage：贯穿全部阶段的锁定路径。
     # -----------------------------------------------------------------
 
     def champion_lineage(self, prediction_hash: str) -> dict[str, dict]:
-        """Locked path through signal -> allocation -> cost -> risk.
+        """返回 signal -> allocation -> cost -> risk 的锁定路径。
 
-        For each stage, returns the BEST backtest for this specific
-        ``prediction_hash`` with spec annotations (allocator, top_k,
-        cost_bps, risk_type).
+        对每个阶段，返回指定 ``prediction_hash`` 的最佳回测，并附带 allocator、top_k、
+        cost_bps、risk_type 等 spec 标注。
 
-        Returns
-        -------
+        返回
+        ----
         dict[str, dict]
-            Keyed by stage. Each value has: sharpe, cagr, max_drawdown,
-            backtest_hash, plus stage-specific fields.
+            按 stage 索引。每个值包含 sharpe、cagr、max_drawdown、backtest_hash，
+            以及该阶段专属字段。
         """
         df = self._query(
             """
@@ -1230,7 +1201,7 @@ class BacktestExplorer:
                 "backtest_hash": row["backtest_hash"],
             }
 
-            # Extract stage-specific annotations from spec_json
+            # 从 spec_json 提取阶段专属标注。
             spec = {}
             if row["spec_json"]:
                 import contextlib
@@ -1260,19 +1231,18 @@ class BacktestExplorer:
         return result
 
     # -----------------------------------------------------------------
-    # concentration_curve: Sharpe vs top_k at allocation stage
+    # concentration_curve：allocation 阶段的 Sharpe 与 top_k 关系。
     # -----------------------------------------------------------------
 
     def concentration_curve(self, prediction_hash: str) -> pl.DataFrame:
-        """Sharpe vs top_k for a given prediction at allocation stage.
+        """返回指定预测在 allocation 阶段的 Sharpe 与 top_k 关系。
 
-        Shows how portfolio concentration affects performance — typically
-        more actionable than allocator comparison alone.
+        展示组合集中度如何影响表现，通常比单独比较 allocator 更有信息量。
 
-        Returns
-        -------
+        返回
+        ----
         pl.DataFrame
-            Columns: top_k, allocator, sharpe, max_drawdown, cagr
+            列包括：top_k, allocator, sharpe, max_drawdown, cagr。
         """
         df = self._query(
             """
@@ -1318,7 +1288,7 @@ class BacktestExplorer:
         return pl.DataFrame(rows).sort("top_k")
 
     # -----------------------------------------------------------------
-    # repr
+    # 对象表示。
     # -----------------------------------------------------------------
 
     def __repr__(self) -> str:

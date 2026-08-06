@@ -1,4 +1,4 @@
-"""Instrumented PCA on dated cross-sections."""
+"""面向带日期截面数据的 Instrumented PCA。"""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ def run_ipca_fold(
     factor_ridge: float = 1e-6,
     gamma_ridge: float = 1e-6,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """Fit IPCA on unbalanced dated cross-sections and forecast with train premiums."""
+    """在非平衡带日期截面上拟合 IPCA，并使用训练期 premium 进行预测。"""
     return run_ipca_fold_with_library(
         chars_train,
         returns_train,

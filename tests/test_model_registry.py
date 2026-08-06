@@ -1,35 +1,34 @@
-"""Test model notebooks produce correct registry entries in isolation.
+"""隔离验证模型 notebook 是否生成正确的 registry 记录。
 
-Runs each case study model notebook (stage >= 06) with minimal parameters
-in an isolated environment. Production data is read via symlinks; all
-writes (registry.db, predictions, results JSON) go to a temp directory.
+在隔离环境中以最小参数运行每个案例研究的模型 notebook（stage >= 06）。生产数据通过
+符号链接只读访问；registry.db、预测和结果 JSON 等全部写入临时目录。
 
-The production registry is NEVER opened or touched.
+测试绝不会打开或修改生产 registry。
 
-Design:
-    1. Session fixture creates temp dir with symlinked read-only data
-    2. Each notebook runs via Papermill with aggressive param reduction
-    3. ML4T_OUTPUT_DIR redirects all get_case_study_dir() writes to temp
-    4. After each run, query the test registry.db for expected entries
+执行方式：
+    1. session fixture 创建临时目录，并链接只读数据；
+    2. 通过 Papermill 以大幅缩减的参数执行每个 notebook；
+    3. ML4T_OUTPUT_DIR 将 get_case_study_dir() 的全部写入重定向至临时目录；
+    4. 每次运行后查询测试 registry.db，核对预期记录。
 
-The goal is code-path coverage, not model quality. Params are set to the
-absolute minimum that still exercises the training→register→predict loop:
+目标是覆盖代码路径，而非评价模型质量。参数降至仍能完整执行“训练→注册→预测”循环的
+最低水平：
 MAX_SYMBOLS=3, MAX_FOLDS=2, N_EPOCHS=2, NUM_BOOST_ROUND=20.
 
-Usage:
-    # All model notebooks (~15-20 min)
+用法：
+    # 全部模型 notebook，约 15-20 分钟
     uv run pytest tests/test_model_registry.py -v
 
-    # Specific case study
+    # 指定案例研究
     uv run pytest tests/test_model_registry.py -v -k "crypto_perps_funding"
 
-    # Specific model family across all case studies
+    # 全部案例研究中的指定模型族
     uv run pytest tests/test_model_registry.py -v -k "06_linear"
 
-    # Single notebook
+    # 单个 notebook
     uv run pytest tests/test_model_registry.py -v -k "etfs and 06_linear"
 
-    # Dry run — see what would be tested
+    # 仅收集，查看将运行哪些测试
     uv run pytest tests/test_model_registry.py --collect-only
 """
 
@@ -44,7 +43,7 @@ from tests.pm_helpers import get_overrides, run_notebook
 REPO_ROOT = Path(__file__).parent.parent
 PROD_CS_DIR = REPO_ROOT / "case_studies"
 
-# Ordered smallest-to-largest for faster feedback
+# 按规模从小到大排序，以更快获得反馈
 CASE_STUDIES = [
     "crypto_perps_funding",
     "fx_pairs",
@@ -57,16 +56,16 @@ CASE_STUDIES = [
     "us_equities_panel",
 ]
 
-# Directories containing production pipeline artifacts (read-only).
-# Symlinked into the test output directory so model notebooks can read them.
-# Everything else (run_log/, results/, models/) is created fresh for writes.
+# 包含生产流程文件的只读目录
+# 通过符号链接放入测试输出目录，供模型 notebook 读取
+# run_log/、results/、models/ 等写入目录均由测试重新创建
 _READ_ONLY_DIRS = {"config", "features", "labels"}
 
-# Minimum stage number for model notebooks
+# 模型 notebook 的最小阶段编号
 _MODEL_STAGE_MIN = 6
 
-# Suffixes that are NOT model notebooks (backtest, strategy, diagnostics).
-# These depend on upstream predictions and should be tested separately.
+# 不属于模型 notebook 的后缀，包括回测、策略和诊断
+# 这些 notebook 依赖上游预测，应单独测试
 _EXCLUDED_SUFFIXES = frozenset(
     {
         "backtest",
@@ -83,8 +82,8 @@ _EXCLUDED_SUFFIXES = frozenset(
     }
 )
 
-# Latent factor models need more symbols than other families because factor
-# extraction requires a cross-section wide enough for the covariance matrix.
+# 潜在因子模型需要比其他模型族更多的标的，因为因子提取要求横截面足够宽，
+# 才能估计协方差矩阵
 _LATENT_FACTOR_SUFFIXES = frozenset(
     {
         "latent_factors",
@@ -101,21 +100,19 @@ _LATENT_FACTOR_OVERRIDES = {
     "N_FACTORS": 3,
 }
 
-# Case studies with sparse data (monthly frequency) need more symbols
-# to have enough observations for CV splits.
+# 月频等稀疏数据案例需要更多标的，确保 CV 划分有足够观测
 _SPARSE_DATA_CASE_STUDIES = frozenset({"us_firm_characteristics"})
 _SPARSE_DATA_OVERRIDES = {"MAX_SYMBOLS": 20}
 
-# Minimal parameters for code-path coverage. Applied LAST so they
-# override anything from overrides.yaml — we want the absolute minimum
-# that still exercises the full train→register→predict loop.
+# 覆盖代码路径所需的最小参数。最后应用，以覆盖 overrides.yaml 中的设置；
+# 目标是以最低负载完整执行“训练→注册→预测”循环
 _QUICK_PARAMS = {
     "MAX_SYMBOLS": 3,
     "MAX_FOLDS": 2,
     "N_EPOCHS": 2,
     "NUM_BOOST_ROUND": 20,
     "BATCH_SIZE": 64,
-    "LOOKBACK": 24,  # PatchTST needs lookback + stride >= patch_len (≥8); 24 leaves margin
+    "LOOKBACK": 24,  # PatchTST 要求 lookback + stride >= patch_len；24 留有余量
     "MAX_SAMPLES": 1000,
     "CV_FOLDS": 2,
     "N_PLACEBO": 3,
@@ -123,11 +120,10 @@ _QUICK_PARAMS = {
     "FORCE_RETRAIN": True,
 }
 
-# Model suffixes known to use register=True (training_runs + prediction_sets).
-# Matched against the suffix after the NN_ prefix, since notebook numbers
-# vary across case studies (e.g. causal_dml is 10, 11, 12, or 13 depending
-# on the case study).
-# Built from: grep -l "register=True" case_studies/*/[0-9][0-9]_*.py
+# 已知使用 register=True 的模型后缀，会写入 training_runs 与 prediction_sets
+# 按 NN_ 前缀后的后缀匹配，因为 notebook 编号在不同案例中并不一致，
+# 例如 causal_dml 可能编号为 10、11、12 或 13
+# 来源：grep -l "register=True" case_studies/*/[0-9][0-9]_*.py
 _REGISTERING_SUFFIXES = frozenset(
     {
         "linear",
@@ -138,13 +134,10 @@ _REGISTERING_SUFFIXES = frozenset(
         "dl_tsmixer",
         "dl_nlinear",
         "dl_tcn",
-        # NOTE: causal_dml notebooks register to ``causal_runs`` (DML effect
-        # estimates), not ``training_runs`` — so they are intentionally NOT in
-        # this set. Likewise ``NN_latent_factors`` is a thin index notebook that
-        # only displays the best already-registered factor IC; the factor models
-        # themselves register under their own sub-stems (pca/ipca/sdf/cae/sae,
-        # listed below). Both still execute; only the training-run-registration
-        # assertion is skipped for them.
+        # 注意：causal_dml notebook 将 DML 效应估计注册到 causal_runs，而非 training_runs，
+        # 因此刻意不放入该集合。NN_latent_factors 只是索引 notebook，仅展示已注册模型中
+        # 最佳的因子 IC；具体因子模型以各自子名称 pca/ipca/sdf/cae/sae 注册。
+        # 两类 notebook 仍会执行，只跳过 training_runs 注册断言
         "ipca",
         "pca",
         "sdf",
@@ -153,33 +146,32 @@ _REGISTERING_SUFFIXES = frozenset(
     }
 )
 
-# DL notebooks use entry_point = "dl_{model}" (e.g. "dl_lstm") instead of
-# the full filename stem (e.g. "09_dl_lstm"). Map stage stems to actual
-# entry_point values for these notebooks.
+# 深度学习 notebook 使用 entry_point = "dl_{model}"，例如 "dl_lstm"，
+# 而非完整文件 stem "09_dl_lstm"。这里将 stage stem 映射到实际 entry_point
 _DL_RE = re.compile(r"^\d{2}_(dl_.+)$")
 
 
 def _expected_entry_point(stage: str) -> str:
-    """Return the entry_point value the notebook will use in the registry."""
+    """返回 notebook 在 registry 中使用的 entry_point。"""
     m = _DL_RE.match(stage)
     if m:
-        return m.group(1)  # "09_dl_lstm" → "dl_lstm"
-    return stage  # "06_linear" → "06_linear"
+        return m.group(1)  # "09_dl_lstm" 转为 "dl_lstm"
+    return stage  # "06_linear" 保持不变
 
 
 _STAGE_RE = re.compile(r"^(\d{2})_")
 
 
 # ---------------------------------------------------------------------------
-# Test collection
+# 收集测试
 # ---------------------------------------------------------------------------
 
 
 def _collect_model_notebooks() -> list[tuple[str, str, Path]]:
-    """Discover all model notebooks (stage >= 06) across case studies.
+    """发现全部案例研究中 stage >= 06 的模型 notebook。
 
-    Returns (case_study, stage_stem, notebook_path) tuples sorted by
-    case study order then filename within each case study.
+    返回 `(case_study, stage_stem, notebook_path)` 元组，先按案例研究顺序排序，
+    再按案例内文件名排序。
     """
     tests = []
     for cs in CASE_STUDIES:
@@ -195,7 +187,7 @@ def _collect_model_notebooks() -> list[tuple[str, str, Path]]:
             stage_num = int(match.group(1))
             if stage_num < _MODEL_STAGE_MIN:
                 continue
-            # Skip non-model notebooks (backtest, strategy, diagnostics)
+            # 跳过回测、策略和诊断等非模型 notebook
             suffix = notebook.stem[len(match.group(0)) :]
             if suffix in _EXCLUDED_SUFFIXES:
                 continue
@@ -207,21 +199,19 @@ MODEL_TESTS = _collect_model_notebooks()
 
 
 # ---------------------------------------------------------------------------
-# Fixtures
+# 测试夹具
 # ---------------------------------------------------------------------------
 
 
 @pytest.fixture(scope="session")
 def isolated_model_output(tmp_path_factory):
-    """Create an isolated output directory with symlinked production data.
+    """创建隔离输出目录，并链接生产数据。
 
-    For each case study, symlinks read-only directories (config/, features/,
-    labels/) from the production case study directory so that model notebooks
-    can load upstream artifacts. Write-target directories (run_log/, results/,
-    models/) are NOT symlinked — they are created fresh by the notebooks.
+    对每个案例研究，从生产目录链接只读的 config/、features/、labels/，使模型 notebook
+    能加载上游文件。run_log/、results/、models/ 等写入目标不建立链接，由 notebook
+    在临时目录中重新创建。
 
-    Returns the temp root directory (passed as output_dir to run_notebook,
-    which sets ML4T_OUTPUT_DIR).
+    返回临时根目录；该路径作为 output_dir 传给 run_notebook，并设置 ML4T_OUTPUT_DIR。
     """
     import shutil
 
@@ -240,15 +230,15 @@ def isolated_model_output(tmp_path_factory):
             if src.exists():
                 (test_cs / subdir).symlink_to(src.resolve())
 
-    # Seed the global preset library (case_studies/config/{model_type}/*.yaml).
-    # load_configs() resolves presets at {case_dir.parent}/config/, which maps
-    # to test_root/config/ when ML4T_OUTPUT_DIR is set. Without this, every
-    # notebook that loads GBM/DL/TabDL/latent/causal presets fails.
+    # 写入全局 preset 库 case_studies/config/{model_type}/*.yaml
+    # 设置 ML4T_OUTPUT_DIR 后，load_configs() 将 {case_dir.parent}/config/
+    # 解析为 test_root/config/。若缺失，加载 GBM、DL、TabDL、latent、causal
+    # preset 的 notebook 都会失败
     global_config_src = PROD_CS_DIR / "config"
     global_config_dst = test_root / "config"
     if global_config_src.exists():
         shutil.copytree(global_config_src, global_config_dst)
-        # Patch presets for minimal runtime (2 epochs, etc.)
+        # 将 preset 调整为最小运行负载，例如 2 个 epoch
         from tests.conftest import _patch_presets_for_testing
 
         _patch_presets_for_testing(global_config_dst)
@@ -261,7 +251,7 @@ LOG_PATH = Path("/tmp/model_registry_test.log")
 
 @pytest.fixture(scope="session", autouse=True)
 def _init_log():
-    """Initialize the progress log and route Papermill cell output to it."""
+    """初始化进度日志，并将 Papermill 单元格输出写入该日志。"""
     import logging
     import time
 
@@ -270,26 +260,25 @@ def _init_log():
         f.write(f"[{time.strftime('%H:%M:%S')}] {len(MODEL_TESTS)} tests collected\n")
         f.flush()
 
-    # Route Papermill's cell-level progress + notebook print() output to log file.
-    # Papermill uses "papermill" logger (not "papermill.execute") for cell markers
-    # and captured output. We add a file handler so it goes to our log regardless
-    # of pytest's log level.
+    # 将 Papermill 单元格进度和 notebook print() 输出写入日志文件
+    # Papermill 使用 "papermill" logger 而非 "papermill.execute" 记录单元格标记与输出；
+    # 添加文件 handler，使其不受 pytest 日志级别影响
     handler = logging.FileHandler(LOG_PATH)
     handler.setFormatter(logging.Formatter("[%(asctime)s] %(message)s", datefmt="%H:%M:%S"))
     for logger_name in ("papermill", "papermill.execute"):
         logger = logging.getLogger(logger_name)
         logger.addHandler(handler)
         logger.setLevel(logging.INFO)
-        logger.propagate = False  # Don't pollute pytest captured output
+        logger.propagate = False  # 不污染 pytest 捕获输出
 
 
 # ---------------------------------------------------------------------------
-# Registry helpers
+# Registry 辅助函数
 # ---------------------------------------------------------------------------
 
 
 def _query_registry(db_path: Path, table: str, where: str = "") -> list[dict]:
-    """Query a registry table and return rows as dicts."""
+    """查询 registry 表，并以字典形式返回记录。"""
     if not db_path.exists():
         return []
     db = sqlite3.connect(str(db_path))
@@ -306,7 +295,7 @@ def _query_registry(db_path: Path, table: str, where: str = "") -> list[dict]:
 
 
 def _registry_summary(db_path: Path) -> dict:
-    """Return a summary of registry contents for reporting."""
+    """返回用于报告的 registry 内容摘要。"""
     return {
         "training_runs": len(_query_registry(db_path, "training_runs")),
         "prediction_sets": len(_query_registry(db_path, "prediction_sets")),
@@ -315,7 +304,7 @@ def _registry_summary(db_path: Path) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Test
+# 测试
 # ---------------------------------------------------------------------------
 
 
@@ -325,16 +314,16 @@ def _registry_summary(db_path: Path) -> dict:
     ids=[f"{cs}::{stage}" for cs, stage, _ in MODEL_TESTS],
 )
 def test_model_notebook(case_study, stage, notebook_path, isolated_model_output):
-    """Run a model notebook in isolation and verify registry output.
+    """隔离运行模型 notebook，并验证 registry 输出。
 
-    Steps:
-    1. Load per-notebook overrides (timeout, parameters, skip/gpu flags)
-    2. Merge with default reduced parameters (MAX_SYMBOLS=15, MAX_FOLDS=2)
-    3. Execute via Papermill with ML4T_OUTPUT_DIR → isolated temp dir
-    4. Assert successful completion
-    5. For notebooks with register=True, assert registry entries exist
+    步骤如下：
+    1. 读取逐 notebook 覆盖项，包括 timeout、parameters、skip/gpu 标志；
+    2. 与默认缩减参数合并，例如 MAX_SYMBOLS=15、MAX_FOLDS=2；
+    3. 通过 Papermill 执行，并由 ML4T_OUTPUT_DIR 重定向至隔离临时目录；
+    4. 断言执行成功；
+    5. 对 register=True 的 notebook，断言 registry 记录存在。
     """
-    # --- Skip / override handling ---
+    # 处理跳过条件与参数覆盖
     rel_path = notebook_path.relative_to(REPO_ROOT).with_suffix("")
     overrides = get_overrides(str(rel_path))
 
@@ -350,32 +339,31 @@ def test_model_notebook(case_study, stage, notebook_path, isolated_model_output)
         except ImportError:
             pytest.skip("torch not installed")
 
-    # --- Parameters ---
-    # Start with overrides.yaml, then apply ALL quick-test params on top.
-    # Quick params win — we want minimal runtime, not overrides.yaml scale.
-    # Papermill warns (but doesn't error) about unknown parameters, so it's
-    # safe to inject all of them even if the notebook doesn't use them all.
+    # 参数
+    # 先读取 overrides.yaml，再覆盖全部快速测试参数
+    # 快速参数优先，因为目标是最小运行负载，而不是保留 overrides.yaml 的规模
+    # Papermill 对未知参数只警告不报错，因此可统一注入，即使 notebook 未全部使用
     override_params = overrides.get("parameters", {})
     parameters = {**override_params, **_QUICK_PARAMS}
 
-    # Latent factor models need a wider cross-section for factor extraction
+    # 潜在因子模型需要更宽的横截面进行因子提取
     stage_match_p = _STAGE_RE.match(stage)
     suffix_p = stage[len(stage_match_p.group(0)) :] if stage_match_p else stage
     if suffix_p in _LATENT_FACTOR_SUFFIXES:
         parameters.update(_LATENT_FACTOR_OVERRIDES)
 
-    # Sparse-data case studies (monthly frequency) need more symbols
+    # 月频等稀疏数据案例需要更多标的
     if case_study in _SPARSE_DATA_CASE_STUDIES:
         parameters.update(_SPARSE_DATA_OVERRIDES)
 
     default_timeout = 600 if suffix_p in _LATENT_FACTOR_SUFFIXES else 300
     timeout = overrides.get("timeout", default_timeout)
 
-    # --- Snapshot registry state before run ---
+    # 运行前记录 registry 状态
     registry_db = isolated_model_output / case_study / "run_log" / "registry.db"
     before = _registry_summary(registry_db)
 
-    # --- Execute ---
+    # 执行 notebook
     result = run_notebook(
         py_path=notebook_path,
         parameters=parameters,
@@ -388,10 +376,10 @@ def test_model_notebook(case_study, stage, notebook_path, isolated_model_output)
         f"\n{'=' * 70}\nFAILED: {case_study}::{stage}\n{'=' * 70}\n{result['error']}\n{'=' * 70}"
     )
 
-    # --- Registry assertions (for notebooks that register) ---
+    # 对执行注册的 notebook 检查 registry
     after = _registry_summary(registry_db)
 
-    # Check if this notebook is expected to register (match on suffix)
+    # 按后缀判断该 notebook 是否应执行注册
     stage_match = _STAGE_RE.match(stage)
     suffix = stage[len(stage_match.group(0)) :] if stage_match else stage
     expects_registration = suffix in _REGISTERING_SUFFIXES
@@ -400,10 +388,9 @@ def test_model_notebook(case_study, stage, notebook_path, isolated_model_output)
         new_training = after["training_runs"] - before["training_runs"]
         new_predictions = after["prediction_sets"] - before["prediction_sets"]
 
-        # Check for new entries OR updated entries (upserts).
-        # Some notebooks (e.g. 12_pca) re-register configs that were
-        # already created by an earlier notebook (11_latent_factors),
-        # resulting in upserts with 0 net new rows but updated entry_points.
+        # 检查新增记录或 upsert 更新记录
+        # 部分 notebook（如 12_pca）会重新注册早期 notebook（11_latent_factors）
+        # 已创建的配置，因此新增行数可能为 0，但 entry_point 会更新
         expected_ep = _expected_entry_point(stage)
         runs = _query_registry(
             registry_db,
@@ -426,7 +413,7 @@ def test_model_notebook(case_study, stage, notebook_path, isolated_model_output)
                 f"entry_point='{expected_ep}' (upserted, no net new rows)"
             )
         else:
-            # Neither new entries nor matching entry_points — real failure
+            # 既无新增记录，也无匹配 entry_point，属于真实失败
             msg = (
                 f"{case_study}::{stage} has register=True but created "
                 f"0 new training_runs and found 0 with "
@@ -434,7 +421,7 @@ def test_model_notebook(case_study, stage, notebook_path, isolated_model_output)
             )
             raise AssertionError(msg)
     else:
-        # Non-registering notebook — just report what happened
+        # 不执行注册的 notebook 只报告运行结果
         new_training = after["training_runs"] - before["training_runs"]
         if new_training > 0:
             print(

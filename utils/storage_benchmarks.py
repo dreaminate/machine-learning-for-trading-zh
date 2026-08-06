@@ -1,11 +1,11 @@
-"""Shared utilities for storage benchmarks.
+"""存储性能 benchmark 共用工具。
 
-This module provides common functionality used by both local and server benchmarks:
-- Synthetic data generation (OHLCV, tick data)
-- Timing infrastructure with warm-up and percentiles
-- Result validation with forced materialization
-- Configuration via YAML or environment variables
-- Memory estimation utilities
+本模块为本地与服务器 benchmark 提供统一功能：
+- 生成 OHLCV 与 tick 合成数据；
+- 带 warm-up 和分位数统计的计时基础设施；
+- 通过强制物化校验结果；
+- 使用 YAML 或环境变量配置；
+- 内存占用估算。
 """
 
 import gc
@@ -25,25 +25,24 @@ import yaml
 warnings.filterwarnings("ignore")
 
 # =============================================================================
-# CONFIGURATION
+# 配置
 # =============================================================================
 
-# Benchmark scale configuration
-# BENCHMARK_SCALE: XS, S, M, L, XL, XXL
+# benchmark 规模配置：BENCHMARK_SCALE 可取 XS、S、M、L、XL、XXL
 BENCHMARK_SCALE = os.environ.get("BENCHMARK_SCALE", "").upper()
 
-# Chapter directory paths
+# 章节目录路径
 from utils.paths import get_chapter_dir
 
 CHAPTER_DIR = get_chapter_dir(2)
 CODE_DIR = CHAPTER_DIR
 
-# Load configuration from YAML if available
+# 若 YAML 存在，则从中加载配置
 CONFIG_PATH = CODE_DIR / "benchmark_config.yaml"
 
 
 def load_config() -> dict:
-    """Load benchmark configuration from YAML file."""
+    """从 YAML 文件加载 benchmark 配置。"""
     if CONFIG_PATH.exists():
         with open(CONFIG_PATH) as f:
             return yaml.safe_load(f)
@@ -52,8 +51,8 @@ def load_config() -> dict:
 
 CONFIG = load_config()
 
-# New scale configurations (from YAML or defaults)
-# Format: {scale: {ohlcv: {symbols, rows_per_symbol, total_rows}, tick: {...}}}
+# 新版规模配置来自 YAML 或默认值，格式为：
+# 格式：{scale: {ohlcv: {symbols, rows_per_symbol, total_rows}, tick: {...}}}
 SCALE_CONFIGS_NEW = {}
 if CONFIG.get("scales"):
     for scale_name, scale_cfg in CONFIG["scales"].items():
@@ -74,7 +73,7 @@ if CONFIG.get("scales"):
             "description": scale_cfg.get("description", ""),
         }
 else:
-    # Default scale configs if YAML not present
+    # YAML 不存在时使用默认规模配置
     SCALE_CONFIGS_NEW = {
         "XS": {
             "ohlcv": {"symbols": 5, "rows_per_symbol": 200, "total_rows": 1000},
@@ -116,21 +115,21 @@ else:
 
 
 def get_scale_config(scale: str) -> dict:
-    """Get configuration for a scale level.
+    """返回指定规模级别的配置。
 
-    Args:
-        scale: Scale name (XS, S, M, L, XL, XXL)
+    参数：
+        scale: 规模名称，可取 XS、S、M、L、XL、XXL。
 
-    Returns:
-        Dict with ohlcv and tick configuration
+    返回：
+        包含 ohlcv 与 tick 配置的字典。
     """
     if scale not in SCALE_CONFIGS_NEW:
         raise ValueError(f"Unknown scale {scale!r}, expected one of {list(SCALE_CONFIGS_NEW)}")
     return SCALE_CONFIGS_NEW[scale]
 
 
-# Determine active scale
-# BENCHMARK_VERBOSE controls whether to print on import (default: False for clean imports)
+# 确定当前规模。BENCHMARK_VERBOSE 控制 import 时是否输出信息，默认 False，
+# 以保持 import 输出整洁。
 BENCHMARK_VERBOSE = os.environ.get("BENCHMARK_VERBOSE", "0") == "1"
 
 if BENCHMARK_SCALE and BENCHMARK_SCALE in SCALE_CONFIGS_NEW:
@@ -142,7 +141,7 @@ if BENCHMARK_SCALE and BENCHMARK_SCALE in SCALE_CONFIGS_NEW:
     N_TICKS_QUOTES = scale_cfg["tick"]["quotes"]
     TIMING_RUNS = CONFIG.get("execution", {}).get("iterations", {}).get(ACTIVE_SCALE, 3)
 else:
-    # Default: S scale for quick iteration
+    # 默认使用 S 规模，便于快速迭代
     ACTIVE_SCALE = "S"
     scale_cfg = get_scale_config("S")
     N_SYMBOLS = scale_cfg["ohlcv"]["symbols"]
@@ -151,7 +150,7 @@ else:
     N_TICKS_QUOTES = scale_cfg["tick"]["quotes"]
     TIMING_RUNS = 3
 
-# Database connection configuration (environment variable overrides)
+# 数据库连接配置，环境变量优先
 DB_CONFIG = {
     "clickhouse": {
         "host": os.environ.get("CLICKHOUSE_HOST", "localhost"),
@@ -186,38 +185,38 @@ DB_CONFIG = {
     },
 }
 
-# WAL flush timeout (seconds) - adjustable for slower systems
+# WAL flush 超时，单位为秒；较慢系统可调整
 WAL_FLUSH_TIMEOUT = int(os.environ.get("WAL_FLUSH_TIMEOUT", "3"))
 
 # =============================================================================
-# OUTPUT DIRECTORIES
+# 输出目录
 # =============================================================================
-# Directory structure:
-#   .tmp/                  - Transient data (gitignored), regenerated each run
-#   ../output/benchmark/   - Results CSVs for book tables and citation
-#   ../figures/            - Book figures (numbered: figure_3_N_slug.png)
+# 目录结构：
+#   .tmp/                  - 临时数据，已 gitignore，每次运行重新生成
+#   ../output/benchmark/   - 供书中表格与引用使用的结果 CSV
+#   ../figures/            - 书中图形，命名为 figure_3_N_slug.png
 
-# Transient benchmark data (synthetic OHLCV, trades, quotes)
+# 临时 benchmark 数据，包括合成 OHLCV、trades 与 quotes
 TMP_DIR = CHAPTER_DIR / ".tmp"
 TMP_DIR.mkdir(exist_ok=True)
-BENCHMARK_DIR = TMP_DIR  # Alias used by benchmark notebooks
+BENCHMARK_DIR = TMP_DIR  # benchmark notebook 使用的别名
 
-# Working charts (transient, not book figures)
+# 工作图表，属于临时文件，不是出版图
 CHARTS_DIR = TMP_DIR / "charts"
 CHARTS_DIR.mkdir(exist_ok=True)
 
-# Results for book tables (CSV files for citation in prose)
+# 书中表格结果，以 CSV 保存，供正文引用
 RESULTS_DIR = CHAPTER_DIR / "output" / "benchmark"
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
 # =============================================================================
-# DATA CLASSES
+# 数据类
 # =============================================================================
 
 
 @dataclass
 class BenchmarkResult:
-    """Container for benchmark results."""
+    """保存 benchmark 结果。"""
 
     name: str
     operation: str
@@ -235,22 +234,22 @@ class BenchmarkResult:
 
 
 # =============================================================================
-# TIMING & VALIDATION
+# 计时与校验
 # =============================================================================
 
 
 def drop_os_caches() -> bool:
-    """Drop OS page caches for accurate cold-cache benchmarking.
+    """清除操作系统 page cache，以准确测量冷缓存性能。
 
-    Requires sudo access. Returns True if successful, False otherwise.
-    On Linux: sync; echo 3 > /proc/sys/vm/drop_caches
+    需要 sudo 权限。成功时返回 True，失败时返回 False。
+    Linux 命令为 ``sync; echo 3 > /proc/sys/vm/drop_caches``。
     """
     import subprocess
 
     try:
-        # Sync first to flush dirty pages
+        # 先执行 sync，将 dirty page 写回
         subprocess.run(["sync"], check=True, timeout=30)
-        # Drop caches (requires sudo or appropriate permissions)
+        # 清除 cache，需要 sudo 或相应权限
         result = subprocess.run(
             ["sudo", "-n", "sh", "-c", "echo 3 > /proc/sys/vm/drop_caches"],
             capture_output=True,
@@ -262,25 +261,25 @@ def drop_os_caches() -> bool:
 
 
 def time_operation(func, n_runs: int = TIMING_RUNS, warmup: bool = True) -> tuple[float, Any]:
-    """Time a function with warm-up and percentile tracking.
+    """在 warm-up 后对函数计时，并统计分位数。
 
-    Args:
-        func: Function to time
-        n_runs: Number of timing runs (default: TIMING_RUNS)
-        warmup: Whether to run once before timing to warm up caches/JIT (default: True)
+    参数：
+        func: 待计时函数。
+        n_runs: 计时运行次数，默认 ``TIMING_RUNS``。
+        warmup: 正式计时前是否先运行一次以预热 cache/JIT，默认 True。
 
-    Returns:
-        (mean_time, result): Mean execution time and last result
-            Note: Timing stats (percentiles) are stored in result.timing_stats if available
+    返回：
+        ``(mean_time, result)``，即平均执行时间与最后一次结果。若结果对象支持，
+        分位数等计时统计保存在 ``result.timing_stats`` 中。
     """
-    # Warm-up run (exclude from timing)
+    # warm-up 运行不计入计时结果
     if warmup:
         from contextlib import suppress
 
-        with suppress(Exception):  # Warm-up failure is non-critical
+        with suppress(Exception):  # warm-up 失败不影响正式计时
             func()
 
-    # Timing runs
+    # 正式计时运行
     times = []
     result = None
     for _ in range(n_runs):
@@ -289,11 +288,11 @@ def time_operation(func, n_runs: int = TIMING_RUNS, warmup: bool = True) -> tupl
         elapsed = time.perf_counter() - start
         times.append(elapsed)
 
-    # Calculate statistics
+    # 计算统计量
     times_array = np.array(times)
     mean_time = float(np.mean(times_array))
 
-    # Store timing stats as metadata (if result supports it)
+    # 若结果对象支持，则将计时统计保存为元数据
     try:
         if hasattr(result, "__dict__"):
             result.timing_stats = {
@@ -306,23 +305,23 @@ def time_operation(func, n_runs: int = TIMING_RUNS, warmup: bool = True) -> tupl
                 "p99": float(np.percentile(times_array, 99)),
             }
     except Exception:
-        pass  # Not all result types support metadata
+        pass  # 并非所有结果类型都支持元数据
 
     return mean_time, result
 
 
 def time_cold_cache(func, drop_caches: bool = True) -> tuple[float, Any]:
-    """Time a single cold-cache read operation.
+    """测量单次冷缓存读取操作。
 
-    For fair comparison of file formats, drops OS page caches before reading.
-    This ensures memory-mapped formats (Feather) don't benefit from cached pages.
+    为公平比较文件格式，读取前清除操作系统 page cache，避免 Feather 等
+    memory-mapped 格式从已缓存页面中获益。
 
-    Args:
-        func: Function to time (should be a file read operation)
-        drop_caches: Whether to drop OS caches first (requires sudo)
+    参数：
+        func: 待读取计时的函数，应执行文件读取。
+        drop_caches: 是否先清除操作系统 cache；需要 sudo 权限。
 
-    Returns:
-        (time, result): Execution time and result
+    返回：
+        ``(time, result)``，即执行时间与结果。
     """
     if drop_caches:
         cache_dropped = drop_os_caches()
@@ -340,31 +339,31 @@ def time_cold_cache(func, drop_caches: bool = True) -> tuple[float, Any]:
 def validate_result(
     result: Any, expected_rows: int, operation: str, tolerance: float = 0.1
 ) -> None:
-    """Validate benchmark result has reasonable row count.
+    """校验 benchmark 结果的行数是否合理。
 
-    Args:
-        result: Result to validate (DataFrame, list, dict with 'dataset', or None)
-        expected_rows: Expected number of rows
-        operation: Operation name for error messages
-        tolerance: Fraction tolerance (0.1 = 10% deviation acceptable)
+    参数：
+        result: 待校验结果，可以是 DataFrame、list、含 ``dataset`` 的 dict 或 None。
+        expected_rows: 预期行数。
+        operation: 错误消息中使用的操作名称。
+        tolerance: 允许的相对偏差，例如 0.1 表示允许 10%。
 
-    Raises:
-        AssertionError: If row count is unreasonable
+    异常：
+        AssertionError: 行数超出合理范围时抛出。
     """
     if result is None:
-        return  # Skip validation for None results (optional databases)
+        return  # None 结果对应可选数据库，跳过校验
 
-    # Extract row count based on result type
-    if hasattr(result, "shape"):  # DataFrame
+    # 根据结果类型提取行数
+    if hasattr(result, "shape"):  # DataFrame 结果
         actual_rows = result.shape[0]
-    elif isinstance(result, dict) and "dataset" in result:  # QuestDB result
+    elif isinstance(result, dict) and "dataset" in result:  # QuestDB 结果
         actual_rows = len(result["dataset"])
     elif isinstance(result, list):
         actual_rows = len(result)
     else:
-        return  # Unknown type, skip validation
+        return  # 未知类型，跳过校验
 
-    # Check row count is within tolerance
+    # 检查行数是否处于容差范围内
     min_rows = int(expected_rows * (1 - tolerance))
     max_rows = int(expected_rows * (1 + tolerance))
 
@@ -375,41 +374,41 @@ def validate_result(
 
 
 # =============================================================================
-# MATERIALIZATION HELPERS
+# 强制物化辅助函数
 # =============================================================================
 
 
 def force_materialize_polars(df: pl.DataFrame | pl.LazyFrame) -> pl.DataFrame:
-    """Force full materialization of a Polars DataFrame by scanning ALL columns.
+    """扫描全部字段，强制完整物化 Polars DataFrame。
 
-    Memory-mapped formats (like Feather/Arrow IPC) may return handles without
-    loading data. This function forces actual data access by touching every column.
+    Feather/Arrow IPC 等 memory-mapped 格式可能只返回句柄而不实际加载数据。
+    本函数通过访问每个字段，确保数据真正被读取。
 
-    Args:
-        df: Polars DataFrame or LazyFrame
+    参数：
+        df: Polars DataFrame 或 LazyFrame。
 
-    Returns:
-        Materialized DataFrame with data actually loaded into memory
+    返回：
+        已实际加载到内存的物化 DataFrame。
     """
     if isinstance(df, pl.LazyFrame):
         df = df.collect()
 
-    # Force materialization by touching EVERY column (not just first 3 numeric)
-    # This ensures all data is actually loaded, not just memory-mapped
+    # 访问每个字段，而不只是前三个数值字段，以确保全部数据实际加载，而非仅建立
+    # 内存映射。
     exprs = []
     for col_name in df.columns:
         dtype = df[col_name].dtype
         if dtype in (pl.Float64, pl.Float32, pl.Int64, pl.Int32, pl.Int16, pl.Int8):
-            # Numeric: compute sum
+            # 数值字段：计算总和
             exprs.append(pl.col(col_name).sum().alias(f"{col_name}_sum"))
         elif dtype == pl.String:
-            # String: compute length sum (forces read of all string data)
+            # 字符串字段：计算总长度，强制读取全部字符串数据
             exprs.append(pl.col(col_name).str.len_bytes().sum().alias(f"{col_name}_len"))
         elif dtype in (pl.Datetime, pl.Date):
-            # Datetime: compute min/max (forces read)
+            # Datetime 字段：计算最小值与最大值，强制读取
             exprs.append(pl.col(col_name).min().alias(f"{col_name}_min"))
         else:
-            # Other types: count non-null (forces read)
+            # 其他类型：统计非空值，强制读取
             exprs.append(pl.col(col_name).count().alias(f"{col_name}_count"))
 
     if exprs:
@@ -419,33 +418,33 @@ def force_materialize_polars(df: pl.DataFrame | pl.LazyFrame) -> pl.DataFrame:
 
 
 def force_materialize_pandas(df: pd.DataFrame) -> pd.DataFrame:
-    """Force full materialization of a pandas DataFrame by scanning ALL columns.
+    """扫描全部字段，强制完整物化 pandas DataFrame。
 
-    Args:
-        df: pandas DataFrame
+    参数：
+        df: pandas DataFrame。
 
-    Returns:
-        Materialized DataFrame with all data accessed
+    返回：
+        所有数据均已访问的物化 DataFrame。
     """
-    # Force read of ALL columns, not just first 3 numeric
+    # 强制读取全部字段，而不只是前三个数值字段
     result = {}
 
-    # Numeric columns: compute sum
+    # 数值字段：计算总和
     numeric_cols = df.select_dtypes(include=[np.number]).columns
     if len(numeric_cols) > 0:
         result["numeric_sums"] = df[numeric_cols].sum().to_dict()
 
-    # String/object columns: compute total string length
+    # 字符串或 object 字段：计算字符串总长度
     object_cols = df.select_dtypes(include=["object", "string"]).columns
     if len(object_cols) > 0:
         result["string_lens"] = {col: df[col].astype(str).str.len().sum() for col in object_cols}
 
-    # Datetime columns: compute min
+    # Datetime 字段：计算最小值
     datetime_cols = df.select_dtypes(include=["datetime64"]).columns
     if len(datetime_cols) > 0:
         result["datetime_mins"] = {col: df[col].min() for col in datetime_cols}
 
-    # Force evaluation
+    # 强制执行计算
     _ = result
 
     return df
@@ -456,22 +455,22 @@ def read_with_materialization(
     path: Path,
     library: str = "polars",
 ) -> tuple[float, Any]:
-    """Time a read operation with forced materialization.
+    """在强制物化条件下测量读取操作。
 
-    Args:
-        read_func: Function to read data (e.g., pl.read_parquet, pd.read_csv)
-        path: Path to file
-        library: "polars" or "pandas"
+    参数：
+        read_func: 数据读取函数，例如 ``pl.read_parquet``、``pd.read_csv``。
+        path: 文件路径。
+        library: ``"polars"`` 或 ``"pandas"``。
 
-    Returns:
-        (time_seconds, result): Tuple of read time and DataFrame
+    返回：
+        ``(time_seconds, result)``，即读取时间与 DataFrame。
     """
     gc.collect()
 
     start = time.perf_counter()
     df = read_func(path)
 
-    # Force materialization
+    # 强制物化
     if library == "polars":
         df = force_materialize_polars(df)
     else:
@@ -482,18 +481,18 @@ def read_with_materialization(
 
 
 # =============================================================================
-# MEMORY UTILITIES
+# 内存工具
 # =============================================================================
 
 
 def estimate_memory_mb(df: pl.DataFrame | pd.DataFrame) -> float:
-    """Estimate memory usage of a DataFrame in MB.
+    """估算 DataFrame 的内存占用，单位为 MB。
 
-    Args:
-        df: Polars or pandas DataFrame
+    参数：
+        df: Polars 或 pandas DataFrame。
 
-    Returns:
-        Estimated memory in megabytes
+    返回：
+        估算内存占用，单位为 MB。
     """
     if isinstance(df, pl.DataFrame):
         return df.estimated_size("mb")
@@ -502,10 +501,10 @@ def estimate_memory_mb(df: pl.DataFrame | pd.DataFrame) -> float:
 
 
 def get_memory_usage_mb() -> float:
-    """Get current process memory usage in MB.
+    """获取当前进程内存占用，单位为 MB。
 
-    Returns:
-        Memory usage in megabytes
+    返回：
+        内存占用，单位为 MB。
     """
     import psutil
 
@@ -514,13 +513,13 @@ def get_memory_usage_mb() -> float:
 
 
 def run_with_gc(func):
-    """Run function with garbage collection before and after.
+    """在函数运行前后执行 garbage collection。
 
-    Args:
-        func: Function to run
+    参数：
+        func: 待运行函数。
 
-    Returns:
-        Function result
+    返回：
+        函数结果。
     """
     gc.collect()
     result = func()
@@ -529,14 +528,14 @@ def run_with_gc(func):
 
 
 def save_chart(fig: go.Figure, name: str) -> None:
-    """Save chart to HTML file instead of opening browser."""
+    """将图表保存为 HTML 文件，不打开浏览器。"""
     path = CHARTS_DIR / f"{name}.html"
     fig.write_html(str(path), include_plotlyjs="cdn")
     print(f"Chart saved: {path}")
 
 
 # =============================================================================
-# DATA GENERATION
+# 数据生成
 # =============================================================================
 
 
@@ -545,70 +544,71 @@ def generate_ohlcv_data(
     n_rows: int = N_ROWS_PER_SYMBOL,
     seed: int = 42,
 ) -> pl.DataFrame:
-    """Generate realistic synthetic OHLCV panel data (fully vectorized).
+    """以全向量化方式生成较真实的 OHLCV 面板合成数据。
 
-    Creates a panel dataset with multiple symbols and time-series bars.
-    OHLCV constraints are enforced: H >= max(O,C), L <= min(O,C).
+    生成包含多个标的与时间序列 bar 的面板，并强制满足 OHLCV 约束：
+    ``H >= max(O,C)``、``L <= min(O,C)``。
 
-    This implementation is fully vectorized using numpy arrays, enabling
-    generation of 10M+ rows in seconds (required for XL/XXL scales).
+    实现完全基于 NumPy 数组向量化，可在数秒内生成超过 1,000 万行数据，满足
+    XL/XXL 规模测试要求。
 
-    Args:
-        n_symbols: Number of unique symbols
-        n_rows: Number of rows per symbol
-        seed: Random seed for reproducibility
+    参数：
+        n_symbols: 唯一标的数量。
+        n_rows: 每个标的的记录数。
+        seed: 保证可复现的随机种子。
 
-    Returns:
-        Polars DataFrame with columns: timestamp, symbol, open, high, low, close, volume, vwap, num_trades
+    返回：
+        包含 timestamp、symbol、open、high、low、close、volume、vwap、
+        num_trades 字段的 Polars DataFrame。
     """
     np.random.seed(seed)
     total_rows = n_symbols * n_rows
 
-    # Generate all timestamps at once (vectorized)
+    # 一次性向量化生成全部 timestamp
     base_time = np.datetime64("2024-01-01T00:00:00", "us")
     minute_offsets = np.arange(n_rows, dtype="timedelta64[m]")
     single_symbol_times = base_time + minute_offsets
 
-    # Tile timestamps for all symbols
+    # 为所有标的平铺 timestamp
     timestamps = np.tile(single_symbol_times, n_symbols)
 
-    # Generate symbol array (repeat each symbol n_rows times)
+    # 生成 symbol 数组，每个标的重复 n_rows 次
     symbol_names = np.array([f"SYM_{i:03d}" for i in range(n_symbols)])
     symbols = np.repeat(symbol_names, n_rows)
 
-    # Generate base prices per symbol, then broadcast to all rows
+    # 为各标的生成基础价格，再广播到全部记录
     base_prices = 100 + np.random.randn(n_symbols) * 10  # (n_symbols,)
 
-    # Generate returns for all rows at once: (n_symbols, n_rows)
+    # 一次性生成全部收益，形状为 (n_symbols, n_rows)
     returns = np.random.randn(n_symbols, n_rows) * 0.001
 
-    # Cumulative sum along rows axis, then flatten
+    # 沿时间轴累计求和后展平
     cumret = np.cumsum(returns, axis=1)  # (n_symbols, n_rows)
     prices = (base_prices[:, np.newaxis] * np.exp(cumret)).flatten()  # (total_rows,)
 
-    # Generate intrabar noise for all rows
+    # 为全部记录生成 bar 内噪声
     noise = np.abs(np.random.randn(total_rows)) * 0.002
 
-    # Generate OHLC
+    # 生成 OHLC
     opens = prices * (1 - noise * 0.5)
     closes = prices * (1 + noise * 0.5)
     highs_raw = prices * (1 + noise)
     lows_raw = prices * (1 - noise)
 
-    # Enforce OHLC constraints: H >= max(O,C), L <= min(O,C)
+    # 强制满足 OHLC 约束：H >= max(O,C)，L <= min(O,C)
     highs = np.maximum(np.maximum(opens, closes), highs_raw)
     lows = np.minimum(np.minimum(opens, closes), lows_raw)
 
-    # Generate volume (lognormal distribution)
+    # 按对数正态分布生成成交量
     volumes = np.exp(np.random.randn(total_rows) * 0.5 + 10).astype(np.int64)
 
-    # VWAP approximation: typical price (H+L+C)/3
+    # 以 typical price (H+L+C)/3 近似 VWAP
     vwap = (highs + lows + closes) / 3
 
-    # Number of trades (proportional to volume with noise)
+    # 生成成交笔数，与成交量成比例并加入噪声
     num_trades = (volumes / 1000 + np.random.randint(10, 100, total_rows)).astype(np.int32)
 
-    # Build DataFrame directly from numpy arrays (zero-copy where possible)
+    # 直接由 NumPy 数组构建 DataFrame，尽可能采用 zero-copy
     df = pl.DataFrame(
         {
             "timestamp": timestamps,
@@ -643,21 +643,21 @@ def generate_tick_data(
     n_symbols: int = N_SYMBOLS,
     seed: int = 42,
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Generate realistic synthetic tick data (fully vectorized).
+    """以全向量化方式生成较真实的 tick 合成数据。
 
-    Trades are correlated with quotes (occur near bid/ask) for realistic simulation.
+    成交与报价相关，成交价位于 bid/ask 附近，以接近实际市场结构。
 
-    This implementation is fully vectorized using numpy arrays, enabling
-    generation of millions of ticks in seconds (required for XL/XXL scales).
+    实现完全基于 NumPy 数组向量化，可在数秒内生成数百万条 tick，满足 XL/XXL
+    规模测试要求。
 
-    Args:
-        n_trades: Total number of trade ticks
-        n_quotes: Total number of quote ticks
-        n_symbols: Number of unique symbols
-        seed: Random seed for reproducibility
+    参数：
+        n_trades: 成交 tick 总数。
+        n_quotes: 报价 tick 总数。
+        n_symbols: 唯一标的数量。
+        seed: 保证可复现的随机种子。
 
-    Returns:
-        (trades_df, quotes_df): Tuple of Polars DataFrames
+    返回：
+        ``(trades_df, quotes_df)``，即两个 Polars DataFrame。
     """
     np.random.seed(seed)
 
@@ -665,48 +665,46 @@ def generate_tick_data(
     base_time = np.datetime64("2024-01-01T09:30:00", "us")
 
     # =========================================================================
-    # QUOTES: Fully vectorized generation
+    # QUOTES：全向量化生成
     # =========================================================================
 
-    # Assign quotes to symbols (weighted: some symbols more active)
-    # Use exponential weights so first symbols get more quotes
+    # 按权重将报价分配到标的，使部分标的更活跃；采用指数权重，使前部标的获得
+    # 更多报价。
     weights = np.exp(-np.arange(n_symbols) * 0.1)
     weights = weights / weights.sum()
     quote_symbol_indices = np.random.choice(n_symbols, size=n_quotes, p=weights)
     quote_symbols = symbol_names[quote_symbol_indices]
 
-    # Generate timestamps (100 microseconds apart)
+    # 生成 timestamp，相邻记录间隔 100 微秒
     quote_timestamps = base_time + (np.arange(n_quotes) * 100).astype("timedelta64[us]")
 
-    # Generate mid prices per symbol using random walk
-    # Strategy: for each symbol, generate cumulative random walk, then gather
+    # 使用随机游走生成各标的 mid price：先为每个标的生成累计随机游走，再按记录提取
     quotes_per_symbol = np.bincount(quote_symbol_indices, minlength=n_symbols)
     max_quotes_per_symbol = quotes_per_symbol.max()
 
-    # Generate random walk increments for all symbols at once
-    base_mids = 150 + np.random.randn(n_symbols) * 20  # Starting mid price per symbol
+    # 一次性生成全部标的的随机游走增量
+    base_mids = 150 + np.random.randn(n_symbols) * 20  # 各标的起始 mid price
     walk_increments = np.random.randn(n_symbols, max_quotes_per_symbol) * 0.01
     walk_paths = base_mids[:, np.newaxis] + np.cumsum(walk_increments, axis=1)
 
-    # For each quote, look up the appropriate price from that symbol's walk
-    # Track position within each symbol's sequence
+    # 对每条报价，从对应标的随机游走中查找价格，并跟踪其在标的序列中的位置
     symbol_counters = np.zeros(n_symbols, dtype=np.int64)
     mid_prices = np.empty(n_quotes, dtype=np.float64)
 
-    # Vectorized lookup using cumulative counts
+    # 使用累计计数执行向量化查找
     for sym_idx in range(n_symbols):
         mask = quote_symbol_indices == sym_idx
         count = mask.sum()
         if count > 0:
             mid_prices[mask] = walk_paths[sym_idx, :count]
 
-    # Generate spreads (0.01-0.05% of mid)
+    # 生成 spread，范围为 mid 的 0.01%-0.05%
     spread_pct = 0.0001 + np.abs(np.random.randn(n_quotes)) * 0.0002
     spreads = mid_prices * spread_pct
     bids = mid_prices - spreads / 2
     asks = mid_prices + spreads / 2
 
-    # Generate sizes (lognormal)
+    # 按对数正态分布生成数量
     bid_sizes = np.exp(np.random.randn(n_quotes) * 0.3 + 5).astype(np.int64)
     ask_sizes = np.exp(np.random.randn(n_quotes) * 0.3 + 5).astype(np.int64)
 
@@ -730,25 +728,25 @@ def generate_tick_data(
     )
 
     # =========================================================================
-    # TRADES: Fully vectorized generation
+    # TRADES：全向量化生成
     # =========================================================================
 
-    # Assign trades to symbols (same distribution as quotes)
+    # 按与报价相同的分布将成交分配到标的
     trade_symbol_indices = np.random.choice(n_symbols, size=n_trades, p=weights)
     trade_symbols = symbol_names[trade_symbol_indices]
 
-    # Generate timestamps (100 microseconds apart, offset by 50us from quotes)
+    # 生成 timestamp，相邻记录间隔 100 微秒，并相对报价偏移 50 微秒
     trade_timestamps = base_time + (np.arange(n_trades) * 100 + 50).astype("timedelta64[us]")
 
-    # Generate sizes
+    # 生成成交数量
     trade_sizes = np.exp(np.random.randn(n_trades) * 0.3 + 5).astype(np.int64)
 
-    # Build preliminary trades DataFrame
+    # 构建初步 trades DataFrame
     trades_prelim = pl.DataFrame(
         {
             "timestamp": trade_timestamps,
             "symbol": trade_symbols,
-            "price": np.zeros(n_trades),  # Placeholder
+            "price": np.zeros(n_trades),  # 占位值
             "size": trade_sizes,
         },
         schema={
@@ -759,7 +757,7 @@ def generate_tick_data(
         },
     )
 
-    # Use ASOF join to match each trade with most recent quote
+    # 使用 ASOF join，将每笔成交匹配到最近一条报价
     trades_with_quotes = trades_prelim.join_asof(
         quotes_df.sort(["symbol", "timestamp"]),
         on="timestamp",
@@ -767,25 +765,25 @@ def generate_tick_data(
         strategy="backward",
     )
 
-    # Calculate trade prices: 25% at ask, 25% at bid, 50% at mid
+    # 计算成交价：25% 在 ask、25% 在 bid、50% 在 mid
     trade_sides = np.random.rand(n_trades)
     bid_arr = trades_with_quotes["bid"].to_numpy()
     ask_arr = trades_with_quotes["ask"].to_numpy()
 
     trade_prices = np.where(
         trade_sides < 0.25,
-        ask_arr,  # Buy at ask (25%)
+        ask_arr,  # 25% 的买单在 ask 成交
         np.where(
             trade_sides < 0.5,
-            bid_arr,  # Sell at bid (25%)
-            (bid_arr + ask_arr) / 2,  # Mid (50%)
+            bid_arr,  # 25% 的卖单在 bid 成交
+            (bid_arr + ask_arr) / 2,  # 中间价（50%）
         ),
     )
 
-    # Handle NaN prices (trades before first quote)
+    # 处理首条报价之前成交导致的 NaN 价格
     trade_prices = np.where(np.isnan(trade_prices), 150.0, trade_prices)
 
-    # Create final trades DataFrame
+    # 构建最终 trades DataFrame
     trades_df = pl.DataFrame(
         {
             "timestamp": trades_with_quotes["timestamp"],
@@ -799,16 +797,16 @@ def generate_tick_data(
 
 
 # =============================================================================
-# RESULTS STORAGE
+# 结果保存
 # =============================================================================
 
-# Map benchmark_type to clean filename prefixes
+# 将 benchmark_type 映射为规范文件名前缀
 BENCHMARK_TYPE_TO_FILENAME = {
     "formats": "file_formats",
     "embedded": "embedded_dbs",
     "pandas_polars": "pandas_polars",
     "servers": "server_dbs",
-    # Legacy mappings
+    # 兼容旧版映射
     "local": "local",
     "server": "server",
 }
@@ -817,26 +815,27 @@ BENCHMARK_TYPE_TO_FILENAME = {
 def save_benchmark_results(
     results: list[BenchmarkResult], benchmark_type: str, scale: str | None = None
 ) -> Path:
-    """Save benchmark results to CSV for book publication.
+    """将 benchmark 结果保存为供出版使用的 CSV。
 
-    Results are saved to output/benchmark/ with clean filenames for citation in prose.
-    Example: file_formats_l.csv, embedded_dbs_xl.csv
+    结果以规范文件名保存到 ``output/benchmark/``，便于正文引用，例如
+    ``file_formats_l.csv``、``embedded_dbs_xl.csv``。
 
-    Args:
-        results: List of BenchmarkResult objects
-        benchmark_type: "formats", "embedded", "pandas_polars", "servers"
-        scale: Scale level (S, L, XL, etc.) or None for auto-detect
+    参数：
+        results: ``BenchmarkResult`` 对象列表。
+        benchmark_type: ``"formats"``、``"embedded"``、``"pandas_polars"``
+            或 ``"servers"``。
+        scale: S、L、XL 等规模级别；None 表示自动识别。
 
-    Returns:
-        Path to saved CSV file
+    返回：
+        已保存 CSV 文件的 Path。
     """
     if scale is None:
         scale = ACTIVE_SCALE
 
-    # Clean filename prefix
+    # 规范文件名前缀
     filename_prefix = BENCHMARK_TYPE_TO_FILENAME.get(benchmark_type, benchmark_type)
 
-    # Create results DataFrame
+    # 构建结果 DataFrame
     df = pl.DataFrame(
         [
             {
@@ -857,7 +856,7 @@ def save_benchmark_results(
         ]
     )
 
-    # Save as CSV (for book tables and prose citation)
+    # 保存为 CSV，供书中表格与正文引用
     csv_path = RESULTS_DIR / f"{filename_prefix}_{scale.lower()}.csv"
     df.write_csv(csv_path)
 
@@ -866,18 +865,18 @@ def save_benchmark_results(
 
 
 # =============================================================================
-# PRINT CONFIGURATION (only when BENCHMARK_VERBOSE=1 or running as main)
+# 输出配置，仅在 BENCHMARK_VERBOSE=1 或作为主程序运行时启用
 # =============================================================================
 
 
 def print_config() -> None:
-    """Print current benchmark configuration."""
+    """输出当前 benchmark 配置。"""
     print(f"📊 Scale: {ACTIVE_SCALE} ({scale_cfg['target_memory']} target)")
     print(f"   OHLCV: {N_SYMBOLS} symbols × {N_ROWS_PER_SYMBOL:,} rows/symbol")
     print(f"   Ticks: {N_TICKS_TRADES:,} trades, {N_TICKS_QUOTES:,} quotes")
     print(f"   Timing runs: {TIMING_RUNS}")
 
 
-# Only print on import if explicitly requested
+# 仅在显式请求时于 import 阶段输出
 if BENCHMARK_VERBOSE:
     print_config()

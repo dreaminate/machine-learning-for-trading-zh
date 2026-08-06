@@ -14,51 +14,50 @@
 # ---
 
 # %% [markdown]
-# # On-Chain Fundamentals: DeFi TVL as Alternative Data
+# # 链上基本面：将 DeFi TVL 作为另类数据
 #
-# **Chapter 4: Fundamental and Alternative Data**
-# **Docker image**: `ml4t`
-# **Section Reference**: See Section 4.4 for alternative data evaluation concepts
+# **第 4 章：基本面数据与另类数据**
+# **Docker 镜像**：`ml4t`
+# **对应小节**：另类数据评估见 4.4 节
 #
-# ## Purpose
+# ## 研究目的
 #
-# Digital assets provide unprecedented transparency: all transactions are public and verifiable.
-# This "radical transparency" enables analysis of protocol metrics and ecosystem health that
-# would be impossible in traditional markets. This notebook demonstrates how to source and
-# analyze **DeFi Total Value Locked (TVL)** as an on-chain fundamental indicator.
+# 数字资产具有传统市场难以达到的透明度：所有交易均公开且可核验。这种“彻底透明”使
+# 研究者能够分析协议指标与生态健康状况。本 Notebook 展示如何获取并分析 **DeFi 总锁仓
+# 价值（Total Value Locked，TVL）**，将其作为链上基本面指标。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# After completing this notebook, you will be able to:
-# - Understand TVL as a fundamental metric for DeFi protocols
-# - Load real TVL data from DeFi Llama (free, no API key)
-# - Load ETH prices via CoinGecko (via ml4t-data)
-# - Calculate on-chain features for trading strategies
-# - Analyze TVL's relationship with crypto returns
+# 完成本 Notebook 后，你应能够：
+# - 理解 TVL 作为 DeFi 协议基本面指标的含义；
+# - 从免费且无需 API 密钥的 DeFi Llama 加载真实 TVL 数据；
+# - 通过 ml4t-data 的 CoinGecko 数据源加载 ETH 价格；
+# - 计算供交易策略使用的链上特征；
+# - 分析 TVL 与加密资产收益率的关系。
 #
-# ## Data Sources (All Free)
+# ## 数据源（均免费）
 #
-# | Source | Metrics | API |
-# |--------|---------|-----|
-# | **DeFi Llama** | TVL by chain, protocol, category | `api.llama.fi/` |
-# | **CoinGecko** | ETH/BTC prices via ml4t-data | `CoinGeckoProvider` |
+# | 数据源 | 指标 | API |
+# |--------|------|-----|
+# | **DeFi Llama** | 按区块链、协议、类别划分的 TVL | `api.llama.fi/` |
+# | **CoinGecko** | 通过 ml4t-data 获取 ETH/BTC 价格 | `CoinGeckoProvider` |
 #
-# ## Cross-References
+# ## 前后关联
 #
-# - **Upstream**: Free public APIs (no paid data required!)
-# - **Downstream**: Chapter 8 crypto features, Chapter 12 crypto models
-# - **Related**: `07_macro_data_alignment.py` (traditional macro alignment)
-# - **Evaluation**: `11_defi_tvl_evaluation.py` (alt data due diligence)
+# - **上游**：免费公开 API，无需付费数据；
+# - **下游**：第 8 章加密资产特征、第 12 章加密资产模型；
+# - **相关内容**：`07_macro_data_alignment.py`，传统宏观数据对齐；
+# - **评估**：`11_defi_tvl_evaluation.py`，另类数据尽职调查。
 #
-# ## Key Concepts
+# ## 核心概念
 #
-# - **TVL (Total Value Locked)**: Assets deposited in DeFi protocols
-# - **Chain TVL**: Aggregate value locked on a blockchain (Ethereum, Solana, etc.)
-# - **Protocol TVL**: Value locked in specific protocols (Aave, Uniswap, etc.)
-# - **TVL/Market Cap**: Valuation ratio for crypto ecosystems
+# - **TVL（Total Value Locked）**：存入 DeFi 协议的资产；
+# - **区块链 TVL**：锁定在某条区块链上的总价值，例如 Ethereum、Solana；
+# - **协议 TVL**：锁定在特定协议中的价值，例如 Aave、Uniswap；
+# - **TVL/市值**：加密资产生态的估值比率。
 
 # %%
-"""On-Chain Fundamentals: DeFi TVL as Alternative Data — source and analyze DeFi TVL for crypto trading signals."""
+"""获取并分析 DeFi TVL，将其作为加密资产交易信号的链上基本面数据。"""
 
 import warnings
 
@@ -74,50 +73,45 @@ print("On-Chain Fundamentals: DeFi TVL Analysis")
 
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 默认配置；CI 中由 Papermill 注入覆盖参数
 
 # %% [markdown]
 # ---
 #
-# ## Section 1: Understanding DeFi TVL
+# ## 第 1 节：理解 DeFi TVL
 #
-# **Total Value Locked (TVL)** measures the aggregate value of crypto assets deposited
-# in decentralized finance protocols. It serves as a fundamental metric for:
+# **总锁仓价值（TVL）**衡量存入去中心化金融协议的加密资产总价值，可用于观察：
 #
-# - **Ecosystem health**: Higher TVL = more capital deployed = stronger ecosystem
-# - **Protocol adoption**: TVL growth indicates user/capital inflows
-# - **Yield opportunities**: TVL often correlates with yield farming activity
-# - **Risk appetite**: TVL drawdowns often precede broader crypto corrections
+# - **生态健康状况**：TVL 越高，表示投入的资本越多，生态越强；
+# - **协议采用率**：TVL 增长通常表示用户增加或资本流入；
+# - **收益机会**：TVL 经常与流动性挖矿活动相关；
+# - **风险偏好**：TVL 回撤往往早于更广泛的加密资产价格调整。
 #
-# ### Why TVL Matters for Trading — Working Hypotheses
+# ### TVL 对交易研究的意义：待检验假设
 #
-# The mapping below is the conventional starting story; Sections 7 and 8
-# put each hypothesis under empirical scrutiny over the joined window.
+# 下表是常见的初始叙事；第 7、8 节将在合并后的样本区间内逐项做实证检验。
 #
-# | Pattern | Conventional reading |
-# |---------|----------------------|
-# | TVL growth > ETH growth | Capital inflows; bullish DeFi sentiment |
-# | TVL decline + ETH stable | Risk-off; capital exiting DeFi |
-# | TVL spike | New yield opportunities or protocol launches |
-# | TVL crash | Exploit, liquidations, or market panic |
+# | 模式 | 常见解读 |
+# |------|----------|
+# | TVL 增速 > ETH 增速 | 资本流入；DeFi 情绪偏多 |
+# | TVL 下降 + ETH 稳定 | 风险偏好下降；资本退出 DeFi |
+# | TVL 激增 | 出现新的收益机会或协议上线 |
+# | TVL 暴跌 | 漏洞攻击、清算或市场恐慌 |
 
 # %% [markdown]
 # ---
 #
-# ## Section 2: Load DeFi TVL from DeFi Llama
+# ## 第 2 节：从 DeFi Llama 加载 DeFi TVL
 #
-# TVL snapshots come from the canonical downloader, which caches the
-# DeFi Llama feeds as parquet so this notebook is entirely offline once
-# the data is on disk:
+# TVL 快照由仓库统一的下载器获取，并将 DeFi Llama 数据缓存为 Parquet。数据落盘后，
+# 本 Notebook 可完全离线运行：
 #
 # ```bash
 # python data/crypto/onchain/download.py --dataset defillama
 # ```
 #
-# The loaders raise `DataNotFoundError` with the exact command if the
-# file is missing, so there is no hidden network or synthetic-data
-# fallback — if a chain is not on disk, the reader knows exactly what
-# to run.
+# 若文件缺失，加载器会抛出 `DataNotFoundError` 并给出准确命令，不会隐式访问网络或使用
+# 合成数据作为替代。若某条区块链的数据尚未落盘，读者可以直接按提示执行命令。
 
 # %%
 total_tvl = load_defillama_chain_tvl("total").with_columns(
@@ -128,7 +122,7 @@ print(f"Date range: {total_tvl['timestamp'].min()} → {total_tvl['timestamp'].m
 total_tvl.tail(5)
 
 # %%
-# Per-chain TVL (Ethereum, Solana, BSC, Arbitrum by default)
+# 分区块链 TVL；默认使用 Ethereum、Solana、BSC、Arbitrum
 chains = ["Ethereum", "Solana", "BSC", "Arbitrum"]
 chain_tvls = []
 for chain in chains:
@@ -146,15 +140,15 @@ chain_data.tail(5)
 # %% [markdown]
 # ---
 #
-# ## Section 3: Load ETH Prices via CoinGecko
+# ## 第 3 节：通过 CoinGecko 加载 ETH 价格
 #
-# We use `ml4t-data`'s CoinGeckoProvider for consistent, reliable price data.
+# 使用 `ml4t-data` 的 CoinGeckoProvider 获取口径一致的价格数据。
 
 # %%
-# ETH prices come from the same canonical downloader
+# ETH 价格来自同一个统一下载器
 # (python data/crypto/onchain/download.py --dataset coingecko).
-# Free-tier window is the trailing 365 days — re-run the downloader to
-# refresh. For longer history, use a provider with a paid tier.
+# 免费层只覆盖最近 365 日；重新运行下载器可刷新数据。若需要更长历史，应改用提供付费层
+# 的数据服务商。
 eth_prices = load_coingecko_ohlcv("ethereum")
 print(f"ETH prices: {eth_prices.shape}")
 print(f"Window: {eth_prices['timestamp'].min()} → {eth_prices['timestamp'].max()}")
@@ -162,12 +156,11 @@ print(f"Window: {eth_prices['timestamp'].min()} → {eth_prices['timestamp'].max
 # %% [markdown]
 # ---
 #
-# ## Section 4: Merge TVL and Price Data
+# ## 第 4 节：合并 TVL 与价格数据
 #
-# The CoinGecko free-tier window of 365 trailing days bounds the joined
-# dataset. The TVL series itself goes back to 2017 — substituting a paid
-# price feed (or the longer Binance / Kraken history loaded in
-# `02_crypto_perps_funding`) extends the analysis to the full TVL history.
+# 合并数据的区间受 CoinGecko 免费层最近 365 日限制。TVL 序列本身始于 2017 年；若改用
+# 付费价格数据源，或 `02_crypto_perps_funding` 中加载的更长 Binance/Kraken 历史，即可将
+# 分析扩展到完整 TVL 历史。
 
 # %%
 combined = (
@@ -190,10 +183,10 @@ combined.tail(5)
 # %% [markdown]
 # ---
 #
-# ## Section 5: Visualize TVL and ETH Price Relationship
+# ## 第 5 节：可视化 TVL 与 ETH 价格的关系
 
 # %%
-# Plot TVL vs ETH price
+# 绘制 TVL 与 ETH 价格
 fig = make_subplots(
     rows=2,
     cols=1,
@@ -247,12 +240,12 @@ fig.show()
 # %% [markdown]
 # ---
 #
-# ## Section 6: Create On-Chain Trading Features
+# ## 第 6 节：构造链上交易特征
 
 
 # %%
 def create_tvl_features(df: pl.DataFrame) -> pl.DataFrame:
-    """Compute TVL momentum, valuation, and regime features."""
+    """计算 TVL 动量、估值与市场状态特征。"""
     return df.with_columns(
         pl.col("tvl_bn").pct_change(7).alias("tvl_growth_7d"),
         pl.col("tvl_bn").pct_change(30).alias("tvl_growth_30d"),
@@ -293,12 +286,12 @@ features.select(
 # %% [markdown]
 # ---
 #
-# ## Section 7: Analyze TVL as a Trading Signal
+# ## 第 7 节：分析 TVL 交易信号
 #
-# Does TVL momentum predict future ETH returns?
+# 检验 TVL 动量能否预测未来 ETH 收益率。
 
 # %%
-# Calculate forward returns
+# 计算远期收益率
 analysis = features.with_columns(
     [
         pl.col("eth_return_30d").shift(-30).alias("fwd_eth_return_30d"),
@@ -306,7 +299,7 @@ analysis = features.with_columns(
     ]
 ).filter(pl.col("fwd_eth_return_30d").is_not_null())
 
-# Regime analysis
+# 市场状态分析
 regime_returns = (
     analysis.filter(pl.col("tvl_regime").is_not_null())
     .group_by("tvl_regime")
@@ -322,7 +315,7 @@ regime_returns = (
 regime_returns
 
 # %%
-# Visualize regime returns
+# 可视化各市场状态的收益率
 fig = go.Figure(
     data=[
         go.Bar(
@@ -345,23 +338,17 @@ fig.update_layout(
 fig.show()
 
 # %% [markdown]
-# The empirical regime ranking inverts the naive narrative in Section 1.
-# Over the trailing year on disk, the **expansion** regime — TVL more than
-# one standard deviation above its 90-day mean — produces the *worst*
-# average forward 30-day ETH return; the **neutral** band produces the
-# best. Two readings are consistent with this:
+# 实证市场状态排序与第 1 节的朴素叙事相反。在本地最近一年样本中，**expansion** 状态，
+# 即 TVL 高于 90 日均值一个标准差以上时，未来 30 日 ETH 平均收益率最差；**neutral**
+# 区间表现最好。该结果可从两方面理解：
 #
-# 1. **Mean-reversion in TVL.** A z-score above +1 marks a stretched
-#    reading that is more likely to revert than to extend, dragging
-#    forward returns with it.
-# 2. **Sample-window dependence.** The CoinGecko free-tier window covers
-#    a single 365-day slice that includes both a TVL peak and a
-#    drawdown; longer histories with paid feeds are needed before this
-#    pattern can be treated as a stable signal.
+# 1. **TVL 均值回归**：z-score 高于 +1 表示 TVL 已处于偏高位置，相比继续上行，更可能
+#    回归均值，并拖累远期收益率；
+# 2. **样本窗口依赖**：CoinGecko 免费层窗口只覆盖一个 365 日区间，其中同时包含 TVL
+#    峰值与回撤。只有接入付费数据源并扩展历史后，才能判断该模式是否构成稳定信号。
 #
-# Either way, the qualitative table in Section 1 ("TVL growth → bullish")
-# is a starting hypothesis, not a verified result, and the IC analysis in
-# the next cell quantifies the linear version of this relationship.
+# 因此，第 1 节“TVL 增长 → 看多”的定性表格只是待检验假设，不是已验证结论。下一个单元
+# 的 IC 分析将量化这一关系的线性形式。
 
 # %%
 ic = (
@@ -377,10 +364,9 @@ print(f"IC(TVL growth → forward 30d ETH return) = {ic:+.3f}  ({band} linear si
 # %% [markdown]
 # ---
 #
-# ## Section 8: Summary Statistics
+# ## 第 8 节：汇总统计
 #
-# A compact summary of TVL level, dispersion, and recent dynamics over the
-# joined window, plus the latest reading.
+# 汇总合并样本区间内 TVL 的水平、离散程度与近期动态，并报告最新读数。
 
 # %%
 features.select(
@@ -403,31 +389,23 @@ features.tail(1).select(
 # %% [markdown]
 # ---
 #
-# ## Key Takeaways
+# ## 核心结论
 #
-# 1. **DeFi Llama supplies a free, multi-year TVL panel.** The total
-#    series spans 2017-09-27 to the current date; per-chain coverage
-#    starts at each chain's launch (Solana 2021, Arbitrum 2021, BSC 2020).
-# 2. **The price feed is the binding constraint.** CoinGecko's free tier
-#    caps history at 365 days, so the joined panel reduces to one
-#    trailing year. Longer studies require a paid feed or an exchange
-#    OHLCV history.
-# 3. **Ethereum still dominates trailing-30-day chain TVL share**, with
-#    Solana, BSC, and Arbitrum sharing the remainder.
-# 4. **Naive "expansion = bullish" framing is empirically backwards over
-#    this window.** The +1σ TVL regime delivers the worst forward 30-day
-#    ETH return; the linear IC of TVL growth vs forward returns is small
-#    and positive. Treat the regime table in Section 1 as a hypothesis
-#    template, not a verified rule.
-# 5. **TVL belongs in the feature set, not the conclusion.** It is one
-#    cross-asset signal — combine with price-based momentum, funding,
-#    and macro features before drawing trading conclusions.
+# 1. **DeFi Llama 免费提供多年 TVL 面板**：总序列从 2017-09-27 延续至当前日期；各区块链
+#    的覆盖从其上线时开始，例如 Solana 与 Arbitrum 为 2021 年，BSC 为 2020 年；
+# 2. **价格数据源是约束分析区间的主要因素**：CoinGecko 免费层将历史限制在 365 日，合并
+#    后的面板因此只有最近一年。更长期研究需要付费数据源或交易所 OHLCV 历史；
+# 3. **按最近 30 日各区块链 TVL 份额计算，Ethereum 仍占主导**，其余份额由 Solana、BSC
+#    与 Arbitrum 分配；
+# 4. **在当前样本区间内，朴素的“扩张 = 看多”叙事与实证结果相反**：+1σ TVL 状态的未来
+#    30 日 ETH 收益率最差；TVL 增长与远期收益率的线性 IC 较小且为正。第 1 节的市场状态表
+#    应视为假设模板，而不是已验证规则；
+# 5. **TVL 应进入特征集，而不应直接充当结论**：它只是一个跨资产信号。得出交易结论前，
+#    应与价格动量、资金费率与宏观特征结合。
 #
-# ## Next Steps
+# ## 后续学习
 #
-# - `11_defi_tvl_evaluation.py` — formal alpha/decay/cost evaluation of
-#   TVL signals, mapped to the Chapter 4 alt-data framework.
-# - Chapter 8 — feature engineering for crypto including on-chain
-#   composite scores.
-# - Chapter 12 — gradient-boosted models that ingest TVL features for
-#   crypto trading.
+# - `11_defi_tvl_evaluation.py`：按照第 4 章另类数据框架，对 TVL 信号做正式的 alpha、衰减
+#   与成本评估；
+# - 第 8 章：加密资产特征工程，包括链上综合得分；
+# - 第 12 章：将 TVL 特征输入梯度提升模型，构建加密资产交易模型。

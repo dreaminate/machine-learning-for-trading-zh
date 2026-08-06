@@ -1,4 +1,4 @@
-"""Shared helpers for latent factor runners."""
+"""供潜在因子运行器共用的辅助函数。"""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ def resolve_checkpoint_epochs(
     checkpoint_epochs: Sequence[int] | None = None,
     include_final: bool = True,
 ) -> list[int]:
-    """Resolve the checkpoint grid for a training run."""
+    """解析一次训练运行的检查点网格。"""
     if max_epoch < 1:
         raise ValueError(f"max_epoch must be positive; got {max_epoch}")
 
@@ -45,7 +45,7 @@ def summarize_predictions(
     *,
     task_type: TaskType,
 ) -> dict[str, float | int | None]:
-    """Summarize validation predictions with task-appropriate metrics."""
+    """使用与任务匹配的指标汇总验证集预测。"""
     valid = np.isfinite(y_true) & np.isfinite(y_score)
     if not valid.any():
         if task_type == "classification":
@@ -78,7 +78,7 @@ def mean_cross_sectional_spearman(
     y_true: np.ndarray,
     y_score: np.ndarray,
 ) -> float | None:
-    """Average cross-sectional Spearman IC across dates."""
+    """计算跨日期的平均截面 Spearman IC。"""
     if y_true.shape != y_score.shape:
         raise ValueError("y_true and y_score must have the same shape")
 
@@ -120,7 +120,7 @@ def mean_cross_sectional_spearman(
 
 
 def average_ranks(values: np.ndarray) -> np.ndarray:
-    """Average ranks with stable tie handling."""
+    """在稳定处理并列值的前提下计算平均秩。"""
     values = np.asarray(values, dtype=np.float64)
     order = np.argsort(values, kind="mergesort")
     sorted_values = values[order]

@@ -1,4 +1,4 @@
-"""Crypto loaders: market (OHLCV, premium index) and on-chain (DefiLlama TVL, CoinGecko)."""
+"""加密资产加载器：市场数据（OHLCV、premium index）与 on-chain 数据（DefiLlama TVL、CoinGecko）。"""
 
 from typing import Literal
 
@@ -10,15 +10,16 @@ from utils.data_quality import apply_max_symbols
 
 
 def list_crypto_perps() -> list[str]:
-    """List perpetual-futures symbols available in the local data store.
+    """列出本地数据存储中可用的永续期货标的。
 
-    Returns:
-        Sorted list of Binance USDT perps (e.g., ``["AAVEUSDT", ..., "XRPUSDT"]``).
+    返回：
+        已排序的 Binance USDT 永续期货列表，例如
+        ``["AAVEUSDT", ..., "XRPUSDT"]``。
 
-    Raises:
-        DataNotFoundError: If ``crypto/perps_1h.parquet`` is missing.
+    异常：
+        DataNotFoundError: 缺少 ``crypto/perps_1h.parquet`` 时抛出。
 
-    Example:
+    示例：
         >>> list_crypto_perps()[:3]
         ['AAVEUSDT', 'ADAUSDT', 'APTUSDT']
     """
@@ -40,18 +41,18 @@ def load_crypto_premium(
     end_date: str | None = None,
     max_symbols: int = 0,
 ) -> pl.DataFrame:
-    """Load crypto premium index for funding rate arbitrage case study.
+    """加载 funding rate 套利案例使用的加密资产 premium index。
 
-    Args:
-        frequency: Data frequency. "8h" aligns with Binance funding settlement times
-            (00:00, 08:00, 16:00 UTC). Default is "8h".
-        symbols: Optional list of symbols to filter (e.g., ["BTCUSDT", "ETHUSDT"])
-        start_date: Optional start date (YYYY-MM-DD format)
-        end_date: Optional end date (YYYY-MM-DD format)
-        max_symbols: Limit to N random symbols (0 = all). Seed-deterministic.
+    参数：
+        frequency: 数据频率。``"8h"`` 与 Binance funding 结算时点对齐，
+            即 UTC 00:00、08:00、16:00；默认 ``"8h"``。
+        symbols: 可选标的列表，例如 ``["BTCUSDT", "ETHUSDT"]``。
+        start_date: 可选起始日期，格式为 YYYY-MM-DD。
+        end_date: 可选结束日期，格式为 YYYY-MM-DD。
+        max_symbols: 最多保留 N 个按固定 seed 随机抽取的标的；0 表示全部。
 
-    Returns:
-        DataFrame with columns: timestamp, symbol, premium_index_open/high/low/close
+    返回：
+        包含 timestamp、symbol、premium_index_open/high/low/close 的 DataFrame。
     """
     filename = f"premium_index_{frequency}.parquet"
     path = ML4T_DATA_PATH / "crypto" / "market" / filename
@@ -65,7 +66,7 @@ def load_crypto_premium(
 
     df = pl.read_parquet(path)
 
-    # Apply filters
+    # 应用筛选条件
     if symbols:
         df = df.filter(pl.col("symbol").is_in(symbols))
     if start_date:
@@ -83,20 +84,20 @@ def load_crypto_perps(
     end_date: str | None = None,
     max_symbols: int = 0,
 ) -> pl.DataFrame:
-    """Load crypto perpetual futures OHLCV data.
+    """加载加密资产永续期货 OHLCV 数据。
 
-    Args:
-        frequency: Data frequency. "1h" for raw hourly data, "8h" for funding-aligned
-            8-hour bars (00:00, 08:00, 16:00 UTC - standard funding settlement times).
-        symbols: Optional list of symbols to filter (e.g., ["BTCUSDT", "ETHUSDT"])
-        start_date: Optional start date (YYYY-MM-DD format)
-        end_date: Optional end date (YYYY-MM-DD format)
-        max_symbols: Limit to N random symbols (0 = all). Seed-deterministic.
+    参数：
+        frequency: 数据频率。``"1h"`` 返回原始小时频数据；``"8h"`` 返回与
+            funding 结算时点对齐的 8 小时 bar，即 UTC 00:00、08:00、16:00。
+        symbols: 可选标的列表，例如 ``["BTCUSDT", "ETHUSDT"]``。
+        start_date: 可选起始日期，格式为 YYYY-MM-DD。
+        end_date: 可选结束日期，格式为 YYYY-MM-DD。
+        max_symbols: 最多保留 N 个按固定 seed 随机抽取的标的；0 表示全部。
 
-    Returns:
-        DataFrame with columns: timestamp, symbol, open, high, low, close, volume
+    返回：
+        包含 timestamp、symbol、open、high、low、close、volume 的 DataFrame。
     """
-    # Always load from 1h source
+    # 始终从 1 小时频源数据加载
     filename = "perps_1h.parquet"
     path = ML4T_DATA_PATH / "crypto" / "market" / filename
     if not path.exists():
@@ -115,21 +116,21 @@ def load_crypto_perps(
         e = pl.lit(d).str.to_datetime()
         return e.dt.replace_time_zone(tz) if tz else e
 
-    # Apply filters before resampling (parquet pushdown via row-group pruning)
+    # 重采样前应用筛选，通过 row-group pruning 下推到 parquet
     if symbols:
         lf = lf.filter(pl.col("symbol").is_in(symbols))
     if start_date:
         lf = lf.filter(pl.col("timestamp") >= _ts_lit(start_date))
     if end_date:
-        # Include the entire end_date for intraday
+        # 日内数据纳入 end_date 当日全部记录
         lf = lf.filter(pl.col("timestamp") < _ts_lit(end_date) + pl.duration(days=1))
 
     df = lf.collect()
-    # Apply max_symbols before resampling
+    # 重采样前应用 max_symbols
     df = apply_max_symbols(df, max_symbols)
 
     if frequency == "8h":
-        # Resample to 8H aligned with funding settlement times (00:00, 08:00, 16:00 UTC)
+        # 重采样为与 funding 结算时点对齐的 8 小时 bar，即 UTC 00:00、08:00、16:00
         df = (
             df.sort(["symbol", "timestamp"])
             .group_by_dynamic(
@@ -150,7 +151,7 @@ def load_crypto_perps(
             .sort(["symbol", "timestamp"])
         )
 
-        # Join premium index data (8H aligned, same schedule as funding settlements)
+        # 连接 8 小时频 premium index，其时间表与 funding 结算一致
         premium_path = ML4T_DATA_PATH / "crypto" / "market" / "premium_index_8h.parquet"
         if premium_path.exists():
             premium = pl.read_parquet(premium_path)
@@ -161,21 +162,21 @@ def load_crypto_perps(
     return df
 
 
-# --- On-chain / DeFi metrics ---
+# --- On-chain / DeFi 指标 ---
 
 
 def load_defillama_chain_tvl(chain: str = "total") -> pl.DataFrame:
-    """Load historical Total Value Locked (TVL) from DefiLlama.
+    """从 DefiLlama 加载历史 Total Value Locked（TVL）。
 
-    Produced by `data/crypto/onchain/download.py`.
+    数据由 ``data/crypto/onchain/download.py`` 生成。
 
-    Args:
-        chain: "total" for aggregate DeFi TVL across all chains (default),
-            or a chain name like "Ethereum", "Solana", "BSC", "Arbitrum".
-            Matches the filename suffix (lowercased).
+    参数：
+        chain: ``"total"``（默认）表示全部 chain 的 DeFi TVL 汇总；也可指定
+            ``"Ethereum"``、``"Solana"``、``"BSC"``、``"Arbitrum"`` 等 chain，
+            与小写文件名后缀匹配。
 
-    Returns:
-        DataFrame with `timestamp` (Date) and `tvl_usd` (float) columns.
+    返回：
+        包含 Date 类型 ``timestamp`` 与 float 类型 ``tvl_usd`` 的 DataFrame。
     """
     suffix = chain.lower()
     path = ML4T_DATA_PATH / "crypto" / "onchain" / f"defillama_tvl_{suffix}.parquet"
@@ -191,16 +192,16 @@ def load_defillama_chain_tvl(chain: str = "total") -> pl.DataFrame:
 
 
 def load_coingecko_ohlcv(coin: str = "ethereum") -> pl.DataFrame:
-    """Load daily prices/volume for one coin from CoinGecko.
+    """从 CoinGecko 加载单一币种的日频价格与成交量。
 
-    Produced by `data/crypto/onchain/download.py --dataset coingecko`.
-    Free-tier window is 365 days; re-run the downloader to refresh.
+    数据由 ``data/crypto/onchain/download.py --dataset coingecko`` 生成。
+    free tier 只覆盖 365 天，需要重新运行下载器刷新。
 
-    Args:
-        coin: CoinGecko coin id (lowercase). Defaults to "ethereum".
+    参数：
+        coin: 小写 CoinGecko coin id，默认为 ``"ethereum"``。
 
-    Returns:
-        DataFrame with `timestamp` (Date), `price_usd`, `volume_usd`.
+    返回：
+        包含 Date 类型 ``timestamp``、``price_usd``、``volume_usd`` 的 DataFrame。
     """
     path = ML4T_DATA_PATH / "crypto" / "onchain" / f"coingecko_{coin.lower()}.parquet"
     if not path.exists():

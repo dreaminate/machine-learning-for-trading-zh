@@ -1,17 +1,14 @@
-"""Tests for case_studies/utils/cv_window.py P2.6 fixes (#2471).
+"""测试 ``case_studies/utils/cv_window.py`` 的 P2.6 修正（#2471）。
 
-Covers:
+覆盖范围：
 
-1. ``_fold_splits`` raises ``ValueError`` with the actionable
-   "Add buffer to labels.buffer..." hint when ``label_buffer`` is
-   missing from setup.yaml — restores the loud-fail contract that
-   matches ``utils.modeling.load_modeling_dataset``.
-2. ``_fold_splits`` detects the time column from the parquet schema
-   (``timestamp`` else ``date``), so legacy parquets that haven't
-   migrated to the canonical ``timestamp`` name don't crash with
-   ``ColumnNotFoundError``.
-3. ``_fold_splits`` returns ``None`` when the label parquet doesn't
-   exist (unchanged contract).
+1. ``setup.yaml`` 缺少 ``label_buffer`` 时，``_fold_splits`` 抛出
+   ``ValueError``，并提供 "Add buffer to labels.buffer..." 修复提示；恢复与
+   ``utils.modeling.load_modeling_dataset`` 一致的显式失败契约。
+2. ``_fold_splits`` 从 parquet schema 检测时间列，优先 ``timestamp``，否则使用
+   ``date``；尚未迁移到规范 ``timestamp`` 列名的旧 parquet 不会因
+   ``ColumnNotFoundError`` 崩溃。
+3. 标签 parquet 不存在时，``_fold_splits`` 仍返回 ``None``，保持原契约。
 """
 
 from __future__ import annotations
@@ -26,10 +23,10 @@ import yaml
 
 @pytest.fixture
 def isolated_case_study(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Redirect get_case_study_dir to tmp_path via ML4T_OUTPUT_DIR.
+    """通过 ``ML4T_OUTPUT_DIR`` 将 ``get_case_study_dir`` 重定向到 ``tmp_path``。
 
-    Also clears the _fold_splits / _load_setup_yaml / _holdout_window
-    lru caches so tests don't leak case-study state across runs.
+    同时清空 ``_fold_splits``、``_load_setup_yaml`` 与 ``_holdout_window`` 的 LRU
+    缓存，避免不同测试运行之间泄漏案例状态。
     """
     monkeypatch.setenv("ML4T_OUTPUT_DIR", str(tmp_path))
 
@@ -67,7 +64,7 @@ def _seed_setup_yaml(cs_dir: Path, *, with_buffer: bool, label: str) -> None:
 
 
 def _seed_label_parquet(cs_dir: Path, *, label: str, date_col: str) -> None:
-    """Write a minimal label parquet with the given time column name."""
+    """写入使用指定时间列名的最小标签 parquet。"""
     labels_dir = cs_dir / "labels"
     labels_dir.mkdir(parents=True, exist_ok=True)
     dates = pl.date_range(start=date(2020, 1, 1), end=date(2023, 12, 31), interval="1d", eager=True)
@@ -84,7 +81,7 @@ def _seed_label_parquet(cs_dir: Path, *, label: str, date_col: str) -> None:
 def test_missing_label_buffer_raises_with_actionable_hint(
     isolated_case_study: Path,
 ) -> None:
-    """Setup.yaml without labels.buffer must raise loudly."""
+    """``setup.yaml`` 缺少 ``labels.buffer`` 时必须显式抛出异常。"""
     from case_studies.utils.cv_window import _fold_splits
 
     cs = "test_cs_missing_buffer"
@@ -97,19 +94,19 @@ def test_missing_label_buffer_raises_with_actionable_hint(
 
 
 def test_missing_label_parquet_returns_none(isolated_case_study: Path) -> None:
-    """No parquet means 'no folds derivable' — still a None return."""
+    """没有 parquet 表示无法推导折，仍应返回 ``None``。"""
     from case_studies.utils.cv_window import _fold_splits
 
     cs = "test_cs_no_parquet"
     cs_dir = isolated_case_study / cs
     _seed_setup_yaml(cs_dir, with_buffer=True, label="fwd_ret_21d")
-    # NB: no parquet written
+    # 注意：此处不写入 parquet
 
     assert _fold_splits(cs, "fwd_ret_21d") is None
 
 
 def test_schema_detection_picks_timestamp_column(isolated_case_study: Path) -> None:
-    """Canonical-schema parquet with 'timestamp' column resolves folds."""
+    """包含 ``timestamp`` 列的规范 schema parquet 应能解析出折。"""
     from case_studies.utils.cv_window import _fold_splits
 
     cs = "test_cs_ts"
@@ -129,7 +126,7 @@ def test_schema_detection_picks_timestamp_column(isolated_case_study: Path) -> N
 def test_schema_detection_falls_back_to_date_column(
     isolated_case_study: Path,
 ) -> None:
-    """Legacy 'date'-column parquet still works — no ColumnNotFoundError."""
+    """使用旧版 ``date`` 列的 parquet 仍应可用，不触发 ``ColumnNotFoundError``。"""
     from case_studies.utils.cv_window import _fold_splits
 
     cs = "test_cs_date"
@@ -145,13 +142,13 @@ def test_schema_detection_falls_back_to_date_column(
 def test_schema_without_timestamp_or_date_raises(
     isolated_case_study: Path,
 ) -> None:
-    """A parquet with neither 'timestamp' nor 'date' must raise actionably."""
+    """parquet 同时缺少 ``timestamp`` 与 ``date`` 时，必须抛出可定位问题的异常。"""
     from case_studies.utils.cv_window import _fold_splits
 
     cs = "test_cs_no_time_col"
     cs_dir = isolated_case_study / cs
     _seed_setup_yaml(cs_dir, with_buffer=True, label="fwd_ret_21d")
-    # Write a parquet with neither column.
+    # 写入同时不含两种时间列的 parquet
     labels_dir = cs_dir / "labels"
     labels_dir.mkdir(parents=True, exist_ok=True)
     pl.DataFrame({"symbol": ["AAA"], "fwd_ret_21d": [0.01]}).write_parquet(

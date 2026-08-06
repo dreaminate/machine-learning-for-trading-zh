@@ -1,4 +1,4 @@
-"""Compatibility loaders for case-study artifact sidecars."""
+"""案例研究工件 sidecar 的兼容加载器。"""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from utils.paths import get_case_study_dir
 
 try:
     from ml4t.backtest.spec_io import load_spec as _load_shared_spec
-except ImportError:  # pragma: no cover - depends on install state
+except ImportError:  # pragma: no cover - 取决于当前安装状态
     _load_shared_spec = None
 
 

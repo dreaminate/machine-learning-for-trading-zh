@@ -31,21 +31,19 @@ decision:
   snapshot: pre_funding_timestamp
   execution_delay: at_funding_timestamp
 
-# Engine-level execution defaults. Single source of truth — Ch16-19 notebooks
-# read these via get_backtest_config(); never declare a local INITIAL_CASH
-# or share_type constant. Changing values here invalidates every existing
-# backtest_hash for this case study (cash + share_type are spec-hash inputs).
+# 执行引擎的默认配置，也是唯一可信来源。第 16–19 章 notebook 通过
+# get_backtest_config() 读取这些值，不应在本地另行声明 INITIAL_CASH 或 share_type
+# 常量。修改此处会使本案例研究现有的全部 backtest_hash 失效，因为 cash 和 share_type
+# 都属于 spec-hash 输入。
 #
-# ``allocator_lookback`` is the bars-of-underlying-price window applied
-# uniformly to every moment-based allocator (inverse_vol, risk_parity, hrp,
-# mvo_ledoit_wolf). Crypto perps trade 8-hourly (3 bars/day); 240 bars
-# ≈ 80 days of underlying coverage. CS-level ``periods_per_year=365``
-# annualizes Sharpe at daily-equivalent grain; allocator windows are
-# measured in raw 8h bars regardless.
+# ``allocator_lookback`` 是 inverse_vol、risk_parity、hrp、mvo_ledoit_wolf 等矩估计
+# allocator 统一使用的标的价格 bar 窗口。Crypto perpetual 每 8 小时交易一根 bar，
+# 每日 3 根；240 根约覆盖 80 天标的数据。案例研究级 ``periods_per_year=365`` 按日频
+# 等效粒度对 Sharpe 年化；allocator 窗口仍始终按原始 8 小时 bar 计量。
 execution:
-  initial_cash: 100_000          # IBKR retail-equivalent cohort default
-  share_type: fractional         # Crypto perps trade in fractional contracts
-  allocator_lookback: 240        # ~80 days of 8-hourly bars
+  initial_cash: 100_000          # 等效于 IBKR 零售 cohort 的默认值
+  share_type: fractional         # Crypto perpetual 可按小数合约交易
+  allocator_lookback: 240        # 约 80 天的 8 小时 bar
 
 mapping:
   class: long_short_funding_aligned
@@ -56,19 +54,17 @@ mapping:
 costs:
   class: material
   components: [taker_fee, maker_fee]
-  # Headline tier used by Ch18 spread-estimation and the cost-comparison
-  # analytics in 12_model_analysis. Majors (BTC, ETH, BNB, SOL, XRP) clear
-  # with maker fees at the tight spread; alts pay taker.
+  # 第 18 章 spread 估计和 12_model_analysis 成本比较所使用的 headline tier。
+  # 主要币种 BTC、ETH、BNB、SOL、XRP 以窄价差和 maker fee 成交；altcoin 支付 taker fee。
   fee_schedule:
     taker_bps: 4
     maker_bps: 2
 
 backtest:
   rebalance:
-    # A rebalance is skipped when the per-asset weight change is below
-    # min_weight_change AND the resulting trade notional is below
-    # min_trade_value. The benchmark profile disables thresholds so that
-    # full-universe equal-weight (1/N per asset) rebalances at all.
+    # 当单资产权重变化低于 min_weight_change，且对应交易名义金额低于 min_trade_value
+    # 时，跳过该次再平衡。benchmark profile 关闭这些阈值，使全市场等权组合
+    # 即每只资产权重为 1/N 时仍会执行再平衡。
     default:
       min_weight_change: 0.005
       min_trade_value: 100.0
@@ -76,22 +72,21 @@ backtest:
       min_weight_change: 0.0
       min_trade_value: 0.0
   sweep:
-    # Iteration controls per stage. ``signal: 0`` means "all predictions";
-    # downstream stages take the top-N from the upstream stage's rank-1.
-    # Notebooks read these via get_top_n_predictions(case_study, stage).
+    # 各阶段的迭代控制。``signal: 0`` 表示使用全部预测；下游阶段从上游阶段的 rank-1
+    # 结果中选取 top-N。Notebook 通过 get_top_n_predictions(case_study, stage) 读取。
     top_n_predictions:
-      signal: 0                 # all signal predictions (eq-weight baseline)
-      allocation_cheap: 0       # score_weighted, inverse_vol — all signal preds
-      allocation_expensive: 10  # risk_parity, mvo_ledoit_wolf, hrp — top-10 by signal Sharpe
-      cost_sensitivity: 1       # top-1 of {signal+allocation} per label
-      risk_overlay: 1           # top-1 of {signal+allocation} per label
-    # Skip MVO/HRP when allocator runtime is the bottleneck (intraday CSes).
+      signal: 0                 # 全部信号预测（等权基准）
+      allocation_cheap: 0       # score_weighted、inverse_vol：使用全部信号预测
+      allocation_expensive: 10  # risk_parity、mvo_ledoit_wolf、hrp：按信号 Sharpe 取前 10
+      cost_sensitivity: 1       # 每个标签取 {signal+allocation} 排名第 1 的结果
+      risk_overlay: 1           # 每个标签取 {signal+allocation} 排名第 1 的结果
+    # 当 allocator 运行时间成为瓶颈时跳过 MVO/HRP，主要用于日内案例研究。
     expensive_allocators_skip: false
-    # Allocators routed through ``allocation_expensive`` (top-10 by signal Sharpe).
-    # All others (equal_weight, score_weighted, inverse_vol) take the cheap path.
+    # 通过 ``allocation_expensive`` 路由的 allocator，按 signal Sharpe 选取前 10 名。
+    # 其余 equal_weight、score_weighted 和 inverse_vol 使用低成本路径。
     expensive_allocators: [risk_parity, mvo_ledoit_wolf, hrp, conformal_weighted]
-    # Ch16 signal-stage selection. Long-short by construction. With only
-    # ~20 perps, every label exercises both top-k and quintile axes.
+    # 第 16 章 signal 阶段按构造使用多空组合。股票池只有约 20 份 perpetual，因此每个
+    # label 同时扫描 top-k 与 quintile 两个维度。
     top_k_grid:
       fwd_ret_8h:    [5, 10]
       fwd_ret_24h:   [5, 10]
@@ -102,9 +97,9 @@ backtest:
       fwd_ret_24h:   [5]
       fwd_dir_8h:    [5]
       fwd_dir_8h_3c: [5]
-    # Ch17 portfolio: reuses top_k_grid above and sweeps over allocators.
-    # Moment-based allocators (IV/RP/HRP/MVO_LW) all use the CS-level
-    # ``execution.allocator_lookback`` (240 8-hourly bars). No max-weight cap.
+    # 第 17 章组合复用上方 top_k_grid，并扫描不同 allocator。IV/RP/HRP/MVO_LW 等
+    # 矩估计 allocator 全部使用案例研究级 ``execution.allocator_lookback``，即 240 根
+    # 8 小时 bar。不设置 max-weight 上限。
     allocators:
       - {name: equal_weight,    method: equal_weight}
       - {name: score_weighted,  method: score_weighted}
@@ -113,9 +108,9 @@ backtest:
       - {name: mvo_ledoit_wolf, method: mvo_ledoit_wolf}
       - {name: hrp,             method: hrp}
       - {name: conformal_weighted, method: conformal_weighted}
-    # Ch18 cost sensitivity (bps).
+    # 第 18 章成本敏感性分析，单位为 bps。
     cost_grid_bps: [0, 1, 2, 3, 5, 7, 10, 15, 20, 30, 50]
-    # Ch19 risk overlays.
+    # 第 19 章风险 overlay。
     risk_controls:
       position:
         - {name: stop_loss_3pct,  type: stop_loss,     threshold: 0.03}
@@ -140,7 +135,7 @@ evaluation:
   holdout_start: '2024-01-01'
   holdout_end: '2025-12-31'
   calendar: crypto
-  periods_per_year: 365  # crypto 7d/wk
+  periods_per_year: 365  # Crypto 每周交易 7 天
 
 labels:
   primary: fwd_ret_8h
@@ -153,16 +148,14 @@ labels:
     fwd_ret_24h: 24H
     fwd_dir_8h: 8H
     fwd_dir_8h_3c: 8H
-  # Vectorized-backtest thinning step per label: number of schedule slots
-  # to advance per trade so holding periods don't overlap.
+  # 每个 label 的向量化回测抽稀步长：每笔交易向前推进的 schedule slot 数，避免持有期重叠。
   rebalance_step:
     fwd_ret_8h: 1
-    fwd_ret_24h: 3   # 8h schedule, 24h horizon -> ceil(24/8) = 3
+    fwd_ret_24h: 3   # 8 小时 schedule、24 小时 horizon，ceil(24/8)=3
     fwd_dir_8h: 1
     fwd_dir_8h_3c: 1
-  # Continuous return that each classification label is derived from.
-  # IC for classification predictions is computed against this column;
-  # AUC/accuracy/log_loss are computed against the binary label itself.
+  # 每个分类 label 所对应的连续收益。分类预测的 IC 相对该列计算；
+  # AUC、accuracy 和 log_loss 则相对二元 label 本身计算。
   classification_eval_label:
     fwd_dir_8h: fwd_ret_8h
     fwd_dir_8h_3c: fwd_ret_8h

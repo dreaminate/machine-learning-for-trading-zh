@@ -32,7 +32,7 @@ def test_collect_chapter_notebooks_keeps_real_notebooks_and_skips_helpers() -> N
 
 
 # ---------------------------------------------------------------------------
-# Tier / reruns / record_mode helpers
+# tier、reruns 与 record_mode 辅助函数
 # ---------------------------------------------------------------------------
 
 

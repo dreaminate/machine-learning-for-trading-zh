@@ -1,19 +1,18 @@
-"""Sample real registry.db data into test intermediates.
+"""从真实 ``registry.db`` 抽样，写入测试中间产物。
 
-Copies a representative subset from each case study's production registry
-into the test-data repo. This gives insight/synthesis/strategy_analysis
-notebooks real data to work with in CI.
+从每个案例的生产 registry 复制具有代表性的子集到测试数据仓库，使
+insight、synthesis 与 strategy_analysis notebook 在 CI 中使用真实结构的数据。
 
-Sampling strategy:
-- Model-side tables (training_runs, prediction_sets, prediction_metrics,
-  fold_metrics): copied in full — small enough.
-- Backtest tables: top N per (family × stage) by Sharpe, plus ALL holdout
-  backtests. Includes corresponding backtest_fold_metrics.
+抽样策略：
+- 模型侧表（training_runs、prediction_sets、prediction_metrics、fold_metrics）
+  体量较小，全部复制；
+- 回测表按 ``family × stage`` 选择 Sharpe 排名前 N 的记录，并保留全部 holdout
+  回测及对应的 backtest_fold_metrics。
 
-Usage:
+用法：
     uv run python tests/sample_registry_for_tests.py
 
-Writes to: ~/ml4t/test-data/intermediates/{cs}/run_log/registry.db
+写入：``~/ml4t/test-data/intermediates/{cs}/run_log/registry.db``
 """
 
 import contextlib
@@ -38,12 +37,12 @@ CASE_STUDY_IDS = [
     "us_equities_panel",
 ]
 
-# Keep top N backtests per (family, stage) by absolute Sharpe
+# 每个 (family, stage) 按 Sharpe 绝对值保留前 N 个回测
 TOP_N_PER_GROUP = 3
 
 
 def _copy_rows(src, dst, table: str, rows: list) -> int:
-    """Insert rows into dst table with proper column quoting."""
+    """对列名正确加引号后，把记录写入目标表。"""
     if not rows:
         return 0
     cols = [d[0] for d in src.execute(f"SELECT * FROM {table} LIMIT 1").description]
@@ -54,7 +53,7 @@ def _copy_rows(src, dst, table: str, rows: list) -> int:
 
 
 def sample_registry(cs_id: str) -> dict:
-    """Sample from production registry into test intermediates. Returns stats."""
+    """从生产 registry 抽样到测试中间产物，并返回统计信息。"""
     src_db = CODE_CS_DIR / cs_id / "run_log" / "registry.db"
     if not src_db.exists():
         return {"status": "SKIP", "reason": "no source registry.db"}
@@ -63,7 +62,7 @@ def sample_registry(cs_id: str) -> dict:
     dst_dir.mkdir(parents=True, exist_ok=True)
     dst_db = dst_dir / "registry.db"
 
-    # Remove old DB to start fresh
+    # 删除旧数据库，从空库开始
     dst_db.unlink(missing_ok=True)
 
     src = sqlite3.connect(str(src_db))
@@ -80,7 +79,7 @@ def sample_registry(cs_id: str) -> dict:
 def _populate_sample_db(src, dst, dst_db) -> dict:
     stats: dict = {}
 
-    # 1. Copy schema from source (dump CREATE statements)
+    # 1. 从来源数据库复制 schema，即导出 CREATE 语句
     schema_sql = []
     for row in src.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND sql IS NOT NULL"
@@ -89,24 +88,24 @@ def _populate_sample_db(src, dst, dst_db) -> dict:
     for sql in schema_sql:
         dst.execute(sql)
 
-    # Also copy indexes
+    # 同时复制索引
     for row in src.execute(
         "SELECT sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL"
     ).fetchall():
         with contextlib.suppress(sqlite3.OperationalError):
             dst.execute(row[0])
 
-    # 2. Copy model-side tables in full
+    # 2. 完整复制模型侧表
     for table in ["training_runs", "prediction_sets", "prediction_metrics", "fold_metrics"]:
         rows = src.execute(f"SELECT * FROM {table}").fetchall()
         n = _copy_rows(src, dst, table, rows)
         stats[table] = n
 
-    # 3. Sample backtests: top N per (family, stage) by |Sharpe|, plus all holdout
-    # First, get sampled backtest hashes
+    # 3. 回测抽样：每个 (family, stage) 按 |Sharpe| 取前 N 个，并保留全部 holdout
+    # 首先取得待抽样的 backtest hash
     sampled_bt_hashes = set()
 
-    # 3a. Top N per family × stage (validation backtests)
+    # 3a. 每个 family × stage 的前 N 个 validation 回测
     top_n_sql = """
         WITH ranked AS (
             SELECT
@@ -129,7 +128,7 @@ def _populate_sample_db(src, dst, dst_db) -> dict:
     for row in src.execute(top_n_sql, (TOP_N_PER_GROUP,)).fetchall():
         sampled_bt_hashes.add(row[0])
 
-    # 3b. ALL holdout backtests
+    # 3b. 全部 holdout 回测
     holdout_sql = """
         SELECT b.backtest_hash
         FROM backtest_runs b
@@ -141,7 +140,7 @@ def _populate_sample_db(src, dst, dst_db) -> dict:
 
     stats["backtest_runs_sampled"] = len(sampled_bt_hashes)
 
-    # 3c. Copy sampled backtest data (runs, metrics, fold_metrics)
+    # 3c. 复制抽样回测数据（运行、指标与 fold_metrics）
     if sampled_bt_hashes:
         hash_list = list(sampled_bt_hashes)
         batch_size = 500

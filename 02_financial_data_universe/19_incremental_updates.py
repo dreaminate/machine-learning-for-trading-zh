@@ -14,35 +14,32 @@
 # ---
 
 # %% [markdown]
-# # Incremental Updates: Keeping Market Data Fresh
+# # 增量更新：保持市场数据新鲜
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# **Purpose**: Walk through the update lifecycle — initial load, daily delta,
-# gap detection, and a small health dashboard — so the same flow that runs
-# in `data/download_all.py --update` is visible end-to-end.
+# **研究目的**：完整展示更新生命周期，包括首次读取、每日增量、缺口检测和小型健康面板，
+# 使 `data/download_all.py --update` 执行的同一流程端到端可见。
 #
-# **Learning objectives**:
-# 1. Compare full-refresh and incremental update costs.
-# 2. Drive a daily delta with `DataManager.update(..., fill_gaps=False)` and
-#    understand why the `fill_gaps=True` default is unsafe for OHLCV data.
-# 3. Verify completeness with `GapDetector(exclude_weekends=True)`.
-# 4. Render a 3-panel health dashboard (volume, freshness, issues).
+# **学习目标**：
+# 1. 比较全量刷新与增量更新成本；
+# 2. 使用 `DataManager.update(..., fill_gaps=False)` 执行每日增量，并理解默认
+#    `fill_gaps=True` 为什么不适合 OHLCV；
+# 3. 使用 `GapDetector(exclude_weekends=True)` 验证完整性；
+# 4. 绘制包含数据量、新鲜度和问题数的三面板健康看板。
 #
-# **Book reference**: §2.4 (storing data) — operational counterpart to the
-# storage benchmarks in notebooks 20 and 21.
+# **对应章节**：§2.4 数据存储；本例是 notebook 20 与 21 存储评测的运营实现。
 #
-# **Prerequisites**: ml4t-data installed; live network access for Yahoo Finance.
+# **前置条件**：已安装 `ml4t-data`，并可联网访问 Yahoo Finance。
 #
-# **Why incremental updates**: a full refresh of 500 symbols × 10 years pulls
-# ~1.26M rows; an incremental run pulls roughly the trading days since the
-# last fetch. The gap is two orders of magnitude in network and disk I/O.
+# **为什么使用增量更新**：500 个代码 × 10 年的全量刷新约需读取 126 万行；增量运行只获取
+# 上次更新后的交易日。两者的网络与磁盘 I/O 相差约两个数量级。
 
 # %% [markdown]
-# ## Setup
+# ## 环境设置
 
 # %%
-"""Incremental Updates — Keeping market data fresh with daily delta fetches."""
+"""增量更新：通过每日增量获取保持市场数据新鲜。"""
 
 import logging
 import shutil
@@ -52,7 +49,7 @@ import matplotlib.pyplot as plt
 import polars as pl
 import structlog
 
-# Quiet ml4t-data's structured logger so the notebook focuses on demo output.
+# 降低 `ml4t-data` 结构化日志级别，使 notebook 聚焦示例输出。
 structlog.configure(
     wrapper_class=structlog.make_filtering_bound_logger(logging.WARNING),
 )
@@ -66,8 +63,7 @@ from ml4t.data.validation import OHLCVValidator
 from utils.paths import get_output_dir
 from utils.style import COLORS
 
-# Storage for this notebook's demos. Wipe any prior-run artifacts so the
-# initial-load + update sequence is reproducible.
+# 本 notebook 示例使用的存储目录。清理上次运行内容，使“首次读取 + 更新”序列可复现。
 DEMO_DIR = get_output_dir(2, "incremental_updates")
 if DEMO_DIR.exists():
     shutil.rmtree(DEMO_DIR)
@@ -77,20 +73,20 @@ print(f"Demo storage: {DEMO_DIR}")
 
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产环境默认值；CI 中由 Papermill 注入覆盖值
 
 # %% [markdown]
 # ---
 #
-# ## 1. Full Refresh vs Incremental Update
+# ## 1. 全量刷新与增量更新
 #
-# Let's demonstrate the difference with a concrete example.
+# 使用具体示例说明两者差异。
 
 # %% [markdown]
-# ### Step 1: Initial Load (Full History)
+# ### 步骤 1：首次读取完整历史
 
 # %%
-# Initialize storage and DataManager
+# 初始化存储与 DataManager
 config = StorageConfig(base_path=DEMO_DIR / "updates_demo", compression="zstd")
 storage = HiveStorage(config=config)
 dm = DataManager(storage=storage)
@@ -104,16 +100,13 @@ for symbol in symbols:
     print(f"  {symbol}: stored ({meta['row_count']} rows)")
 
 # %% [markdown]
-# ### Step 2: Incremental Update (Only New Data)
+# ### 步骤 2：只获取新增数据的增量更新
 #
-# `DataManager.update()` reads the last timestamp in storage, refetches a small
-# overlap (`lookback_days=7`) plus everything since, and merges. We pass
-# `fill_gaps=False` deliberately — the library default `fill_gaps=True` runs a
-# calendar-unaware gap detector that treats every weekend and US holiday as a
-# missing trading day and forward-fills it, silently inflating each symbol's
-# row count by hundreds of phantom bars. For OHLCV data, the right behavior is
-# to leave non-trading days absent and rely on a calendar-aware completeness
-# check downstream.
+# `DataManager.update()` 读取存储中的最后时间戳，重新获取一小段重叠窗口
+# `lookback_days=7` 以及之后全部数据，再进行合并。这里有意传入 `fill_gaps=False`。
+# 库默认的 `fill_gaps=True` 会运行不感知交易日历的缺口检测器，把每个周末和美国节假日
+# 都当作缺失交易日并前向填充，静默增加数百个虚假 bar。对 OHLCV 而言，正确做法是保留
+# 非交易日缺失状态，并在下游使用日历感知完整性检查。
 
 # %%
 print("=== Incremental Update ===")
@@ -123,17 +116,16 @@ for symbol in symbols:
     print(f"  {symbol}: updated ({meta['row_count']} rows)")
 
 # %% [markdown]
-# Each symbol started with 502 rows (2023-01 through 2024-12). The update
-# fetches the 7-day overlap plus all sessions through today and merges; the
-# resulting row count equals the original 502 plus exactly the new trading
-# sessions — no synthetic weekend/holiday rows.
+# 每个代码初始有 502 行，覆盖 2023 年 1 月至 2024 年 12 月。更新会获取七天重叠窗口和
+# 此后直至当前的全部交易时段，再合并；最终行数等于原 502 行加真实新增交易日，
+# 不包含合成周末或节假日行。
 
 # %% [markdown]
 # ---
 #
-# ## 2. Update Strategies
+# ## 2. 更新策略
 #
-# ml4t-data supports four strategies for different scenarios:
+# `ml4t-data` 针对不同场景支持四种策略：
 
 # %%
 pl.DataFrame(
@@ -155,16 +147,15 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# The `IncrementalUpdater` class provides low-level control over these strategies.
-# For most use cases, `DataManager.update()` (which uses `INCREMENTAL`) is sufficient.
+# `IncrementalUpdater` 类提供对这些策略的底层控制。多数场景使用采用 `INCREMENTAL`
+# 的 `DataManager.update()` 已经足够。
 
 # %% [markdown]
 # ---
 #
-# ## 3. Gap Detection
+# ## 3. 缺口检测
 #
-# Before running a backtest, verify that your data is complete.
-# Gaps can occur from failed downloads, provider outages, or holiday handling.
+# 运行回测前必须验证数据完整。下载失败、provider 中断或节假日处理都可能造成缺口。
 
 # %%
 gap_detector = GapDetector(exclude_weekends=True)
@@ -184,23 +175,21 @@ for symbol in symbols:
         print(f"{symbol}: complete (no gaps)")
 
 # %% [markdown]
-# `exclude_weekends=True` filters Saturdays and Sundays. US market holidays
-# (MLK Day, Good Friday, Thanksgiving, etc.) still register as one-day gaps
-# because the detector has no exchange calendar — fine for routine update
-# health checks, but pair with a calendar-aware completeness check before
-# trusting the result for backtest panels.
+# `exclude_weekends=True` 会排除周六和周日。由于检测器没有交易所日历，美国市场节假日，
+# 如马丁·路德·金纪念日、耶稣受难日和感恩节，仍会被记录为一日缺口。该结果适合日常更新
+# 健康检查；用于回测面板前，还应配合日历感知完整性检查。
 
 # %% [markdown]
 # ---
 #
-# ## 4. Data Health Dashboard
+# ## 4. 数据健康看板
 #
-# In production, monitor data health across your entire universe.
+# 生产环境应监控整个股票池的数据健康状况。
 
 
 # %%
 def data_health_report(storage: HiveStorage, symbols: list[str]) -> pl.DataFrame:
-    """Per-symbol freshness, gap count, and validation issue count."""
+    """按代码汇总数据新鲜度、缺口数和验证问题数。"""
     validator = OHLCVValidator(max_return_threshold=0.5)
     detector = GapDetector(exclude_weekends=True)
     now = datetime.now()
@@ -241,8 +230,8 @@ freshness_color = [
     COLORS["positive"] if d <= 3 else COLORS["amber"] if d <= 7 else COLORS["negative"]
     for d in stale_days
 ]
-# Plot bars; zero-width bars (days_stale == 0) get a small marker so the
-# panel is not blank when every symbol is fresh.
+# 绘制柱状图；`days_stale == 0` 时柱宽为零，因此添加小型标记，避免全部数据均新鲜时
+# 面板显示为空。
 axes[1].barh(report["symbol"].to_list(), stale_days, color=freshness_color)
 zero_mask = [i for i, d in enumerate(stale_days) if d == 0]
 if zero_mask:
@@ -278,31 +267,30 @@ plt.show()
 # %% [markdown]
 # ---
 #
-# ## 5. The Book's Update Workflow
+# ## 5. 本书的数据更新流程
 #
-# The book's `data/download_all.py` script implements exactly this pattern
-# for all asset classes. Run it with `--update` to extend datasets to the present:
+# 本书 `data/download_all.py` 对全部资产类别实现相同模式。使用 `--update` 可将数据集
+# 延伸至当前日期：
 #
 # ```bash
-# # Initial download (run once)
+# # 首次下载，只运行一次
 # python data/download_all.py
 #
-# # Update to present (run daily/weekly)
+# # 更新到当前日期，每日或每周运行
 # python data/download_all.py --update
 # ```
 #
-# Under the hood, `download_all.py` uses:
+# `download_all.py` 底层使用：
 # - `ETFDataManager.from_config("data/etfs/config.yaml")` → `manager.update()`
 # - `CryptoDataManager.from_config("data/crypto/config.yaml")` → `manager.update()`
 # - `MacroDataManager.from_config("data/macro/config.yaml")` → `manager.download_treasury_yields()`
 # - `FuturesDataManager.from_config("data/futures/config.yaml")` → `manager.download_all()`
 #
-# Each manager reads its YAML config for symbols, date ranges, and provider settings,
-# then updates only what's new.
+# 每个 manager 从 YAML 配置读取代码、日期范围与 provider 设置，只更新新增数据。
 #
-# ### Config-Driven Downloads
+# ### 配置驱动下载
 #
-# The ETF config at `data/etfs/config.yaml` defines:
+# `data/etfs/config.yaml` 中的 ETF 配置定义：
 # ```yaml
 # etfs:
 #   provider: yahoo
@@ -314,59 +302,56 @@ plt.show()
 #       symbols: [SPY, QQQ, IWM, ...]
 #     us_sectors:
 #       symbols: [XLB, XLC, XLE, ...]
-#     # ... 9 categories, 100 ETFs total
+#     # 共 9 个类别、100 只 ETF
 # ```
 #
-# When you run `--update` in 2026+, it extends data beyond the configured end date
-# to the present — no config changes needed.
+# 在 2026 年及以后运行 `--update` 时，数据会自动越过配置中的结束日期延伸至当前，
+# 无需修改配置。
 
 # %% [markdown]
 # ---
 #
-# ## Summary
+# ## 小结
 #
-# ### Key Patterns
+# ### 常用模式
 #
-# | Pattern | Command | When |
-# |---------|---------|------|
-# | Initial load | `dm.load(symbol, start, end)` | First time |
-# | Daily update | `dm.update(symbol, lookback_days=7)` | Every trading day |
-# | Gap check | `updater.detect_gaps(df, "daily")` | Before backtesting |
-# | Full refresh | `UpdateStrategy.FULL_REFRESH` | After data corruption |
-# | Batch update | `download_all.py --update` | Cron job |
+# | 模式 | 命令 | 使用时机 |
+# |------|------|----------|
+# | 首次加载 | `dm.load(symbol, start, end)` | 初次获取数据 |
+# | 日常更新 | `dm.update(symbol, lookback_days=7)` | 每个交易日 |
+# | 缺口检查 | `updater.detect_gaps(df, "daily")` | 回测之前 |
+# | 全量刷新 | `UpdateStrategy.FULL_REFRESH` | 数据损坏之后 |
+# | 批量更新 | `download_all.py --update` | Cron 定时任务 |
 #
-# ### Production Checklist
+# ### 生产环境检查清单
 #
-# 1. **Initial download**: `python data/download_all.py` (run once, ~10 min)
-# 2. **Schedule updates**: Add `download_all.py --update` to cron (daily at 6 PM)
-# 3. **Monitor health**: Check freshness, gaps, and validation before backtests
-# 4. **Validate data**: Use `OHLCVValidator` on every load (see `13_data_quality_framework`)
+# 1. **首次下载**：运行一次 `python data/download_all.py`，耗时约 10 分钟。
+# 2. **安排定时更新**：将 `download_all.py --update` 加入 Cron，每天 18:00 执行。
+# 3. **监控数据状态**：回测前检查新鲜度、时间缺口和校验结果。
+# 4. **执行数据校验**：每次加载时调用 `OHLCVValidator`，参见 `13_data_quality_framework`。
 #
-# ### Key Takeaways
+# ### 要点
 #
-# - **`lookback_days` is the operating lever**, not the symbol set. Set it once
-#   to cover provider revision windows (Yahoo retro-adjusts ~5 trading days; CRSP
-#   ~30) and the strategy generalizes across instruments.
-# - **Gap detection runs against stored data, not stream data.** A daily cron
-#   that finishes with `detect_gaps()` catches missed trading days before any
-#   backtest reads stale partitions.
-# - **Full refresh is the recovery path.** Use `UpdateStrategy.FULL_REFRESH`
-#   when validation flags a regression; never patch a corrupted parquet in place.
-# - **Configurable end dates eliminate config drift.** Symbol-list YAMLs use
-#   today-as-default; `--update` extends data beyond the file's `end:` field
-#   without needing edits each calendar year.
-# - **Cron + idempotent CLI is the production interface.** The same
-#   `download_all.py --update` works in a notebook, a CI run, and a 6 PM cron.
+# - **真正需要调节的是 `lookback_days`，不是标的列表。** 一次设定足以覆盖数据商的
+#   历史修订窗口（Yahoo 约回溯调整 5 个交易日，CRSP 约 30 个交易日），同一更新策略
+#   即可适用于不同资产。
+# - **缺口检测针对落盘数据，而不是实时数据流。** 每日 Cron 任务在结束前调用
+#   `detect_gaps()`，可以在回测读取陈旧分区之前发现遗漏的交易日。
+# - **全量刷新是数据恢复手段。** 校验发现数据回退或异常时，应使用
+#   `UpdateStrategy.FULL_REFRESH`；不要直接修改已经损坏的 Parquet 文件。
+# - **可配置的结束日期可以避免配置陈旧。** 标的列表 YAML 默认以当天为结束日期；
+#   `--update` 可在不逐年修改配置的情况下，将数据延伸到文件 `end:` 字段之后。
+# - **Cron 与幂等 CLI 共同构成生产接口。** 同一条 `download_all.py --update`
+#   命令可用于 Notebook、CI 任务和每日 18:00 的 Cron 任务。
 #
-# Next: `20_storage_benchmark_file` compares file-format throughput for the
-# parquet write path implicit in every update; `21_storage_benchmark_database`
-# extends the same comparison to database engines.
+# 下一节 `20_storage_benchmark_file` 比较不同文件格式在更新流程写入路径上的吞吐量；
+# `21_storage_benchmark_database` 将同类比较扩展到数据库引擎。
 #
-# ### Cross-References
+# ### 相关内容
 #
-# - **Data quality**: `13_data_quality_framework` — validation and anomaly detection.
-# - **DataManager basics**: `18_data_management` — fetch, batch, Universe, storage.
-# - **Storage benchmarks**: `20_storage_benchmark_file` (file formats) and
-#   `21_storage_benchmark_database` (database engines).
-# - **Download scripts**: `data/download_all.py` — the book's orchestrator.
-# - **ml4t-data docs**: [ml4trading.io/docs/data/user-guide/incremental-updates/](https://ml4trading.io/docs/data/user-guide/incremental-updates/)
+# - **数据质量**：`13_data_quality_framework`，介绍数据校验与异常检测。
+# - **DataManager 基础**：`18_data_management`，介绍数据获取、批量处理、Universe 与存储。
+# - **存储基准测试**：`20_storage_benchmark_file`（文件格式）和
+#   `21_storage_benchmark_database`（数据库引擎）。
+# - **下载脚本**：`data/download_all.py`，本书的数据下载编排入口。
+# - **ml4t-data 文档**：[ml4trading.io/docs/data/user-guide/incremental-updates/](https://ml4trading.io/docs/data/user-guide/incremental-updates/)

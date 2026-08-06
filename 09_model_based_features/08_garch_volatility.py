@@ -14,26 +14,24 @@
 # ---
 
 # %% [markdown]
-# # GARCH Volatility Features
+# # GARCH 波动率特征
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# This notebook extracts volatility features from GARCH family models:
-# conditional volatility, persistence parameters, and leverage effects.
+# 本 notebook 从 GARCH 族模型中提取波动率特征，包括条件波动率、持续性参数和杠杆效应。
 #
-# **Learning Objectives**:
-# - Test for ARCH effects using Engle's LM test
-# - Fit GARCH(1,1) and EGARCH(1,1,1) models
-# - Extract conditional volatility and persistence features
-# - Interpret the stationarity constraint ($\alpha + \beta < 1$)
+# **学习目标**：
+# - 使用 Engle LM 检验识别 ARCH 效应
+# - 拟合 GARCH(1,1) 与 EGARCH(1,1,1) 模型
+# - 提取条件波动率和持续性特征
+# - 解释平稳性约束 $\alpha + \beta < 1$
 #
-# **Book Reference**: Chapter 9, Section 9.3 (Volatility Features)
+# **教材对应章节**：第 9 章第 9.3 节（波动率特征）
 #
-# **Prerequisites**: `07_arima_features` for the ARIMA residual pipeline that
-# feeds into GARCH estimation.
+# **前置内容**：`07_arima_features` 中向 GARCH 估计提供输入的 ARIMA 残差流程。
 
 # %%
-"""GARCH Volatility Features — extract conditional volatility and persistence from GARCH family models."""
+"""GARCH 波动率特征：从 GARCH 族模型中提取条件波动率与持续性。"""
 
 import warnings
 from datetime import datetime
@@ -43,11 +41,11 @@ import numpy as np
 import pandas as pd
 import polars as pl
 
-# ARCH library
+# ARCH 库
 from arch import arch_model
 from IPython.display import display
 
-# ml4t libraries
+# ml4t 库
 from ml4t.diagnostic.evaluation.volatility import arch_lm_test
 from ml4t.diagnostic.evaluation.volatility import fit_garch as ml4t_fit_garch
 from ml4t.engineer.features.volatility import (
@@ -60,7 +58,7 @@ from ml4t.engineer.features.volatility import (
 )
 from scipy.stats import probplot
 
-# Statistical tests
+# 统计检验
 from statsmodels.graphics.tsaplots import plot_acf
 from statsmodels.stats.diagnostic import het_arch
 
@@ -70,19 +68,19 @@ from data import load_etfs
 from utils.paths import get_case_study_dir
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
-MAX_SYMBOLS = 0  # 0 = all symbols
+# 生产环境默认值；CI 通过 Papermill 注入覆盖参数
+MAX_SYMBOLS = 0  # 0 表示使用全部标的
 START_DATE = "2010-01-01"
 END_DATE = "2024-12-31"
 
 # %% [markdown]
-# ## Load Data
+# ## 加载数据
 #
-# We use ETF universe returns which exhibit well-known volatility clustering.
-# SPY is used for the detailed demonstration; multiple symbols are processed for output.
+# ETF 标的池的收益率具有典型的波动率聚集特征。详细演示使用 SPY，最终输出则处理
+# 多个标的。
 
 # %%
-# Configuration
+# 配置
 etf_data = load_etfs()
 ALL_SYMBOLS = etf_data["symbol"].unique().sort().to_list()
 
@@ -91,25 +89,25 @@ start_date = datetime.strptime(START_DATE, "%Y-%m-%d")
 
 end_date = datetime.strptime(END_DATE, "%Y-%m-%d")
 
-# Primary symbol for detailed demonstration
+# 详细演示所用的主要标的
 SYMBOL = "SPY"
 
 print("GARCH Volatility Configuration:")
 print(f"  Symbols: {len(SYMBOLS)} ({', '.join(SYMBOLS[:5])}{'...' if len(SYMBOLS) > 5 else ''})")
 print(f"  Date range: {start_date.date()} to {end_date.date()}")
 
-# Filter to date range and primary symbol for demonstration
+# 按日期范围过滤；演示部分使用主要标的
 etf_filtered = etf_data.filter(
     (pl.col("timestamp") >= start_date.date()) & (pl.col("timestamp") <= end_date.date())
 ).sort("timestamp")
 
 
 def load_symbol_returns(symbol: str) -> pd.Series | None:
-    """Load returns for a single symbol from ETF universe."""
+    """从 ETF 标的池加载单个标的的收益率。"""
     symbol_data = (
         etf_filtered.filter(pl.col("symbol") == symbol)
         .select(["timestamp", "close"])
-        .with_columns(returns=pl.col("close").log().diff() * 100)  # Scaled for GARCH
+        .with_columns(returns=pl.col("close").log().diff() * 100)  # 按 GARCH 惯例缩放
         .drop_nulls()
     )
 
@@ -121,7 +119,7 @@ def load_symbol_returns(symbol: str) -> pd.Series | None:
     return df["returns"]
 
 
-# Load primary symbol for demonstration
+# 加载主要标的作为演示样本
 returns = load_symbol_returns(SYMBOL)
 assert returns is not None, f"Missing sufficient data for {SYMBOL}"
 print(f"\n{SYMBOL} Returns: {len(returns)} observations")
@@ -129,30 +127,30 @@ print(f"Date range: {returns.index.min()} to {returns.index.max()}")
 print(f"Mean: {returns.mean():.4f}%, Std: {returns.std():.4f}%")
 
 # %% [markdown]
-# ## Test for ARCH Effects
+# ## 检验 ARCH 效应
 #
-# Before fitting a GARCH model, we test whether the squared residuals exhibit
-# serial correlation (ARCH effects). This validates the need for a volatility model.
+# 拟合 GARCH 前，先检验残差平方是否存在序列相关，即 ARCH 效应，从而判断是否需要
+# 专门的波动率模型。
 
 # %%
-# Visual inspection: squared returns show clustering
+# 目视检查：收益率平方呈现聚集性
 fig, axes = plt.subplots(3, 1, figsize=(14, 10), sharex=True)
 
-# Returns
+# 收益率
 ax = axes[0]
 ax.plot(returns.index, returns.values, linewidth=0.5)
 ax.axhline(0, color="red", linestyle="--", linewidth=0.5)
 ax.set_title("S&P 500 Log Returns (%)")
 ax.set_ylabel("Return (%)")
 
-# Squared returns (proxy for volatility)
+# 收益率平方，作为波动率代理
 squared_returns = returns**2
 ax = axes[1]
 ax.plot(squared_returns.index, squared_returns.values, linewidth=0.5, color="orange")
 ax.set_title("Squared Returns (Volatility Proxy)")
 ax.set_ylabel("Squared Return")
 
-# Rolling volatility
+# 滚动波动率
 rolling_vol = returns.rolling(21).std() * np.sqrt(252)
 ax = axes[2]
 ax.fill_between(rolling_vol.index, 0, rolling_vol.values, alpha=0.3)
@@ -168,7 +166,7 @@ plt.tight_layout()
 plt.show()
 
 # %%
-# Formal ARCH effect test (Engle's LM test)
+# 正式检验 ARCH 效应：Engle LM 检验
 arch_test = het_arch(returns.dropna())
 print("=== ARCH Effect Test (Engle's LM Test) ===")
 print(f"LM Statistic: {arch_test[0]:.4f}")
@@ -178,17 +176,15 @@ print(f"F P-value: {arch_test[3]:.6f}")
 print(f"\nConclusion: {'ARCH effects present' if arch_test[1] < 0.05 else 'No ARCH effects'}")
 
 # %% [markdown]
-# The highly significant LM statistic confirms that squared returns exhibit serial
-# correlation — volatility clusters in time. This validates fitting a GARCH model
-# rather than assuming constant variance. The visual evidence (squared returns panel
-# above) shows the same pattern: large moves beget large moves.
+# LM 统计量高度显著，说明收益率平方存在序列相关，即波动率在时间上聚集。因此，相比
+# 假设方差恒定，拟合 GARCH 更合理。上方收益率平方图也反映了同一现象：大幅波动之后
+# 往往仍伴随大幅波动。
 
 # %% [markdown]
-# ### ml4t-diagnostic: Streamlined ARCH Test
+# ### ml4t-diagnostic：简化 ARCH 检验
 #
-# The manual test above requires unpacking tuple indices and interpreting raw
-# statistics. `arch_lm_test()` wraps this into a single call with a boolean
-# `has_arch_effects` attribute and a human-readable interpretation.
+# 上述手工检验需要解析元组索引并解释原始统计量。`arch_lm_test()` 将其封装为一次
+# 调用，并提供布尔属性 `has_arch_effects` 和便于阅读的结果解释。
 
 # %%
 arch_result = arch_lm_test(returns.dropna().values)
@@ -198,24 +194,24 @@ print(f"P-value: {arch_result.p_value:.6f}")
 print(f"ARCH effects: {arch_result.has_arch_effects}")
 
 # %% [markdown]
-# ## Fit GARCH(1,1) Model
+# ## 拟合 GARCH(1,1) 模型
 #
-# The GARCH(1,1) model is the workhorse specification:
+# GARCH(1,1) 是最常用的基础设定：
 # σ²_t = ω + α * ε²_{t-1} + β * σ²_{t-1}
 #
-# - α: impact of recent shocks (news)
-# - β: persistence of volatility
-# - α + β < 1 for stationarity
+# - α：近期冲击（信息）对波动率的影响
+# - β：波动率持续性
+# - 平稳性要求 α + β < 1
 
 # %%
-# Fit GARCH(1,1) with constant mean
+# 拟合常数均值 GARCH(1,1)
 garch_model = arch_model(returns, mean="Constant", vol="GARCH", p=1, q=1, dist="normal")
 garch_result = garch_model.fit(disp="off")
 
 print("=== GARCH(1,1) Model Summary ===")
 print(garch_result.summary())
 
-# Extract key parameters
+# 提取关键参数
 omega = garch_result.params["omega"]
 alpha = garch_result.params["alpha[1]"]
 beta = garch_result.params["beta[1]"]
@@ -230,19 +226,17 @@ print(
 )
 
 # %% [markdown]
-# **Interpretation**: With $\alpha \approx 0.17$ and $\beta \approx 0.80$, persistence
-# $\alpha + \beta \approx 0.97$ means a volatility shock decays with a half-life of
-# ~21 days. The $\alpha$ says each new return contributes about 17% to tomorrow's
-# variance estimate; the large $\beta$ says 80% carries over from today's estimate.
-# This explains why GARCH volatility changes smoothly — it is a
-# damped exponential filter over squared returns.
+# **解释**：当 $\alpha \approx 0.17$、$\beta \approx 0.80$ 时，持续性
+# $\alpha + \beta \approx 0.97$，表示波动率冲击的半衰期约为 21 日。$\alpha$ 意味着
+# 每一期新收益率对下一期方差估计的贡献约为 17%；较大的 $\beta$ 表示当期估计约有
+# 80% 延续至下一期。因此，GARCH 波动率变化相对平滑：它相当于对收益率平方进行带
+# 衰减的指数滤波。
 
 # %% [markdown]
-# ### ml4t-diagnostic: Streamlined GARCH Fitting
+# ### ml4t-diagnostic：简化 GARCH 拟合
 #
-# The manual approach above requires extracting parameters by name from the
-# `arch` library result object. `fit_garch()` returns a clean result with
-# named attributes — useful when fitting GARCH across many symbols.
+# 上述手工方法需要按名称从 `arch` 结果对象中提取参数。`fit_garch()` 返回带命名属性的
+# 结构化结果，适合批量拟合多个标的。
 
 # %%
 garch_diag = ml4t_fit_garch(returns.dropna().values, p=1, q=1)
@@ -254,37 +248,36 @@ print(f"AIC: {garch_diag.aic:.2f}")
 print(f"BIC: {garch_diag.bic:.2f}")
 
 # %% [markdown]
-# ## EGARCH for Leverage Effect
+# ## 用 EGARCH 刻画杠杆效应
 #
-# Standard GARCH treats positive and negative shocks symmetrically.
-# EGARCH allows for asymmetric responses (leverage effect):
-# - Negative returns tend to increase volatility more than positive returns
-# - Common in equity markets ("fear vs greed")
+# 标准 GARCH 对正负冲击采用对称处理。EGARCH 允许波动率非对称响应，即杠杆效应：
+# - 负收益对波动率的推升作用通常强于正收益
+# - 这一现象在股票市场中较为常见，可理解为恐惧与贪婪的非对称反应
 
 # %%
-# Fit EGARCH(1,1,1) — the o=1 asymmetry order adds the gamma leverage term so
-# negative shocks can raise volatility more than positive ones.
+# 拟合 EGARCH(1,1,1)。非对称阶数 o=1 会加入 Gamma 杠杆项，使负冲击能够比正冲击
+# 更显著地推升波动率
 egarch_model = arch_model(returns, mean="Constant", vol="EGARCH", p=1, o=1, q=1, dist="normal")
 egarch_result = egarch_model.fit(disp="off")
 
 print("=== EGARCH(1,1,1) Model Summary ===")
 print(egarch_result.summary())
 
-# Compare AIC/BIC
+# 比较 AIC/BIC
 print("\n=== Model Comparison ===")
 print(f"GARCH(1,1) - AIC: {garch_result.aic:.2f}, BIC: {garch_result.bic:.2f}")
 print(f"EGARCH(1,1,1) - AIC: {egarch_result.aic:.2f}, BIC: {egarch_result.bic:.2f}")
 print(f"\nBetter model: {'EGARCH' if egarch_result.aic < garch_result.aic else 'GARCH'} (by AIC)")
 
 # %% [markdown]
-# ## Fitted Volatility and Residual Diagnostics
+# ## 拟合波动率与残差诊断
 
 # %%
 fig, axes = plt.subplots(2, 2, figsize=(14, 10))
 
-# Conditional volatility from both models
+# 两种模型的条件波动率
 ax = axes[0, 0]
-garch_vol = garch_result.conditional_volatility * np.sqrt(252)  # Annualized
+garch_vol = garch_result.conditional_volatility * np.sqrt(252)  # 年化
 egarch_vol = egarch_result.conditional_volatility * np.sqrt(252)
 ax.plot(garch_vol.index, garch_vol.values, label="GARCH(1,1)", linewidth=0.8, alpha=0.8)
 ax.plot(egarch_vol.index, egarch_vol.values, label="EGARCH(1,1,1)", linewidth=0.8, alpha=0.8)
@@ -292,7 +285,7 @@ ax.set_title("Conditional Volatility Comparison (Annualized)")
 ax.set_ylabel("Volatility (%)")
 ax.legend()
 
-# Standardized residuals
+# 标准化残差
 ax = axes[0, 1]
 std_resid = garch_result.std_resid
 ax.plot(std_resid.index, std_resid.values, linewidth=0.3, alpha=0.7)
@@ -302,12 +295,12 @@ ax.axhline(-2, color="orange", linestyle="--", linewidth=0.5, alpha=0.5)
 ax.set_title("GARCH Standardized Residuals")
 ax.set_ylabel("Std Residual")
 
-# Q-Q plot of standardized residuals
+# 标准化残差 Q-Q 图
 ax = axes[1, 0]
 probplot(std_resid.dropna(), dist="norm", plot=ax)
 ax.set_title("Q-Q Plot of Standardized Residuals")
 
-# ACF of squared standardized residuals (should be white noise)
+# 标准化残差平方的 ACF，理想情况下应为白噪声
 ax = axes[1, 1]
 plot_acf(std_resid.dropna() ** 2, lags=40, zero=False, ax=ax)
 ax.set_title("ACF of Squared Standardized Residuals")
@@ -317,24 +310,19 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# **Interpretation**: (a) GARCH and EGARCH conditional volatility track closely during
-# calm periods but diverge during drawdowns — EGARCH responds more aggressively to
-# negative shocks (the leverage effect). (b) Standardized residuals should look like
-# white noise with unit variance; persistent exceedances beyond ±2 suggest model
-# misspecification. (c) The Q-Q plot reveals fat tails — GARCH with a Normal
-# distribution underestimates extreme moves, motivating Student-t or skewed
-# distributions in production. (d) The ACF of squared standardized residuals should
-# be insignificant if the model captures all volatility clustering; remaining
-# significance at short lags suggests a higher-order specification might help.
+# **解释**：（a）平静期内，GARCH 与 EGARCH 条件波动率较为接近；回撤期则出现分化，
+# EGARCH 对负冲击反应更强，这就是杠杆效应。（b）标准化残差应近似单位方差白噪声；
+# 若持续越过 ±2，可能存在模型设定偏误。（c）Q-Q 图显示肥尾，说明正态分布 GARCH
+# 会低估极端波动，生产环境可考虑 Student-t 或偏态分布。（d）若模型已经解释全部
+# 波动率聚集，标准化残差平方的 ACF 应不显著；若短期滞后仍显著，可考虑更高阶设定。
 
 # %% [markdown]
-# ## Rolling Volatility Forecasts
+# ## 滚动波动率预测
 #
-# In practice, we use expanding or rolling windows to generate out-of-sample
-# volatility forecasts for risk management.
+# 实际应用中，使用扩展窗口或滚动窗口生成样本外波动率预测，供风险管理使用。
 
 # %%
-# Rolling 1-step ahead forecasts (simplified for speed)
+# 滚动单步预测；为控制运行时间，采用简化实现
 forecast_start = len(returns) - 252
 
 forecast_vol = []
@@ -344,16 +332,16 @@ forecast_dates = []
 for t in range(forecast_start, len(returns) - 1):
     train_data = returns.iloc[: t + 1]
 
-    # Fit GARCH on training data
+    # 在训练数据上拟合 GARCH
     model = arch_model(train_data, mean="Constant", vol="GARCH", p=1, q=1, dist="normal")
     result = model.fit(disp="off", show_warning=False)
 
-    # 1-step ahead forecast
+    # 单步预测
     forecast = result.forecast(horizon=1)
     forecast_variance = forecast.variance.iloc[-1, 0]
     forecast_vol.append(np.sqrt(forecast_variance))
 
-    # Actual realized volatility (next day's squared return as proxy)
+    # 实际已实现波动率；以次日收益率绝对值作为代理
     actual_vol.append(np.abs(returns.iloc[t + 1]))
     forecast_dates.append(returns.index[t + 1])
 
@@ -364,7 +352,7 @@ forecast_df = pd.DataFrame(
 print(f"Generated {len(forecast_df)} rolling forecasts")
 
 # %%
-# Visualize forecast performance
+# 预测表现可视化
 fig, axes = plt.subplots(2, 1, figsize=(14, 8))
 
 ax = axes[0]
@@ -380,7 +368,7 @@ ax.set_title("GARCH Volatility Forecast vs Realized")
 ax.set_ylabel("Volatility (%)")
 ax.legend()
 
-# Scatter plot
+# 散点图
 ax = axes[1]
 ax.scatter(forecast_df["forecast_vol"], forecast_df["actual_vol"], alpha=0.3, s=10)
 ax.plot(
@@ -398,19 +386,19 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# ## Risk Management Application: Value at Risk (VaR)
+# ## 风险管理应用：风险价值（VaR）
 #
-# GARCH volatility forecasts are directly used for VaR calculation:
+# GARCH 波动率预测可以直接用于计算 VaR：
 # VaR_α = μ + σ_t * z_α
 #
-# Where z_α is the quantile of the assumed distribution.
+# 其中，z_α 为所假设分布的分位数。
 
 # %%
-# Calculate 1-day 95% and 99% VaR using GARCH forecast
+# 使用 GARCH 预测计算 1 日 95% 与 99% VaR
 confidence_levels = [0.95, 0.99]
-z_scores = {0.95: -1.645, 0.99: -2.326}  # For normal distribution
+z_scores = {0.95: -1.645, 0.99: -2.326}  # 正态分布分位数
 
-# Use the last GARCH forecast
+# 使用最后一期 GARCH 预测
 last_forecast = garch_result.forecast(horizon=1)
 forecast_mean = last_forecast.mean.iloc[-1, 0]
 forecast_vol = np.sqrt(last_forecast.variance.iloc[-1, 0])
@@ -429,7 +417,7 @@ for conf in confidence_levels:
     print()
 
 # %% [markdown]
-# ## Summary Statistics for Chapter
+# ## 本节汇总统计
 
 # %%
 summary = {
@@ -451,31 +439,29 @@ for key, value in summary.items():
     print(f"{key}: {value}")
 
 # %% [markdown]
-# ## Volatility Feature Engineering with ml4t-engineer
+# ## 使用 ml4t-engineer 构造波动率特征
 #
-# The `arch` library is designed for econometric estimation — fitting models,
-# running diagnostics, and producing forecasts. For **feature engineering** at
-# scale (across many symbols in a Polars DataFrame), `ml4t-engineer` provides
-# volatility functions as Polars expressions that run inside `with_columns()`.
+# `arch` 库面向计量经济估计，包括模型拟合、诊断和预测。若要在 Polars DataFrame 中
+# 跨多个标的开展大规模**特征工程**，`ml4t-engineer` 提供可直接在 `with_columns()`
+# 内运行的波动率 Polars 表达式。
 #
-# This section demonstrates the full volatility feature toolkit: GARCH forecasts,
-# EWMA, realized volatility, vol-of-vol, percentile rank, and regime indicators.
+# 本节展示完整的波动率特征工具，包括 GARCH 预测、EWMA、已实现波动率、波动率的
+# 波动率、分位数排名和状态指标。
 
 # %% [markdown]
-# ### TA-lib vs ml4t-engineer
+# ### TA-lib 与 ml4t-engineer 对比
 #
-# TA-lib provides traditional indicators (ATR, Bollinger Bands, RSI) but
-# has no support for:
-# - GARCH conditional volatility forecasts
-# - Range-based estimators (Parkinson, Garman-Klass) — see NB09
-# - Volatility regime classification
-# - Vol-of-vol (volatility clustering measure)
+# TA-lib 提供 ATR、Bollinger Bands、RSI 等传统指标，但不支持：
+# - GARCH 条件波动率预测
+# - 基于价格区间的估计量，如 Parkinson、Garman-Klass；参见 NB09
+# - 波动率状态分类
+# - 波动率的波动率，即波动率聚集度量
 #
-# `ml4t-engineer` fills this gap with Polars-native implementations that
-# integrate directly into DataFrame pipelines — no C dependency required.
+# `ml4t-engineer` 提供原生 Polars 实现来补足这些功能，可直接接入 DataFrame 流水线，
+# 且不依赖 C 扩展。
 
 # %%
-# Build a Polars DataFrame with returns for ml4t-engineer
+# 为 ml4t-engineer 构造包含收益率的 Polars DataFrame
 spy_returns = (
     etf_filtered.filter(pl.col("symbol") == SYMBOL)
     .select(["timestamp", "close"])
@@ -483,7 +469,7 @@ spy_returns = (
     .drop_nulls()
 )
 
-# All volatility features in a single with_columns call
+# 在一次 with_columns 调用中构造全部波动率特征
 spy_vol_features = spy_returns.with_columns(
     rv_21=realized_volatility("returns", period=21),
     ewma_vol=ewma_volatility("close", span=120),
@@ -492,7 +478,7 @@ spy_vol_features = spy_returns.with_columns(
     vol_pctile=volatility_percentile_rank("returns", period=60),
 )
 
-# volatility_regime_probability returns a dict of expressions
+# volatility_regime_probability 返回表达式字典
 vol_regime_exprs = volatility_regime_probability("returns")
 spy_vol_features = spy_vol_features.with_columns(**vol_regime_exprs)
 
@@ -502,15 +488,14 @@ spy_vol_features.select(
 ).tail(5)
 
 # %%
-# Visualize the feature suite
+# 波动率特征组可视化
 fig, axes = plt.subplots(3, 1, figsize=(14, 10), sharex=True)
 
 vf_pd = spy_vol_features.to_pandas().set_index("timestamp")
 
 ax = axes[0]
-# realized_volatility() annualizes by default (×√252); ewma_volatility() and
-# garch_forecast() return daily-scale values. Annualize the latter two on the
-# plot so all three sit on the same y-axis.
+# realized_volatility() 默认乘以 √252 进行年化；ewma_volatility() 与
+# garch_forecast() 返回日频尺度数值。绘图时将后两者年化，使三项指标共用同一纵轴
 ann = np.sqrt(252)
 ax.plot(vf_pd.index, vf_pd["rv_21"], label="Realized Vol (21d, ann.)", linewidth=0.8, alpha=0.7)
 ax.plot(
@@ -548,22 +533,21 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# **Interpretation**: The three volatility estimators capture different dynamics.
-# Realized vol is noisy but unbiased; EWMA provides smooth exponential decay;
-# GARCH adapts to the persistence structure. Vol-of-vol spikes during regime
-# transitions (COVID, 2022 rate hikes), while the percentile rank maps volatility
-# to a stationary [0, 1] scale useful as a direct ML feature.
+# **解释**：三种波动率估计量刻画不同动态。已实现波动率噪声较大但无偏；EWMA 提供
+# 平滑的指数衰减；GARCH 能够适应持续性结构。市场状态转换期，如 COVID 冲击与 2022 年
+# 加息阶段，波动率的波动率会明显上升；分位数排名则把波动率映射至平稳的 [0, 1]
+# 区间，可直接作为机器学习特征。
 
 # %% [markdown]
-# ## Save Volatility Forecasts for Downstream Chapters
+# ## 保存波动率预测供后续章节使用
 #
-# GARCH volatility forecasts are consumed by:
-# - Chapter 7: Feature engineering (volatility-adjusted features)
-# - Chapter 18: Strategy simulation (position sizing)
-# - Chapter 21: Risk management (VaR, position limits)
+# GARCH 波动率预测将用于：
+# - 第 7 章：特征工程，构造波动率调整特征
+# - 第 18 章：策略模拟，确定头寸规模
+# - 第 21 章：风险管理，计算 VaR 与头寸限额
 
 # %%
-# Process all symbols and save multi-symbol volatility forecasts
+# 处理全部标的并保存多标的波动率预测
 MODEL_DIR = get_case_study_dir("etfs") / "models" / "time_series"
 MODEL_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -573,7 +557,7 @@ print("=" * 60)
 
 
 def fit_garch_for_symbol(symbol: str) -> tuple[pl.DataFrame | None, dict]:
-    """Fit GARCH and return (forecast DataFrame or None, summary dict)."""
+    """拟合 GARCH，并返回预测 DataFrame 或 None，以及摘要字典。"""
     summary = {
         "symbol": symbol,
         "n_obs": 0,
@@ -604,13 +588,13 @@ def fit_garch_for_symbol(symbol: str) -> tuple[pl.DataFrame | None, dict]:
             "timestamp": cond_vol.index.values,
             "symbol": symbol,
             "realized_vol": (symbol_returns.rolling(21).std() * np.sqrt(252)).values,
-            "garch_forecast": (cond_vol * np.sqrt(252)).values,  # Annualized
+            "garch_forecast": (cond_vol * np.sqrt(252)).values,  # 年化
         }
     ).drop_nulls()
     return pred_df, summary
 
 
-# Process all symbols
+# 处理全部标的
 all_vol = []
 fit_summaries = []
 print(f"Processing {len(SYMBOLS)} symbols...")
@@ -624,7 +608,7 @@ for symbol in SYMBOLS:
 fit_summary_df = pd.DataFrame(fit_summaries)
 display(fit_summary_df.sort_values("persistence", ascending=False, na_position="last"))
 
-# Combine and save
+# 合并并保存
 if all_vol:
     vol_df = pl.concat(all_vol)
     output_path = MODEL_DIR / "garch_volatility.parquet"
@@ -643,16 +627,16 @@ else:
     print("WARNING: No volatility forecasts generated")
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# 1. **GARCH models forecast volatility, not returns** — use for risk, not alpha
-# 2. **GARCH(1,1) captures most volatility dynamics** — higher orders rarely help
-# 3. **EGARCH captures leverage effect** — negative shocks increase volatility more
-# 4. **Persistence (α+β) near 1** is typical for financial data — volatility is sticky
-# 5. **VaR calculation is a direct application** — multiply forecast σ by z-score
-# 6. **Model residuals should be white noise** — check squared standardized residuals
-# 7. **ml4t-diagnostic streamlines testing**: `arch_lm_test()` and `fit_garch()`
-#    replace boilerplate statsmodels/arch code for multi-symbol pipelines
-# 8. **ml4t-engineer provides Polars-native vol features**: `garch_forecast()`,
-#    `realized_volatility()`, `ewma_volatility()`, `volatility_regime_probability()`
-#    — all composable inside a single `with_columns()` call
+# 1. **GARCH 预测波动率而非收益率**，主要用于风险管理，而非直接提取 Alpha
+# 2. **GARCH(1,1) 能够解释大部分波动率动态**，更高阶模型通常增益有限
+# 3. **EGARCH 刻画杠杆效应**，即负冲击对波动率的推升作用更强
+# 4. **持续性 α+β 接近 1** 是金融数据的常见特征，表明波动率具有较强延续性
+# 5. **VaR 是直接应用**，用预测 σ 乘以对应的 z 分数即可计算
+# 6. **模型残差应为白噪声**，需要检查标准化残差平方
+# 7. **ml4t-diagnostic 简化检验**：`arch_lm_test()` 与 `fit_garch()` 可替代
+#    多标的流水线中重复的 statsmodels/arch 样板代码
+# 8. **ml4t-engineer 提供原生 Polars 波动率特征**：`garch_forecast()`、
+#    `realized_volatility()`、`ewma_volatility()`、`volatility_regime_probability()`
+#    均可组合到一次 `with_columns()` 调用中

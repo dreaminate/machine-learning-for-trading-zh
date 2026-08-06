@@ -12,7 +12,7 @@ from utils.paths import get_case_study_dir
 
 try:
     from ml4t.backtest import BacktestConfig as EngineBacktestConfig
-except (ImportError, ModuleNotFoundError):  # pragma: no cover - import depends on env
+except (ImportError, ModuleNotFoundError):  # pragma: no cover，是否可导入取决于环境。
     EngineBacktestConfig = None
 
 
@@ -25,9 +25,9 @@ _EXECUTION_MODE_BY_DELAY = {
 
 
 def resolve_execution_mode(fill_timing: str):
-    """Map fill_timing string to ExecutionMode enum.
+    """将 fill_timing 字符串映射到 ExecutionMode enum。
 
-    Raises ValueError for unknown tokens instead of silently degrading.
+    遇到未知 token 时抛出 ValueError，不做静默降级。
     """
     from ml4t.backtest import ExecutionMode
 
@@ -42,10 +42,10 @@ def resolve_execution_mode(fill_timing: str):
 
 
 def preset_path(case_study: str) -> Path:
-    """Path to the source-controlled backtest preset.
+    """返回受源码版本控制的回测 preset 路径。
 
-    Always reads from the source repo (never ML4T_OUTPUT_DIR), since
-    config/backtest/base.yaml is checked-in source, not runtime data.
+    始终从源码仓库读取，不使用 ML4T_OUTPUT_DIR，因为 config/backtest/base.yaml
+    是已提交源码，不是运行时数据。
     """
     from utils.paths import get_case_study_source_dir
 
@@ -109,7 +109,7 @@ def build_resolved_backtest_config(
     prices: pl.DataFrame,
     initial_cash: float,
 ) -> EngineBacktestConfig:
-    if EngineBacktestConfig is None:  # pragma: no cover - import depends on env
+    if EngineBacktestConfig is None:  # pragma: no cover，是否可导入取决于环境。
         raise ImportError("ml4t-backtest is required for backtest preset resolution")
 
     preset = deepcopy(load_backtest_preset(case_study))
@@ -146,20 +146,17 @@ def build_resolved_backtest_config(
         preset["slippage"]["model"] = "percentage"
         preset["slippage"]["rate"] = slippage_bps / 10_000.0
     elif cost_model == "per_share_plus_spread":
-        # IB-style realistic equity costs: per-share commission, integer-share
-        # sizing, half-spread slippage in dollars per share. Per-asset spreads
-        # can be supplied directly (asset_spreads dict in setup.yaml) or via a
-        # parquet artifact (asset_spreads_source) measured from quote data.
+        # 采用接近 IB 的现实股票成本：按股佣金、整数股仓位和以美元/股计的半价差滑点。
+        # 逐资产价差可直接通过 setup.yaml 的 asset_spreads 字典提供，也可通过
+        # asset_spreads_source 指向的 parquet 产物提供；后者根据报价数据测量。
         preset["commission"]["model"] = "per_share"
         preset["commission"]["per_share"] = float(costs["per_share"])
         preset["commission"]["minimum"] = float(costs.get("minimum", 0.35))
 
-        # When execution_price is quote_side, the fill price already includes
-        # the bid/ask half-spread relative to mid (FillEngine returns
-        # ask for BUY / bid for SELL via broker.QUOTE_SIDE). Wiring the same
-        # measured half-spread into the slippage layer on top of that would
-        # charge the spread twice. Use a zero slippage layer in that case;
-        # per-share commission still applies independently.
+        # execution_price 为 quote_side 时，成交价已包含相对于 mid 的 bid/ask 半价差；
+        # FillEngine 通过 broker.QUOTE_SIDE 对 BUY 返回 ask、对 SELL 返回 bid。
+        # 若再把同一实测半价差接入 slippage 层，就会重复收取价差。此时 slippage 层
+        # 应设为 0，但按股佣金仍独立适用。
         execution_price = preset.get("execution", {}).get("execution_price")
         if execution_price == "quote_side":
             preset["slippage"]["model"] = "percentage"
@@ -191,9 +188,9 @@ def build_resolved_backtest_config(
             f"Unknown costs.model {cost_model!r}. Supported: 'percentage', 'per_share_plus_spread'."
         )
 
-    # Share-type comes from setup.yaml::execution.share_type via case_config —
-    # never hardcoded per-cost-model branch. Falls back to the preset JSON's
-    # value (if any) when case_config.share_type is the default placeholder.
+    # Share type 通过 case_config 来自 setup.yaml::execution.share_type，
+    # 不得在各成本模型分支中硬编码。case_config.share_type 仍为默认占位值时，
+    # 回退到 preset JSON 中的值（如果存在）。
     share_type = getattr(case_config, "share_type", None)
     if share_type:
         preset["position_sizing"]["share_type"] = share_type
@@ -230,26 +227,25 @@ def _serialize_backtest_config(config: EngineBacktestConfig | dict[str, Any]) ->
 
 
 def runtime_backtest_config(spec: dict[str, Any]) -> EngineBacktestConfig:
-    if EngineBacktestConfig is None:  # pragma: no cover - import depends on env
+    if EngineBacktestConfig is None:  # pragma: no cover，是否可导入取决于环境。
         raise ImportError("ml4t-backtest is required for backtest config resolution")
     runtime = EngineBacktestConfig.from_dict(spec["backtest_config"])
     spec["_runtime_backtest_config"] = runtime
     return runtime
 
 
-# Calendars that require session enforcement (drop bars outside trading
-# sessions, e.g. CME Saturdays). Mirror of the rule in backtest_runner._run_engine;
-# applied at spec construction so plan-time hashes match registered hashes.
+# 需要强制交易时段的日历：删除交易时段之外的 bars，例如 CME 周六数据。
+# 该规则与 backtest_runner._run_engine 一致，并在构建 spec 时应用，
+# 使计划阶段 hash 与登记 hash 相同。
 SESSION_ENFORCED_CALENDARS = frozenset({"CME", "us_futures"})
 
 
 def apply_calendar_session_enforcement(config: EngineBacktestConfig, calendar: str | None) -> None:
-    """Set ``enforce_sessions=True`` on ``config`` when ``calendar`` requires it.
+    """日历需要时，将 ``config.enforce_sessions`` 设为 True。
 
-    Without this, ``ensure_backtest_spec`` would produce a plan-time spec
-    with ``enforce_sessions=False`` while ``_run_engine`` later mutates the
-    same runtime to ``True``, breaking ``_runtime_backtest_config`` hash
-    stability.
+    若不这样处理，``ensure_backtest_spec`` 会生成 ``enforce_sessions=False`` 的
+    计划阶段 spec，而 ``_run_engine`` 随后又把同一运行时对象改为 True，
+    从而破坏 ``_runtime_backtest_config`` 的 hash 稳定性。
     """
     if calendar in SESSION_ENFORCED_CALENDARS:
         config.enforce_sessions = True
@@ -264,7 +260,7 @@ def serializable_backtest_spec(spec: dict[str, Any]) -> dict[str, Any]:
 
 
 def is_backtest_spec(spec: dict[str, Any]) -> bool:
-    """Return True if ``spec`` is in canonical form (has ``strategy`` + ``backtest_config``)."""
+    """``spec`` 为 canonical 形式，即含 ``strategy`` 与 ``backtest_config`` 时返回 True。"""
     return spec.get("version") == 2 and "strategy" in spec and "backtest_config" in spec
 
 
@@ -277,52 +273,44 @@ def ensure_backtest_spec(
     prediction_hash: str,
     initial_cash: float,
 ) -> dict[str, Any]:
-    """Normalize ``strategy_spec`` to the canonical backtest spec form.
+    """将 ``strategy_spec`` 标准化为 canonical 回测 spec。
 
-    Idempotent: if ``strategy_spec`` is already canonical, it is returned with
-    a refreshed ``_runtime_backtest_config``. Otherwise, a flat strategy_spec
-    (with ``signal`` / ``execution`` / ``costs`` / etc. blocks) is projected
-    into the canonical envelope: ``strategy.{signal, rebalance, allocation, risk}``
-    plus a resolved ``backtest_config`` block.
+    本操作幂等：若 ``strategy_spec`` 已是 canonical 形式，则刷新
+    ``_runtime_backtest_config`` 后返回。否则，将包含 ``signal``、``execution``、
+    ``costs`` 等块的扁平 strategy_spec 投影到 canonical envelope：
+    ``strategy.{signal, rebalance, allocation, risk}``，并加入已解析的
+    ``backtest_config`` 块。
 
-    Rebalance thresholds (``min_weight_change``, ``min_trade_value``) are
-    always populated in ``strategy.rebalance`` — taken from ``execution.*``
-    when present, otherwise from ``case_config`` (which sources them from
-    ``setup.yaml::backtest.rebalance.default``).
+    ``strategy.rebalance`` 始终包含 ``min_weight_change`` 与 ``min_trade_value``
+    再平衡阈值。若 ``execution.*`` 中存在则优先使用，否则读取 case_config；
+    后者来自 ``setup.yaml::backtest.rebalance.default``。
     """
     if is_backtest_spec(strategy_spec):
         spec = deepcopy(strategy_spec)
         spec.setdefault(
             "chapter", spec.get("backtest_config", {}).get("metadata", {}).get("chapter")
         )
-        # Ensure rebalance thresholds are populated; specs that omit them
-        # would otherwise raise KeyError on `rebalance_spec["min_weight_change"]`.
+        # 确保再平衡阈值已补齐；缺少这些字段的 spec 会在读取
+        # `rebalance_spec["min_weight_change"]` 时抛出 KeyError。
         rb = spec.setdefault("strategy", {}).setdefault("rebalance", {})
         rb.setdefault("min_weight_change", float(getattr(case_config, "min_weight_change", 0.005)))
         rb.setdefault("min_trade_value", float(getattr(case_config, "min_trade_value", 100.0)))
         if "backtest_config" in spec:
-            # Always overwrite metadata.prediction_hash with the caller's
-            # argument — the spec may have been cloned from another run
-            # (e.g. Ch20 holdout reuses the validation rank-1 spec with a
-            # fresh holdout pred_hash), and downstream split-resolution
-            # depends on the metadata reflecting the prediction set actually
-            # being backtested.
+            # 始终用调用方参数覆盖 metadata.prediction_hash。Spec 可能从另一次运行克隆，
+            # 例如第 20 章 holdout 用新的 holdout pred_hash 复用 validation rank-1 spec；
+            # 下游 split 解析依赖 metadata 反映当前实际回测的预测集。
             metadata = spec["backtest_config"].setdefault("metadata", {})
             metadata["prediction_hash"] = prediction_hash
             runtime = EngineBacktestConfig.from_dict(spec["backtest_config"])
-            # Only the session-enforced calendars actually mutate ``runtime``
-            # here; for all other calendars the from_dict/to_dict round-trip
-            # would be a silent re-serialize that could perturb hashes for
-            # any CS whose dict shape differs from the dataclass defaults
-            # (None→0 normalization, dropped unknown keys, etc.). Confine the
-            # ``backtest_config`` overwrite to the CSes where it is needed.
+            # 这里只允许需要强制交易时段的日历修改 ``runtime``。对其他日历，
+            # from_dict/to_dict 往返只会静默重新序列化；如果某案例字典形状与 dataclass
+            # 默认值不同，例如 None→0 标准化或未知键被删除，就可能改变 hash。
+            # 因此只在确有需要的案例中覆盖 ``backtest_config``。
             if case_config.calendar in SESSION_ENFORCED_CALENDARS:
                 apply_calendar_session_enforcement(runtime, case_config.calendar)
-                # Re-serialize so the canonical ``backtest_config`` matches
-                # the runtime; preserve every caller-supplied metadata key
-                # by merging the original metadata back over the dataclass's
-                # serialized view (the dataclass typically pins a schema
-                # and drops unknown keys).
+                # 重新序列化，使 canonical ``backtest_config`` 与 runtime 一致。
+                # 将原始 metadata 合并回 dataclass 序列化结果，以保留调用方提供的全部键；
+                # dataclass 通常固定 schema 并删除未知键。
                 original_metadata = dict(metadata)
                 rebuilt = runtime.to_dict()
                 rebuilt_metadata = dict(rebuilt.get("metadata") or {})
@@ -393,11 +381,10 @@ _COST_PASSTHROUGH_KEYS = (
 def _costs_block_from_case_config(
     case_config: CaseStudyBacktestConfig,
 ) -> dict[str, Any]:
-    """Build the strategy_spec.costs block from the case config.
+    """根据案例配置构建 strategy_spec.costs 块。
 
-    For the percentage model (default), emit the bps form. For the
-    per_share_plus_spread model, forward the full costs schema from setup.yaml
-    so build_resolved_backtest_config can dispatch.
+    默认 percentage 模型输出 bps 形式。per_share_plus_spread 模型则转发
+    setup.yaml 中的完整 costs schema，供 build_resolved_backtest_config 分派。
     """
     raw_costs = getattr(case_config, "raw_costs", None) or {}
     cost_model = raw_costs.get("model", "percentage")
@@ -512,18 +499,16 @@ def set_backtest_costs_per_share(
     spread_convention: str = "half_spread",
     minimum: float = 0.0,
 ) -> dict[str, Any]:
-    """Mutate spec to use per-share commission + spread slippage.
+    """修改 spec，使其使用按股佣金与价差滑点。
 
-    Switches the engine commission/slippage models from `percentage` to
-    `per_share` / `spread`. Safe to call on a spec that originally used the
-    percentage model — the previous rate fields are replaced. Used by the
-    cost-sensitivity sweep to walk the per-share+spread regime alongside
-    the bps regime for case studies whose dataset supports it (those with
-    prices and integer-share semantics).
+    将 engine 的 commission/slippage 模型从 `percentage` 切换为 `per_share` /
+    `spread`。即使原 spec 使用 percentage 模型也可安全调用，旧 rate 字段会被替换。
+    成本敏感性扫描用它同时遍历按股+价差状态与 bps 状态，适用于数据集包含价格且使用
+    整数股语义的案例研究。
 
-    `minimum` is the per-order commission floor in dollars and defaults to
-    `0.0` (no floor). Pass `minimum=0.35` to match the IBKR Pro per-order
-    floor used by `build_resolved_backtest_config`.
+    `minimum` 是以美元计的逐订单最低佣金，默认为 `0.0`，即没有下限。
+    传入 `minimum=0.35` 可匹配 build_resolved_backtest_config 使用的
+    IBKR Pro 逐订单最低佣金。
     """
     if not is_backtest_spec(spec):
         updated = deepcopy(spec)

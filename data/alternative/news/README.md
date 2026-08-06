@@ -1,110 +1,96 @@
-# Financial News Archives
+# 金融新闻档案
 
-Two news corpora used for sentiment analysis, text-signal engineering,
-and news-return experiments. Both distributed via HuggingFace Hub.
+两个金融新闻语料库，用于情绪分析、文本信号构建和新闻收益实验，均通过 HuggingFace Hub 分发。
 
-| Dataset                 | Records                                      | Coverage   | Disk   | Source                                              |
-| ----------------------- | -------------------------------------------- | ---------- | ------ | --------------------------------------------------- |
-| FNSPID                  | 15.7M headlines, 4,775 S&P 500 companies     | 1999-2023  | ~50 MB (1M sample); ~3 GB full | HuggingFace `Zihan1004/FNSPID` |
-| Bloomberg news archive  | ~470k news records + structured fin-data     | 2006-2013  | ~940 MB | HuggingFace (mirrored archive)                      |
+| 数据集 | 记录数 | 覆盖区间 | 磁盘占用 | 来源 |
+| --- | --- | --- | --- | --- |
+| FNSPID | 1,570 万条标题，覆盖 4,775 家 S&P 500 公司 | 1999-2023 | 100 万条样本约 50 MB；完整数据约 3 GB | HuggingFace `Zihan1004/FNSPID` |
+| Bloomberg 新闻档案 | 约 47 万条新闻及结构化金融数据 | 2006-2013 | 约 940 MB | HuggingFace 镜像 |
 
-Both downloads are HuggingFace public datasets — **no API key required**,
-but a free HuggingFace account (`huggingface-cli login`) makes downloads
-faster and more reliable.
+两个下载都是 HuggingFace public datasets：**不需要 API key**，但免费 HuggingFace 账号（`huggingface-cli login`）会让下载更快、更可靠。
 
 ## FNSPID
 
-Large-scale financial news dataset linking headlines to stock tickers.
-Used in Ch10 for news-sentiment features and return-attribution
-experiments.
+大规模金融新闻数据集，将新闻标题与股票 ticker 对齐。第 10 章用其构造新闻情绪特征，
+并进行收益归因实验。
 
-- **Source / citation**: Zhao et al., "FNSPID: A Comprehensive Financial
-  News Dataset in Time Series," *arXiv:2402.06698* (2024).
-  GitHub: https://github.com/Zdong104/FNSPID_Financial_News_Dataset.
-- **License**: the HuggingFace dataset page lists `cc-by-4.0` — free for
-  any use (including commercial) with attribution to the FNSPID paper.
-- **Size on disk**: 1M sample ~50 MB (default); full ~3 GB.
-- **Runtime**: ~30 seconds for 1M sample; ~10 minutes for the full pull.
+- **来源与引用**：Zhao 等，"FNSPID: A Comprehensive Financial News Dataset in Time Series," *arXiv:2402.06698*（2024）。GitHub: https://github.com/Zdong104/FNSPID_Financial_News_Dataset。
+- **许可**：HuggingFace 数据集页面标注为 `cc-by-4.0`；引用 FNSPID 论文后可自由使用，包括商业用途。
+- **磁盘占用**：默认的 100 万条样本约 50 MB，完整数据约 3 GB。
+- **运行时间**：100 万条样本约 30 秒，完整下载约 10 分钟。
 
-### Download
+### 下载
 
 ```bash
-# 1M sample (default, recommended — ~50 MB)
+# 100 万条样本（默认、推荐，约 50 MB）
 uv run python data/alternative/news/fnspid_download.py
 
-# Larger samples
+# 更大样本
 uv run python data/alternative/news/fnspid_download.py --sample 2000000
-uv run python data/alternative/news/fnspid_download.py --sample 0   # full ~15.7M rows
+uv run python data/alternative/news/fnspid_download.py --sample 0   # 完整数据，约 1,570 万行
 
-# Preview
+# 仅预览下载计划
 uv run python data/alternative/news/fnspid_download.py --dry-run
 ```
 
-Output under `$ML4T_DATA_PATH/alternative/news/fnspid/`:
+`$ML4T_DATA_PATH/alternative/news/fnspid/` 下的输出：
 
 ```
-fnspid_1000k.parquet      # 1M sample (default)
-fnspid_2000k.parquet      # when --sample 2000000 is used
+fnspid_1000k.parquet      # 100 万条样本（默认）
+fnspid_2000k.parquet      # 使用 --sample 2000000 时
 fnspid_full.parquet       # --sample 0
 ```
 
-### Loading
+### 加载
 
 ```python
 from data import load_fnspid
 
-news = load_fnspid()                                               # newest sample on disk
+news = load_fnspid()                                               # 磁盘上最新的样本文件
 aapl = load_fnspid(symbols=["AAPL", "MSFT"],
                    start_date="2020-01-01", end_date="2023-12-31")
 ```
 
-Schema: `symbol`, `timestamp`, `title`, `body`, `source`, `url`.
+数据结构：`symbol`、`timestamp`、`title`、`body`、`source`、`url`。
 
-### Consumers
+### 使用方
 
-- **Ch10**: `07_news_return_signals.py`, `08_text_feature_evaluation.py`.
+- **第 10 章**：`07_news_return_signals.py`、`08_text_feature_evaluation.py`。
 
-## Bloomberg News Archive
+## Bloomberg 新闻档案
 
-Bloomberg news headlines and bodies combined with structured financial
-data series, distributed via a HuggingFace-mirrored archive. Used as a
-secondary corpus for sentiment / topic experiments and cross-dataset
-robustness checks.
+该档案包含 Bloomberg 新闻标题、正文和结构化金融数据序列，通过 HuggingFace 镜像分发。
+它是情绪分析、主题建模与跨数据集稳健性检验使用的第二套语料库。
 
-- **Source**: HuggingFace mirrored Bloomberg archive.
-- **License**: Bloomberg owns the underlying text; the mirrored archive
-  is distributed under HuggingFace terms **for research use only**.
-  Commercial redistribution is not permitted. See the dataset card on
-  HuggingFace before using for anything beyond personal study.
-- **Size on disk**: ~940 MB total (news ~460 MB, structured ~480 MB).
-- **Runtime**: ~3-5 minutes.
+- **来源**：HuggingFace 上的 Bloomberg 档案镜像。
+- **许可**：底层文本归 Bloomberg 所有；镜像档案按 HuggingFace 条款**仅供研究使用**，不得商业再分发。超出个人学习用途前应阅读 HuggingFace dataset card。
+- **磁盘占用**：总计约 940 MB，其中新闻约 460 MB，结构化数据约 480 MB。
+- **运行时间**：约 3-5 分钟。
 
-### Download
+### 下载
 
 ```bash
 uv run python data/alternative/news/bloomberg_download.py
 ```
 
-Output under `$ML4T_DATA_PATH/alternative/news/bloomberg/`:
+`$ML4T_DATA_PATH/alternative/news/bloomberg/` 下的输出：
 
 ```
-bloomberg_news.parquet                   # headline + body corpus (~460 MB)
-bloomberg_financial_data.parquet.gzip    # structured financial fields (~480 MB)
-.cache/huggingface/download/             # HF download staging (safe to wipe)
+bloomberg_news.parquet                   # 标题与正文语料，约 460 MB
+bloomberg_financial_data.parquet.gzip    # 结构化金融字段，约 480 MB
+.cache/huggingface/download/             # HuggingFace 下载暂存目录，可清理
 ```
 
-### Loading
+### 加载
 
 ```python
 from data import load_bloomberg_news
 df = load_bloomberg_news(start_date="2010-01-01", end_date="2013-12-31")
 ```
 
-The loader covers ``bloomberg_news.parquet`` (headline + body corpus).
-The structured-financials file is still read directly when needed —
-Bloomberg corpora are secondary to FNSPID; prefer ``load_fnspid()``
-when building new pipelines.
+Loader 读取 `bloomberg_news.parquet` 中的标题与正文；结构化金融数据文件在需要时直接读取。
+新建研究流程时优先使用 FNSPID，Bloomberg 语料用于补充验证。
 
-### Consumers
+### 使用方
 
-- **Ch22**: ESG RAG-vs-fine-tune comparison (``06_esg_rag_vs_finetune.py``).
+- **第 22 章**：ESG RAG 与 fine-tune 的比较实验（`06_esg_rag_vs_finetune.py`）。

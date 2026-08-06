@@ -14,44 +14,43 @@
 # ---
 
 # %% [markdown]
-# # Word2Vec: Training Embeddings from Financial Text
+# # Word2Vec：从金融文本训练词向量
 #
-# **Chapter 10: Text Feature Engineering**
-# **Section Reference**: See Section 10.2 for embedding theory and distributional hypothesis
+# **第 10 章：文本特征工程**
+# **对应小节**：词嵌入理论与分布假设见第 10.2 节
 #
-# **Docker image**: `ml4t-py312`
+# **Docker 镜像**：`ml4t-py312`
 #
-# > **Docker required**: This notebook uses `gensim`, which has no Python 3.14 support.
-# > Run with:
+# > **需要 Docker**：本 notebook 使用尚不支持 Python 3.14 的 `gensim`。
+# > 运行命令如下：
 # > ```bash
 # > docker compose --profile py312 run --rm py312 python 10_text_feature_engineering/01_word2vec_training.py
 # > ```
 #
-# ## Purpose
-# This notebook demonstrates how Word2Vec learns word embeddings from financial text.
-# Understanding the training process illuminates why the distributional hypothesis
-# works—and why the same principle extends to asset embeddings (stocks as words,
-# portfolios as documents).
+# ## 目的
+# 本 notebook 展示 Word2Vec 如何从金融文本中学习词向量。理解其训练过程，有助于说明
+# 分布假设为何成立，以及同一原理为何能扩展到资产嵌入：把股票视为词，把投资组合视为
+# 文档。
 #
-# ## Learning Objectives
-# After completing this notebook, you will be able to:
-# - Train Word2Vec models using gensim (Skip-gram and CBOW)
-# - Understand hyperparameters: window size, embedding dimension, negative sampling
-# - Evaluate embeddings using word analogies
-# - Visualize learned embeddings with t-SNE
-# - Compare custom-trained vs pre-trained embeddings
-# - Connect Word2Vec mechanics to asset embedding intuition
+# ## 学习目标
+# 完成本 notebook 后，你将能够：
+# - 使用 gensim 训练 Skip-gram 与 CBOW Word2Vec 模型
+# - 理解窗口长度、嵌入维度、负采样等超参数
+# - 使用词类比评估词向量
+# - 使用 t-SNE 可视化学习得到的嵌入
+# - 比较自训练与预训练词向量
+# - 理解 Word2Vec 机制与资产嵌入之间的联系
 #
-# ## Prerequisites
-# - Section 10.2 of the chapter (distributional hypothesis, Word2Vec, GloVe).
-# - Familiarity with token-level NLP terminology (vocabulary, context window).
+# ## 前置内容
+# - 本章第 10.2 节：分布假设、Word2Vec 与 GloVe
+# - 熟悉 vocabulary、context window 等 token 层面的 NLP 术语
 #
-# ## Related Notebooks
-# - `02_asset_embeddings.py` — same Skip-gram machinery applied to 13F portfolios
-# - `03_sentiment_evolution.py` — compares static embeddings to TF-IDF and Transformers
+# ## 相关 Notebooks
+# - `02_asset_embeddings.py`：将相同的 Skip-gram 机制应用于 13F 投资组合
+# - `03_sentiment_evolution.py`：比较静态嵌入、TF-IDF 与 Transformer
 
 # %%
-"""Word2Vec: Training Embeddings from Financial Text — train and evaluate word embeddings on financial text."""
+"""Word2Vec：在金融文本上训练并评估词向量。"""
 
 import json
 import warnings
@@ -71,11 +70,11 @@ from utils.reproducibility import set_global_seeds
 warnings.filterwarnings("ignore")
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产环境默认值；CI 通过 Papermill 注入覆盖参数
 SEED = 42
 
 # %%
-# Reproducibility — single source of seeds for Python random, NumPy, and (if installed) Torch.
+# 可复现性：统一设置 Python random、NumPy 及已安装 Torch 的随机种子
 set_global_seeds(SEED)
 
 CONFIG = {
@@ -84,9 +83,9 @@ CONFIG = {
         "vector_size": 100,
         "window": 5,
         "min_count": 3,
-        "sg": 1,  # 1 = Skip-gram, 0 = CBOW
-        "negative": 10,  # Negative sampling
-        "workers": 1,  # Use 1 for reproducibility (workers > 1 is non-deterministic)
+        "sg": 1,  # 1 表示 Skip-gram，0 表示 CBOW
+        "negative": 10,  # 负采样数量
+        "workers": 1,  # 为保证可复现使用 1；workers > 1 时结果不确定
         "epochs": 20,
     },
     "dataset": {
@@ -104,29 +103,29 @@ print("=" * 70)
 
 
 # %% [markdown]
-# ## The Core Insight: Distributional Hypothesis
+# ## 核心思想：分布假设
 #
-# **"You shall know a word by the company it keeps."** — J.R. Firth (1957)
+# **“一个词的意义由与它共同出现的词决定。”** —— J.R. Firth（1957）
 #
-# Word2Vec operationalizes this: words appearing in similar contexts get
-# similar vector representations. The model learns by predicting:
+# Word2Vec 将这一思想转化为可计算方法：出现在相似上下文中的词得到相似向量表示。
+# 模型通过以下预测任务学习：
 #
-# - **Skip-gram**: Given a word, predict surrounding context words
-# - **CBOW**: Given context words, predict the center word
+# - **Skip-gram**：给定中心词，预测周围上下文词
+# - **CBOW**：给定上下文词，预测中心词
 #
-# Both approaches push co-occurring words closer in embedding space.
+# 两种方法都会使共同出现的词在嵌入空间中更加接近。
 
 # %% [markdown]
-# ## Load Financial Text Data
+# ## 加载金融文本数据
 #
-# We use the Financial PhraseBank dataset—sentences from financial news
-# labeled for sentiment. This provides domain-specific vocabulary.
+# 使用 Financial PhraseBank 数据集，其中包含带情绪标签的金融新闻句子，可以提供领域
+# 专用词汇。
 
 
 # %%
-# Load Financial PhraseBank
+# 加载 Financial PhraseBank
 def load_financial_phrasebank() -> pl.DataFrame:
-    """Load Financial PhraseBank dataset from canonical local storage."""
+    """从规范的本地存储中加载 Financial PhraseBank 数据集。"""
     return load_financial_phrasebank_canonical()
 
 
@@ -137,9 +136,9 @@ df.head()
 
 
 # %%
-# Simple tokenization for Word2Vec training
+# 为 Word2Vec 训练执行简单分词
 def tokenize(text: str) -> list[str]:
-    """Basic tokenization: lowercase, split on whitespace, remove punctuation."""
+    """基础分词：转为小写、按空白切分并移除标点。"""
     import re
 
     text = text.lower()
@@ -148,7 +147,7 @@ def tokenize(text: str) -> list[str]:
     return [t for t in tokens if len(t) > 1]
 
 
-# Tokenize all sentences
+# 对全部句子分词
 sentences = [tokenize(s) for s in df["sentence"].to_list()]
 print(f"Total sentences: {len(sentences):,}")
 print(f"Total tokens: {sum(len(s) for s in sentences):,}")
@@ -156,7 +155,7 @@ print("\nSample tokenized sentence:")
 print(sentences[0])
 
 # %%
-# Vocabulary analysis: raw token frequency before any min_count filter.
+# Vocabulary 分析：应用 min_count 过滤前的原始 token 频率
 all_tokens = [t for s in sentences for t in s]
 token_counts = Counter(all_tokens)
 print(f"Distinct tokens before min_count filter: {len(token_counts):,}")
@@ -170,20 +169,19 @@ vocab_freq = pl.DataFrame(
 vocab_freq
 
 # %% [markdown]
-# ## Training Word2Vec
+# ## 训练 Word2Vec
 #
-# Key hyperparameters:
-# - **vector_size**: Embedding dimensionality (100-300 typical)
-# - **window**: Context window size (5 is common)
-# - **min_count**: Ignore rare words (5-10)
-# - **sg**: 1 for Skip-gram, 0 for CBOW
-# - **negative**: Number of negative samples (5-20)
+# 关键超参数：
+# - **vector_size**：嵌入维度，常用 100-300
+# - **window**：上下文窗口长度，常用 5
+# - **min_count**：忽略低频词，常用 5-10
+# - **sg**：1 表示 Skip-gram，0 表示 CBOW
+# - **negative**：负采样数量，常用 5-20
 
 # %%
-# Train Word2Vec model
-# Note: workers > 1 introduces non-determinism due to OS thread scheduling.
-# Results may vary slightly between runs even with fixed seed.
-# CONFIG uses workers=1 for reproducibility (slower but deterministic).
+# 训练 Word2Vec 模型
+# 注意：workers > 1 会因操作系统线程调度引入不确定性。即使固定随机种子，多次运行的
+# 结果也可能略有差异。CONFIG 使用 workers=1 保证可复现，代价是训练速度较慢
 print("Training Word2Vec (Skip-gram)...")
 
 w2v_config = CONFIG["word2vec"]
@@ -204,15 +202,15 @@ print(f"Embedding shape: ({len(model.wv)}, {model.wv.vector_size})")
 
 
 # %% [markdown]
-# ## Word Similarity
+# ## 词语相似度
 #
-# The most direct test of embeddings: do similar words have similar vectors?
+# 最直接的词向量检验：语义相近的词是否具有相似向量？
 
 
 # %%
-# Build a similarity table for a fixed set of financial probe words.
+# 为固定的金融探针词构造相似度表
 def similar_words_frame(words: list[str], top_n: int = 5) -> pl.DataFrame:
-    """Return top-n similar tokens (and cosine similarity) for each probe word."""
+    """返回各探针词最相似的前 n 个 token 及其 cosine similarity。"""
     rows = []
     for word in words:
         if word not in model.wv:
@@ -227,24 +225,22 @@ probe_words = ["profit", "loss", "revenue", "growth", "shares", "market"]
 similar_words_frame(probe_words, top_n=5).pivot(values="neighbor", index="rank", on="probe")
 
 # %% [markdown]
-# ## Word Analogies: Vector Arithmetic
+# ## 词类比：向量运算
 #
-# A famous property of Word2Vec: semantic relationships can be expressed
-# as vector arithmetic. The classic example:
+# Word2Vec 的一个著名性质是，语义关系可以通过向量运算表示。经典示例为：
 #
 # **king - man + woman ≈ queen**
 #
-# Let's test with financial relationships.
+# 使用金融语义关系测试词向量。
 
 # %% [markdown]
-# Analogy quality scales with corpus size. The Financial PhraseBank subset
-# used here covers a few thousand sentences, so analogy completions are noisy
-# — use them as an indicator that geometry exists, not as semantic gospel.
+# 类比质量取决于语料规模。本例使用的 Financial PhraseBank 子集只有数千个句子，因此
+# 类比补全噪声较大。它只能说明嵌入空间存在几何结构，不能作为确定的语义结论。
 
 
 # %%
 def analogy_frame(triplets: list[tuple[str, str, str]], top_n: int = 3) -> pl.DataFrame:
-    """For each (a, b, c), return top completions of a - b + c."""
+    """对每组 (a, b, c)，返回 a - b + c 排名最高的补全结果。"""
     rows = []
     for a, b, c in triplets:
         try:
@@ -280,13 +276,13 @@ analogy_triplets = [
 analogy_frame(analogy_triplets, top_n=3)
 
 # %% [markdown]
-# ## Comparison: Custom-Trained vs Pre-trained
+# ## 比较：自训练与预训练词向量
 #
-# Pre-trained embeddings (GloVe, fastText) are trained on massive corpora
-# but may miss domain-specific relationships. Let's compare.
+# GloVe、fastText 等预训练词向量使用大规模语料训练，但可能遗漏领域专用关系。下面比较
+# 两类结果。
 
 # %%
-# Load pre-trained GloVe embeddings (~128MB, cached after first download).
+# 加载预训练 GloVe 词向量，约 128 MB；首次下载后会缓存
 print("Loading pre-trained GloVe embeddings (glove-wiki-gigaword-100)...")
 glove = api.load("glove-wiki-gigaword-100")
 print(f"GloVe vocabulary size: {len(glove):,}")
@@ -317,19 +313,19 @@ for term in probe_terms:
 pl.DataFrame(comparison_rows)
 
 # %% [markdown]
-# ## Visualizing Embedding Space
+# ## 嵌入空间可视化
 #
-# We use t-SNE to project embeddings to 2D. Similar words should cluster together.
+# 使用 t-SNE 将词向量投影到二维空间。语义相近的词应聚集在一起。
 
 # %%
-# Select words to visualize
+# 选择待可视化词语
 categories = {
     "positive": ["profit", "growth", "increase", "gain", "strong", "positive", "improved"],
     "negative": ["loss", "decline", "decrease", "weak", "negative", "dropped", "fell"],
     "financial": ["revenue", "earnings", "dividend", "shares", "market", "stock", "company"],
 }
 
-# Get embeddings for words in vocabulary
+# 获取 vocabulary 中词语的嵌入
 words_to_plot = []
 embeddings_to_plot = []
 colors = []
@@ -347,7 +343,7 @@ embeddings_array = np.array(embeddings_to_plot)
 print(f"Visualizing {len(words_to_plot)} words")
 
 # %%
-# t-SNE projection (requires at least 5 samples for meaningful visualization)
+# t-SNE 投影；至少需要 5 个样本，结果才具有基本可读性
 if len(words_to_plot) < 5:
     print(f"Too few words for t-SNE visualization (need at least 5, have {len(words_to_plot)})")
     print("Skipping visualization - train with more data or check vocabulary coverage")
@@ -358,7 +354,7 @@ else:
     )
     embeddings_2d = tsne.fit_transform(embeddings_array)
 
-# Plot (only if t-SNE succeeded)
+# 仅在 t-SNE 成功后绘图
 if embeddings_2d is not None:
     from matplotlib.patches import Patch
 
@@ -368,7 +364,7 @@ if embeddings_2d is not None:
     for i, word in enumerate(words_to_plot):
         ax.annotate(word, (embeddings_2d[i, 0], embeddings_2d[i, 1]), fontsize=10, alpha=0.9)
 
-    # Legend
+    # 图例
     legend_elements = [
         Patch(facecolor="#10b981", label="Positive"),
         Patch(facecolor="#ef4444", label="Negative"),
@@ -383,68 +379,61 @@ if embeddings_2d is not None:
     plt.show()
 
 # %% [markdown]
-# Even on a 2,264-sentence corpus, the Skip-gram embeddings recover the basic
-# polarity axis: positive terms (`profit`, `growth`, `gain`) cluster apart from
-# negative terms (`loss`, `decline`, `weak`). Domain nouns (`revenue`,
-# `earnings`, `dividend`) form a third cluster organised by topical context
-# rather than sentiment. The pre-trained GloVe comparison above shows where the
-# small-corpus model is unstable — `eur4` and `eur7` artefacts as profit
-# neighbours reflect tokenisation of currency amounts in the source text, not a
-# semantic relationship.
+# 即使语料只有 2,264 个句子，Skip-gram 词向量仍能恢复基本的情绪极性轴：正向词
+# （`profit`、`growth`、`gain`）与负向词（`loss`、`decline`、`weak`）分别聚类。
+# 领域名词（`revenue`、`earnings`、`dividend`）按主题上下文形成第三个簇，而不是按情绪
+# 聚类。上方与预训练 GloVe 的比较也显示小语料模型的不稳定之处：`eur4`、`eur7` 被识别为
+# `profit` 邻近词，是源文本中货币金额分词造成的伪影，不代表语义关系。
 
 # %% [markdown]
-# ## Connection to Asset Embeddings
+# ## 与资产嵌入的联系
 #
-# The Word2Vec training process reveals why asset embeddings work:
+# Word2Vec 训练过程可以说明资产嵌入为何有效：
 #
-# | Word2Vec | Asset Embeddings |
-# |----------|------------------|
-# | Words in same sentence | Stocks in same portfolio |
-# | Co-occurrence predicts similarity | Co-ownership predicts similarity |
-# | Skip-gram: predict context from word | SVD: decompose co-occurrence matrix |
-# | Analogies: vector arithmetic | Stock substitution: similar embeddings |
+# | Word2Vec | 资产嵌入 |
+# |----------|----------|
+# | 同一句子中的词 | 同一投资组合中的股票 |
+# | 共现关系反映相似性 | 共同持仓反映相似性 |
+# | Skip-gram：根据词预测上下文 | SVD：分解共现矩阵 |
+# | 类比：向量运算 | 股票替代关系：相似嵌入 |
 #
-# The mathematical machinery is identical—only the domain changes.
-# Understanding Word2Vec illuminates why institutional holdings
-# can reveal stock relationships that aren't obvious from fundamentals.
+# 数学机制相同，变化的只是应用领域。理解 Word2Vec 后，可以进一步理解为什么机构持仓
+# 能揭示基本面数据中并不明显的股票关系。
 
 # %% [markdown]
-# ## Limitations of Static Embeddings
+# ## 静态词向量的局限
 #
-# Word2Vec has three structural limitations that contextual models address:
+# Word2Vec 有三项结构性局限，而上下文模型正是针对这些问题设计的：
 #
-# 1. **Polysemy**: One vector per word, regardless of context
-#    - "Apple" (company) vs "apple" (fruit) get the same vector
+# 1. **一词多义**：每个词只有一个向量，与上下文无关
+#    - “Apple”（公司）与“apple”（水果）会得到同一个向量
 #
-# 2. **Out-of-vocabulary**: Cannot handle unseen words
-#    - New tickers, technical terms not in training data
+# 2. **Vocabulary 外词语**：无法处理训练中未见过的词
+#    - 例如新 ticker、训练数据中不存在的专业术语
 #
-# 3. **No sentence understanding**: Word-level only
-#    - Can't directly classify "Net loss narrowed" as positive
+# 3. **缺乏句子理解能力**：只在词级别建模
+#    - 无法直接把“Net loss narrowed”判断为正向信息
 #
-# These limitations motivate Transformers (Section 10.4), which learn
-# contextual embeddings where each word's vector depends on its context.
+# 这些局限促使 Transformer（第 10.4 节）采用上下文嵌入，使每个词的向量取决于其上下文。
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# 1. **Word2Vec learns from co-occurrence**: Words in similar contexts
-#    get similar vectors—operationalizing the distributional hypothesis.
+# 1. **Word2Vec 从共现关系学习**：相似上下文中的词得到相似向量，从而实现分布假设。
 #
-# 2. **Training is unsupervised**: No labels needed, just text.
-#    The model learns structure from co-occurrence patterns.
+# 2. **训练是无监督的**：只需要文本，无需标签；模型从共现模式中学习结构。
 #
-# 3. **Domain-specific training matters**: Financial text has different
-#    patterns than Wikipedia—custom training captures these.
+# 3. **领域专用训练很重要**：金融文本的模式不同于 Wikipedia，自训练模型能够捕捉这些
+#    差异。
 #
-# 4. **Same principle for assets**: Asset embeddings apply Word2Vec
-#    intuition to portfolios: stocks held together are similar.
+# 4. **同一原理可用于资产**：资产嵌入把 Word2Vec 思路用于投资组合，共同持有的股票
+#    具有相似性。
 #
-# 5. **Transformers overcome limitations**: Static embeddings can't
-#    handle polysemy or out-of-vocabulary words—motivating BERT.
+# 5. **Transformer 弥补静态嵌入的局限**：静态词向量无法处理一词多义与 vocabulary
+#    外词语，这正是 BERT 等模型的动机。
 
 # %%
-# Save model and results
+# 保存模型与结果
 chapter_dir = get_chapter_dir(10)
 output_dir = chapter_dir / "output" / "word2vec"
 output_dir.mkdir(parents=True, exist_ok=True)

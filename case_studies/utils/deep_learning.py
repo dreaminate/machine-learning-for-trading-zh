@@ -1,14 +1,13 @@
-"""Shared deep learning pipeline infrastructure for Ch13 case study templates.
+"""供第 13 章案例模板共用的深度学习流水线基础设施。
 
-Provides:
-- create_model(): Factory for PyTorch DL architectures (nlinear, lstm, patchtst, tcn)
-- run_dl_cv(): Walk-forward CV with epoch-checkpoint IC evaluation
+提供以下接口：
+- create_model()：创建 PyTorch 深度学习架构（nlinear、lstm、patchtst、tcn）
+- run_dl_cv()：在 epoch 检查点评估 IC 的 walk-forward CV
 
-Cross-sectional IC computation is delegated to
-``ml4t.diagnostic.metrics.cross_sectional_ic`` against polars frames of
-(date, symbol, y_true, y_pred).
+截面 IC 由 ``ml4t.diagnostic.metrics.cross_sectional_ic`` 计算，输入为包含
+(date, symbol, y_true, y_pred) 的 polars DataFrame。
 
-Usage:
+用法：
     from case_studies.utils.deep_learning import run_dl_cv
     from utils.modeling import load_configs
 
@@ -49,17 +48,17 @@ from case_studies.utils.sequence_dataset import (
 )
 
 # ---------------------------------------------------------------------------
-# Configuration
+# 配置
 # ---------------------------------------------------------------------------
 from utils.modeling import RANDOM_SEED, seed_everything
 
 # ---------------------------------------------------------------------------
-# Model Factory (lazy imports — models package may not be deployed)
+# 模型工厂（延迟导入，models 包可能未部署）
 # ---------------------------------------------------------------------------
 
 
 def _get_model_registry() -> dict[str, type[nn.Module]]:
-    """Lazy-load model classes from case_studies/config/{model_type}/."""
+    """从 case_studies/config/{model_type}/ 延迟加载模型类。"""
     from case_studies.config.lstm.lstm import LSTMRegressor
     from case_studies.config.nlinear.nlinear import NLinear
     from case_studies.config.patchtst.patchtst import PatchTST
@@ -79,17 +78,17 @@ def create_model(
     name: str,
     config: dict[str, Any],
 ) -> nn.Module:
-    """Create a DL model by name.
+    """按名称创建深度学习模型。
 
-    Parameters
-    ----------
+    参数
+    ----
     name : str
-        Architecture name: "nlinear", "lstm", "patchtst", "tcn", "tsmixer".
+        架构名称："nlinear"、"lstm"、"patchtst"、"tcn"、"tsmixer"。
     config : dict
-        Architecture-specific kwargs passed to constructor.
+        传给构造函数的架构专用关键字参数。
 
-    Returns
-    -------
+    返回
+    ----
     nn.Module
     """
     registry = _get_model_registry()
@@ -99,10 +98,10 @@ def create_model(
 
 
 # ---------------------------------------------------------------------------
-# Config → Architecture Kwargs
+# 配置到架构关键字参数的映射
 # ---------------------------------------------------------------------------
 
-# Architecture → constructor dimension params (runtime-injected)
+# 架构到构造函数维度参数的映射，运行时注入
 _DIM_INJECT: dict[str, dict[str, str]] = {
     "lstm": {"input_size": "n_features"},
     "nlinear": {"n_features": "n_features", "lookback": "lookback"},
@@ -113,11 +112,11 @@ _DIM_INJECT: dict[str, dict[str, str]] = {
 
 
 def _build_arch_kwargs(cfg: dict[str, Any], n_features: int, lookback: int) -> dict[str, Any]:
-    """Extract architecture constructor kwargs from a config dict.
+    """从配置字典中提取架构构造函数的关键字参数。
 
-    Takes the YAML ``params`` dict, removes ``architecture`` and ``lookback``
-    (metadata/training fields), and injects runtime dimensions (n_features,
-    lookback) as the architecture's constructor expects them.
+    读取 YAML 中的 ``params`` 字典，移除 ``architecture`` 和 ``lookback``
+    这两个元数据或训练字段，再按架构构造函数的要求注入运行时维度
+    n_features 与 lookback。
     """
     params = dict(cfg.get("params", {}))
     params.pop("architecture", None)
@@ -132,7 +131,7 @@ def _build_arch_kwargs(cfg: dict[str, Any], n_features: int, lookback: int) -> d
 
 
 # ---------------------------------------------------------------------------
-# MC Dropout Inference
+# MC Dropout 推断
 # ---------------------------------------------------------------------------
 
 
@@ -142,27 +141,27 @@ def mc_dropout_predict(
     n_samples: int = 50,
     batch_size: int = 2048,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """MC Dropout: keep dropout active during inference, run N forward passes.
+    """MC Dropout：推断时保持 dropout 激活，并执行 N 次前向传播。
 
-    Parameters
-    ----------
+    参数
+    ----
     model : nn.Module
-        Trained model with dropout layers.
+        含 dropout 层的已训练模型。
     X : torch.Tensor
-        Input tensor on the target device.
+        位于目标设备上的输入张量。
     n_samples : int
-        Number of stochastic forward passes.
+        随机前向传播次数。
     batch_size : int
-        Batch size for inference.
+        推断 batch size。
 
-    Returns
-    -------
+    返回
+    ----
     mean_pred : np.ndarray
-        Mean prediction across MC samples.
+        各次 MC 采样预测的均值。
     std_pred : np.ndarray
-        Standard deviation (epistemic uncertainty estimate).
+        预测标准差，即 epistemic uncertainty 的估计值。
     """
-    # Enable dropout during inference
+    # 推断时启用 dropout
     model.train()
     for m in model.modules():
         if not isinstance(m, nn.Dropout):
@@ -180,12 +179,12 @@ def mc_dropout_predict(
             all_preds.append(np.concatenate(preds))
 
     model.eval()
-    all_preds_arr = np.stack(all_preds, axis=0)  # (n_samples, n_obs)
+    all_preds_arr = np.stack(all_preds, axis=0)  # 形状：(n_samples, n_obs)
     return all_preds_arr.mean(axis=0), all_preds_arr.std(axis=0)
 
 
 # ---------------------------------------------------------------------------
-# Training Loop
+# 训练循环
 # ---------------------------------------------------------------------------
 
 
@@ -200,13 +199,13 @@ def _train_one_config(
     | None = None,
     epoch_callback: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[dict[int, float], dict[int, np.ndarray], dict[int, float]]:
-    """Train a single model config, storing predictions at ALL checkpoints.
+    """训练单个模型配置，并保存所有检查点的预测。
 
-    Trains to completion (no early stopping). Stores predictions at every
-    checkpoint so the caller can select the best epoch after all folds finish.
+    训练完整轮次，不使用 early stopping。每个检查点都保存预测，使调用方可在
+    所有 fold 完成后选择最佳 epoch。
 
-    Returns
-    -------
+    返回
+    ----
     checkpoint_ics : dict[epoch, ic]
     checkpoint_preds : dict[epoch, np.ndarray]
     epoch_losses : dict[epoch, avg_loss]
@@ -222,7 +221,7 @@ def _train_one_config(
 
     for epoch in range(1, n_epochs + 1):
         epoch_start = time.time()
-        # Mini-batch training
+        # mini-batch 训练
         model.train()
         epoch_loss = 0.0
         n_batches = 0
@@ -245,7 +244,7 @@ def _train_one_config(
         avg_loss = epoch_loss / max(n_batches, 1)
         epoch_losses[epoch] = avg_loss
 
-        # Evaluate and store predictions at checkpoint epochs
+        # 在检查点 epoch 评估并保存预测
         if epoch % checkpoint_interval == 0 or epoch == n_epochs:
             model.eval()
             y_parts: list[np.ndarray] = []
@@ -326,15 +325,15 @@ def _train_one_config(
 
 
 # ---------------------------------------------------------------------------
-# Incremental Save Helper
+# 增量保存辅助函数
 # ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
-# Config Name → Architecture Resolution
+# 配置名称到架构的解析
 # ---------------------------------------------------------------------------
 
-# Maps grid config names to model registry keys
+# 将网格配置名称映射到模型 registry 键
 _CONFIG_ARCH_MAP: dict[str, str] = {
     "nlinear": "nlinear",
     "lstm_h64": "lstm",
@@ -346,10 +345,10 @@ _CONFIG_ARCH_MAP: dict[str, str] = {
 
 
 def _resolve_arch_name(config_name: str) -> str:
-    """Map a grid config name (e.g., 'lstm_h64') to a model registry key ('lstm')."""
+    """将网格配置名称（如 'lstm_h64'）映射到模型 registry 键（'lstm'）。"""
     if config_name in _CONFIG_ARCH_MAP:
         return _CONFIG_ARCH_MAP[config_name]
-    # Fallback: try prefix match
+    # 后备方式：尝试按前缀匹配
     for prefix in _get_model_registry():
         if config_name.startswith(prefix):
             return prefix
@@ -357,7 +356,7 @@ def _resolve_arch_name(config_name: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Registry Integration
+# Registry 接入
 # ---------------------------------------------------------------------------
 
 
@@ -379,7 +378,7 @@ def _register_dl_config(
     elapsed_s: float | None = None,
     prediction_split: str = "validation",
 ) -> str:
-    """Register a single DL config — thin delegate to register_epoch_checkpoint."""
+    """登记单个深度学习配置，具体写入委托给 register_epoch_checkpoint。"""
     from case_studies.utils.registry import register_epoch_checkpoint
 
     return register_epoch_checkpoint(
@@ -403,7 +402,7 @@ def _register_dl_config(
 
 
 # ---------------------------------------------------------------------------
-# Main CV Pipeline
+# CV 主流水线
 # ---------------------------------------------------------------------------
 
 
@@ -430,48 +429,48 @@ def run_dl_cv(
     force_retrain: bool = False,
     prediction_split: str = "validation",
 ) -> dict[str, Any]:
-    """Walk-forward DL CV with epoch-checkpoint IC evaluation.
+    """执行在 epoch 检查点评估 IC 的深度学习 walk-forward CV。
 
-    All training parameters (n_epochs, batch_size, lookback, checkpoint_interval)
-    are read from each config dict. Config dicts come from ``load_configs()``.
+    所有训练参数（n_epochs、batch_size、lookback、checkpoint_interval）均从
+    各配置字典读取。配置字典由 ``load_configs()`` 提供。
 
-    Parameters
-    ----------
+    参数
+    ----
     dataset_pd : pandas DataFrame
-        Full dataset with features, label, date, and entity columns.
+        包含特征、标签、日期和实体列的完整数据集。
     splits : list[dict]
-        Walk-forward splits from generate_cv_splits().
+        generate_cv_splits() 生成的 walk-forward 划分。
     configs : list[dict]
-        Config dicts from ``load_configs()``. Each must have ``config_name``,
-        ``params`` (with ``architecture`` and architecture-specific kwargs),
-        and training params: ``n_epochs``, ``batch_size``, ``checkpoint_interval``.
-        ``params.lookback`` controls sequence length.
+        ``load_configs()`` 返回的配置字典。每项必须包含 ``config_name``、
+        ``params``（其中含 ``architecture`` 和架构专用参数），以及训练参数
+        ``n_epochs``、``batch_size``、``checkpoint_interval``。
+        ``params.lookback`` 控制序列长度。
     n_features : int
-        Number of input features (for architecture constructor injection).
+        输入特征数，用于注入架构构造函数。
     feature_names : list[str]
-        Column names to use as features.
+        用作特征的列名。
     label_col : str
-        Target column name.
+        目标列名。
     date_col : str
-        Date/timestamp column name.
+        日期或时间戳列名。
     entity_col : str
-        Entity column name (default "symbol").
+        实体列名，默认为 "symbol"。
     device : str
-        "cuda" or "cpu".
+        "cuda" 或 "cpu"。
     save_dir : Path, optional
-        Directory to save model checkpoints and predictions.
+        模型检查点和预测结果的保存目录。
 
-    Returns
-    -------
-    dict with keys:
-        grid_results: list[dict] — per-config results ranked by best IC
+    返回
+    ----
+    字典包含以下键：
+        grid_results: list[dict]，按最佳 IC 排序的逐配置结果
         best_config_name: str
         best_epoch: int
         best_ic: float
-        predictions: pl.DataFrame — OOS predictions from best config
-        all_predictions: pl.DataFrame — predictions for ALL configs × epoch checkpoints
-        fold_metrics: pl.DataFrame — per-fold cross-sectional IC for best config
-        all_learning_curves: pl.DataFrame — IC × epoch × config
+        predictions: pl.DataFrame，最佳配置的 OOS 预测
+        all_predictions: pl.DataFrame，所有配置与 epoch 检查点的预测
+        fold_metrics: pl.DataFrame，最佳配置逐 fold 的截面 IC
+        all_learning_curves: pl.DataFrame，按 IC × epoch × config 组织的学习曲线
     """
     from case_studies.utils.darts_forecasting import run_darts_cv, uses_darts_backend
 
@@ -481,9 +480,8 @@ def run_dl_cv(
             "Pass save_dir=CASE_DIR / 'run_log' / 'training' / 'deep_learning'"
         )
 
-    # Filter out configs whose training_hash is already complete (unless
-    # force_retrain). Fold-major training can't skip individual configs
-    # mid-fold, so the filter happens BEFORE the fold loop starts.
+    # 除非 force_retrain=True，否则过滤掉 training_hash 已完成的配置
+    # fold-major 训练无法在 fold 中途跳过单项配置，因此必须在 fold 循环前过滤
     if register and case_study and not force_retrain:
         from case_studies.utils.registry import (
             build_training_spec,
@@ -568,22 +566,21 @@ def run_dl_cv(
 
     seed_everything(RANDOM_SEED)
 
-    # Extract lookback from configs (must be uniform for fold-major sequencing)
+    # 从配置中提取 lookback；fold-major 序列构造要求各配置取值一致
     lookback = configs[0].get("params", {}).get("lookback", 60)
 
     dates_series = dataset_pd[date_col]
 
-    # Fold-major grid search: create sequences one fold at a time, train all
-    # configs on that fold, then free the data before moving to the next fold.
-    # This keeps only ONE fold's tensors in memory at a time — critical for
-    # large datasets (e.g. us_equities_panel: 9M+ rows × 16 folds).
+    # Fold-major 网格搜索：逐 fold 构造序列，在当前 fold 上训练所有配置，
+    # 释放数据后再进入下一个 fold。内存中始终只保留一个 fold 的张量，
+    # 这对大型数据集很重要，例如含 900 万行、16 个 fold 的 us_equities_panel
     print(f"Fold-major CV: {len(splits)} folds × {len(configs)} configs × {lookback} lookback")
 
-    # Per-config accumulator (lightweight — stores only predictions and ICs)
+    # 逐配置累加器，只保存预测和 IC，控制内存占用
     config_acc: dict[str, dict[str, Any]] = {}
     for cfg in configs:
         config_acc[cfg["config_name"]] = {
-            "fold_checkpoint_ics": {},  # {epoch: [ic_per_fold]}
+            "fold_checkpoint_ics": {},  # {epoch: [逐 fold 的 IC]}
             "preds": [],
             "elapsed_s": 0.0,
             "started_at": None,
@@ -641,7 +638,7 @@ def run_dl_cv(
         n_valid_folds += 1
         print("    datasets ready")
 
-        # Train ALL configs on this fold before freeing fold data
+        # 释放当前 fold 数据前，先训练所有配置
         for cfg in configs:
             config_name = cfg["config_name"]
             cfg_n_epochs = cfg.get("n_epochs", 100)
@@ -751,7 +748,7 @@ def run_dl_cv(
             acc = config_acc[config_name]
             acc["elapsed_s"] += elapsed
 
-            # Accumulate per-checkpoint ICs across folds
+            # 跨 fold 累加各检查点的 IC
             for ep, ic in checkpoint_ics.items():
                 acc["fold_checkpoint_ics"].setdefault(ep, []).append(ic)
 
@@ -772,14 +769,14 @@ def run_dl_cv(
                 f"({elapsed:.1f}s, {len(checkpoint_ics)} checkpoints)"
             )
 
-        # Free this fold's data before creating next fold's sequences
+        # 构造下一个 fold 的序列前释放当前 fold 数据
         del train_ds, val_ds, train_store, val_store
         gc.collect()
 
     if n_valid_folds == 0:
         raise ValueError("No valid folds created. Check data size vs lookback.")
 
-    # Reassemble all predictions from incremental saves
+    # 从增量保存文件中重新组装全部预测
     incr_dir = save_dir / "_incremental" if save_dir is not None else None
     if incr_dir is not None and incr_dir.exists():
         parquet_files = sorted(incr_dir.glob("*.parquet"))
@@ -797,7 +794,7 @@ def run_dl_cv(
     else:
         all_predictions = pl.DataFrame()
 
-    # --- Aggregate results per config (post-processing) ---
+    # 按配置汇总结果（后处理）
     config_results: list[dict[str, Any]] = []
     all_curves: list[dict] = []
     training_log: list[dict] = []
@@ -883,11 +880,9 @@ def run_dl_cv(
             f"  {config_name}: best_epoch={best_cp}, IC={best_ic_val:+.4f} ({acc['elapsed_s']:.1f}s)"
         )
 
-        # Incremental registration: persist this config as soon as aggregation
-        # completes. If the notebook is interrupted here, completed configs are
-        # already in the registry. (Fold-major training means ALL configs reach
-        # this point together, but registration is still moved out of the old
-        # batched block at the end.)
+        # 增量登记：当前配置完成汇总后立即持久化。即使 notebook 在此处中断，
+        # 已完成配置也已经写入 registry。fold-major 训练会让所有配置同时到达
+        # 这一阶段，但登记仍从末尾的旧批处理代码块移到这里
         if register and case_study and epoch_scores:
             cfg_best_preds = None
             for frame in complete_prediction_frames:
@@ -896,7 +891,7 @@ def run_dl_cv(
                     and "config" in frame.columns
                     and frame["config"].unique().to_list() == [config_name]
                 ):
-                    # Filter to the best epoch for this config
+                    # 筛选当前配置的最佳 epoch
                     bep_df = frame.filter(pl.col("epoch") == best_cp)
                     if bep_df.height > 0:
                         cfg_best_preds = (
@@ -950,7 +945,7 @@ def run_dl_cv(
         else pl.DataFrame()
     )
 
-    # Extract best-config predictions at best epoch
+    # 提取最佳配置在最佳 epoch 的预测
     if complete_predictions.height > 0:
         best_preds_df = complete_predictions.filter(
             (pl.col("config") == best_config_name) & (pl.col("epoch") == best_epoch)
@@ -964,7 +959,7 @@ def run_dl_cv(
     learning_curves = pl.DataFrame(all_curves) if all_curves else pl.DataFrame()
     training_log_df = pl.DataFrame(training_log) if training_log else pl.DataFrame()
 
-    # Save final outputs
+    # 保存最终输出
     if save_dir is not None:
         save_dir.mkdir(parents=True, exist_ok=True)
         if predictions.height > 0:
@@ -977,9 +972,8 @@ def run_dl_cv(
             _save_parquet(save_dir / "training_log.parquet", training_log_df)
         print(f"  Saved to {save_dir}")
 
-    # Note: per-config registration happens incrementally inside the per-config
-    # aggregation loop above (right after each config's best_epoch is computed).
-    # The old batched registration block was removed to avoid duplicate writes.
+    # 各配置已在上方逐配置汇总循环中增量登记，位置紧随 best_epoch 计算之后
+    # 原批量登记代码块已移除，以免重复写入
 
     return {
         "grid_results": config_results,

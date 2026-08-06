@@ -1,15 +1,15 @@
-"""Guard: committed notebooks must not leak machine-specific absolute paths.
+"""门禁：已提交 notebook 不得泄漏机器特定的绝对路径。
 
-Notebooks executed on a contributor's machine can bake ``/home/<user>/...``
-paths into committed cell outputs and papermill metadata. Readers should never
-see those. This test scans every tracked ``.ipynb`` and fails if any survive.
+在贡献者机器上执行 notebook 时，``/home/<user>/...`` 等路径可能写入已提交的单元格
+输出或 Papermill 元数据，读者不应看到这些信息。本测试扫描每个受版本控制的
+``.ipynb``，发现残留即失败。
 
-To fix a failure, run::
+修复命令：
 
     uv run python scripts/sanitize_notebook_paths.py
 
-which rewrites repo-internal paths to repo-relative form. See that script and
-``utils.paths.display_path`` for the source-side helper.
+该命令把仓库内部路径改写为相对路径。源码侧辅助函数见此脚本及
+``utils.paths.display_path``。
 """
 
 from __future__ import annotations

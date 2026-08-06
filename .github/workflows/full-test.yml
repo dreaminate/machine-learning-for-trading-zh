@@ -1,10 +1,9 @@
-# ML4T Full Test Suite — Release Gate
+# ML4T 完整测试套件：发布 gate
 #
-# Runs ALL 443 notebooks inside Docker. Manual dispatch only.
-# Expected runtime: 60-90 minutes.
+# 在 Docker 中运行全部 443 个 notebook，仅支持手动触发。
+# 预计运行时间：60–90 分钟。
 #
-# Use this before releases to verify everything works end-to-end.
-# For incremental testing on push/PR, use test.yml instead.
+# 发布前使用该流程验证端到端运行。Push/PR 的增量测试改用 test.yml。
 
 name: Full Test Suite
 
@@ -28,7 +27,7 @@ env:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # All chapter notebooks (Ch01-Ch26)
+  # 全部章节 notebook（第 01–26 章）
   # ---------------------------------------------------------------------------
   chapters:
     if: >-
@@ -77,7 +76,7 @@ jobs:
           if-no-files-found: ignore
 
   # ---------------------------------------------------------------------------
-  # All case study pipelines (9 case studies)
+  # 全部案例研究 pipeline（9 个案例研究）
   # ---------------------------------------------------------------------------
   case-studies:
     if: >-
@@ -127,7 +126,7 @@ jobs:
             --timeout=600
 
   # ---------------------------------------------------------------------------
-  # Py312 notebooks (signatory, gensim, esig, pfhedge, tfcausalimpact, torch CUDA bug)
+  # Py312 notebook：signatory、gensim、esig、pfhedge、tfcausalimpact、torch CUDA bug
   # ---------------------------------------------------------------------------
   py312:
     if: github.event.inputs.scope == 'all'
@@ -163,7 +162,7 @@ jobs:
                 or deep_hedging_pfhedge"
 
   # ---------------------------------------------------------------------------
-  # Summary
+  # 汇总
   # ---------------------------------------------------------------------------
   summary:
     runs-on: ubuntu-latest

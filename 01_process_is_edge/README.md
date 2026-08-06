@@ -1,51 +1,51 @@
-# Chapter 1: The Process Is Your Edge
+# 第 1 章：流程就是你的 Edge
 
-The chapter establishes the chapter's central claim: in trading, durable performance depends less on picking a sophisticated model than on maintaining a disciplined research process that can survive changing markets, noisy signals, and real-world frictions. It gives readers a usable vocabulary for market change, shows why recent shocks exposed fragile assumptions, and reframes ML for trading as an adaptation problem rather than a model-selection contest.
+本章确立一个核心观点：在交易中，持久表现与其说取决于选择复杂模型，不如说取决于维持一套能够承受市场变化、信号噪声和现实摩擦的严谨研究流程。本章提供描述市场变化的实用术语，说明近期冲击为什么暴露出脆弱假设，并把面向交易的机器学习重新界定为适应问题，而不是模型选择竞赛。
 
-## Learning Objectives
+## 学习目标
 
-* Distinguish structural breaks, regimes, data drift, concept drift, and online detection, and explain why static trading models degrade in changing markets
-* Explain the ML4T Workflow as a research-to-production system, including its data infrastructure foundation, scoping invariants, iterative research modules, and feedback loops from live trading back to research
-* Define the evidence boundary between exploration and confirmation, and explain how trial logging, sealed holdouts, and selection-aware evaluation preserve research integrity
-* Describe how causal inference and generative AI fit within a disciplined trading workflow, including the main benefits they provide and the new failure modes they introduce
-* Apply regime thinking, implementability checks, and monitoring logic to diagnose strategy vulnerabilities and to adapt workflow discipline across independent and institutional settings
+* 区分结构突变（structural break）、市场状态（regime）、数据漂移、概念漂移与在线检测，并解释静态交易模型为什么会在变化市场中退化。
+* 解释 ML4T 从研究到生产的工作流，包括数据基础设施、范围不变量、迭代研究模块，以及从实盘交易返回研究环节的反馈闭环。
+* 定义探索与确认之间的证据边界，并解释试验日志、封存留出集和选择感知评估如何保护研究完整性。
+* 说明因果推断和生成式 AI 如何嵌入一套有纪律的交易工作流，包括它们带来的主要收益和新增失效模式。
+* 运用市场状态分析、可实现性检查和监控逻辑诊断策略脆弱性，并根据独立研究者或机构环境调整流程。
 
-## Sections
+## 章节结构
 
-### 1.1 Why Process Discipline Matters
+### 1.1 为什么流程纪律重要
 
-This section establishes the chapter's central claim: in trading, durable performance depends less on picking a sophisticated model than on maintaining a disciplined research process that can survive changing markets, noisy signals, and real-world frictions. It gives readers a usable vocabulary for market change, shows why recent shocks exposed fragile assumptions, and reframes ML for trading as an adaptation problem rather than a model-selection contest.
+本节确立本章的核心观点：在交易中，持久表现与其说取决于选择复杂模型，不如说取决于维持一套能够承受市场变化、信号噪声和现实摩擦的严谨研究流程。本节提供描述市场变化的实用术语，说明近期冲击为什么暴露出脆弱假设，并把面向交易的机器学习重新界定为适应问题，而不是模型选择竞赛。
 
-### 1.2 Introducing the ML4T Workflow
+### 1.2 引入 ML4T 工作流
 
-This section presents the book's core framework: a research-to-production workflow built on point-in-time-correct data infrastructure, explicit scoping rules, iterative feature and model development, realistic strategy design, deployment discipline, and ongoing monitoring. The key value for readers is that it turns trading research into a managed lifecycle with auditable artifacts, clear handoffs, and an explicit boundary between exploration and confirmation.
+本节介绍全书的核心框架：一套建立在时点正确的数据基础设施之上的研究到生产工作流，包括明确的范围规则、迭代式特征与模型开发、符合现实的策略设计、规范的部署过程和持续监控。它把交易研究变成一个受管理的生命周期，具有可审计产物、清晰交接，以及探索与确认之间的明确边界。
 
-### 1.3 Causal Inference and Generative AI in the Workflow
+### 1.3 工作流中的因果推断与生成式 AI
 
-This section places two modern method families inside the workflow rather than treating them as standalone trends. Causal inference is framed as a way to sharpen mechanisms, assumptions, and diagnosis; generative AI is framed as a way to expand research and unstructured-data processing while also creating new risks such as leakage, hallucination, and workflow bloat. Readers should care because the section makes clear that new tools increase the value of discipline rather than replacing it.
+本节把两类现代方法放进工作流，而不是当作独立潮流。因果推断用于明确机制、假设和诊断；生成式 AI 用于扩展研究与非结构化数据处理，同时也会引入泄漏、幻觉和流程膨胀等新风险。本节说明，新工具不会取代研究纪律，反而会提高纪律的价值。
 
-### 1.4 Market Regimes: Change Is the Constant
+### 1.4 市场 Regime：变化是常态
 
-This section turns non-stationarity into something operational. It shows how regime concepts can support explanation, robustness checks, and live monitoring, while insisting that regimes are primarily a risk lens rather than a reliable timing signal. The factor and macro examples make the idea concrete: regime methods are useful when they help identify adverse environments and connect them to predefined risk actions.
+本节把非平稳性转化为可操作的问题。市场状态概念可用于解释、稳健性检验和实盘监控，但 regime 首先是一种风险视角，不是可靠的择时信号。因子与宏观示例使这一点具体化：只有当状态方法能够识别不利环境，并把它们连接到预先定义的风险动作时，才真正有用。
 
-- [`factor_regimes`](factor_regimes.ipynb) — Demonstrates unsupervised learning for market regime detection using Gaussian Mixture Models (GMM) on factor returns from the AQR Century of Factor Premia dataset.
-- [`macro_regimes`](macro_regimes.ipynb) — Demonstrates unsupervised learning for market regime detection using macroeconomic indicators from FRED, validated against S&P 500 volatility and drawdowns.
+- [`factor_regimes`](factor_regimes.ipynb)：使用 AQR Century of Factor Premia 数据集中的因子收益，通过 Gaussian Mixture Model（GMM）演示无监督市场状态识别。
+- [`macro_regimes`](macro_regimes.ipynb)：使用 FRED 宏观经济指标演示无监督市场状态识别，并用 S&P 500 波动率与回撤进行验证。
 
-### 1.5 In the Real World: Independent vs. Institutional
+### 1.5 真实世界：独立研究者与机构
 
-This section translates the workflow into real operating contexts. It explains how institutions benefit from built-in friction and review, while independent researchers must create their own governance through documentation, checkpoints, and explicit stop criteria. The practical payoff is strong: it helps readers see where solo practitioners are vulnerable, where they can still compete, and how reusable infrastructure compounds research quality over time.
+本节把工作流放进真实的操作环境。机构受益于内置的摩擦与审查；独立研究者则必须通过文档、检查点和明确的停止条件建立自己的治理机制。读者可以据此判断个人研究者容易在哪些地方失守、仍能在哪些方面竞争，以及可复用基础设施如何随时间积累研究质量。
 
-## Running the Notebooks
+## 运行 Notebook
 
 ```bash
-# From the repository root
+# 从仓库根目录执行
 uv run python 01_process_is_edge/<notebook>.py
 
-# Test mode (reduced data via Papermill)
+# 测试模式（通过 Papermill 使用缩减数据）
 uv run pytest tests/test_notebooks.py -v -k "01_process_is_edge"
 ```
 
-## References
+## 参考文献
 
 - **Andrew Ang and Geert Bekaert** (2002). [International Asset Allocation With Regime Shifts](https://doi.org/10.1093/rfs/15.4.1137). *Review of Financial Studies*.
 - **Robert D. Arnott et al.** (2018). [A Backtesting Protocol in the Era of Machine Learning](https://doi.org/10.2139/ssrn.3275654).

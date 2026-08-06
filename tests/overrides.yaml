@@ -34,14 +34,14 @@
 02_financial_data_universe/15_survivorship_bias_detection:
   timeout: 300
 02_financial_data_universe/16_provider_comparison:
-  # Live Yahoo Finance pulls. Runs in the weekly tier (GitHub runners have
-  # internet); flake-retried on transient network hiccups. Phase 3's drift smoke
-  # is the early-warning if Yahoo itself changes.
+  # 实时拉取 Yahoo Finance 数据。该任务在每周层级运行（GitHub runner 可联网）；
+  # 遇到短暂网络故障时由 flake 自动重试。若 Yahoo 接口发生变化，第 3 阶段的
+  # 漂移冒烟测试会提前告警。
   tier: weekly
   reruns: 2
   timeout: 300
 02_financial_data_universe/17_complete_pipeline:
-  # Live Yahoo Finance pulls. See 16_provider_comparison.
+  # 实时拉取 Yahoo Finance 数据；参见 16_provider_comparison。
   tier: weekly
   reruns: 2
   timeout: 300
@@ -609,8 +609,8 @@
     BATCH_SIZE: 64
     EPOCHS: 2
     HIDDEN_SIZE: 16
-    # PatchTST requires context_length (LOOKBACK) > patch_length (12); keep
-    # the test LOOKBACK small but above the patch length to stay valid.
+    # PatchTST 要求 context_length（LOOKBACK）大于 patch_length（12）；测试中的
+    # LOOKBACK 应尽量小，但必须超过 patch_length 才是有效配置。
     LOOKBACK: 24
   timeout: 300
 13_dl_time_series/12_case_study_insights:
@@ -1003,8 +1003,8 @@
 20_strategy_synthesis/01_aggregate_synthesis:
   parameters:
     MAX_SYMBOLS: 10
-    # Isolated test registry has no nasdaq out-of-band cost-feasible carrier,
-    # so its spine can't resolve; report cost/risk N/A instead of raising.
+    # 隔离测试注册表中没有满足成本可行性的 Nasdaq 样本外载体，因而无法解析 spine；
+    # 此时将成本/风险报告为 N/A，而不是抛出异常。
     ALLOW_MISSING_SPINE: true
   timeout: 600
 20_strategy_synthesis/02_feature_evaluation:
@@ -1836,8 +1836,8 @@ case_studies/nasdaq100_microstructure/13_model_analysis:
   timeout: 300
 case_studies/nasdaq100_microstructure/14_backtest:
   parameters:
-    # Test data has 6 nasdaq symbols; the slot grid's smallest max_slots (5)
-    # needs n_assets > 5, so cap at 6 (not 5) or every scheme is filtered out.
+    # 测试数据包含 6 个 Nasdaq 标的；slot grid 的最小 max_slots 为 5，且要求
+    # n_assets > 5，因此上限必须设为 6 而不是 5，否则所有方案都会被过滤。
     MAX_SYMBOLS: 6
     TOP_K: 2
     TOP_N_PREDICTIONS: 2
@@ -2113,11 +2113,10 @@ case_studies/us_equities_panel/10_dl_lstm:
     N_EPOCHS: 1
   timeout: 600
 case_studies/us_equities_panel/11_dl_tsmixer:
-  # Pin a small symbol whitelist that exists in the reduced test-data raw panel
-  # (load_us_equities) so the Darts horizon-aware base-target join is non-empty.
-  # The default MAX_SYMBOLS top-by-history selection picks production symbols
-  # absent from the sampled raw panel; SYMBOLS overrides it. Sibling lstm/nlinear
-  # use a non-Darts path and don't need this.
+  # 固定一个存在于精简测试原始面板（load_us_equities）中的小型标的白名单，确保 Darts
+  # 按期限对齐的基础目标 join 非空。默认的 MAX_SYMBOLS 会按历史长度选择生产标的，
+  # 这些标的不在抽样原始面板中，因此用 SYMBOLS 覆盖。相邻的 lstm/nlinear 使用
+  # 非 Darts 路径，不需要该设置。
   parameters:
     BATCH_SIZE: 32
     LOOKBACK: 5

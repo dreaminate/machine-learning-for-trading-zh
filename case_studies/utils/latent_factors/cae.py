@@ -1,4 +1,4 @@
-"""Conditional autoencoder on dated cross-sections."""
+"""面向带日期截面数据的 Conditional Autoencoder。"""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ def run_cae_fold(
     seed: int = 42,
     log_fn=print,
 ) -> tuple[dict[int, np.ndarray], dict[str, Any]]:
-    """Train the CAE and emit forecasts from the requested checkpoint grid."""
+    """训练 CAE，并输出指定检查点网格上的预测。"""
     del log_fn
     return run_cae_fold_with_library(
         chars_train,

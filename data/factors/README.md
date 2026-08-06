@@ -1,59 +1,45 @@
-# Factor Data (Fama-French, AQR)
+# 因子数据（Fama-French, AQR）
 
-Academic factor-return series used for factor attribution in backtest
-tearsheets (Chs 16-20) and as explanatory regressors in Ch10-14 factor
-modelling work. Two providers, both free, both daily and monthly.
+学术因子收益序列，用于第 16-20 章回测报告的因子归因，也作为第 10-14 章因子模型
+的解释变量。两个数据源均免费，且都提供日频和月频数据。
 
-## Fama-French (Ken French Data Library)
+## Fama-French（Ken French Data Library）
 
-- **Source**: Ken French Data Library
-  (https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library.html).
-- **Coverage**: 1926-07 → present (daily); 1926-07 → present (monthly).
-- **Factors**: FF3 (Mkt-RF, SMB, HML, RF), FF5 (+ RMW, CMA), Momentum
-  (MOM), plus developed-market FF3, size/B-M 25-portfolio sorts, and
-  industry-return 5-portfolio sorts.
-- **Size on disk**: ~1 MB total.
-- **Runtime**: under 1 minute (small CSV pulls from Dartmouth).
-- **API key**: not required.
-- **License / attribution**: Factor series are distributed under Ken
-  French's terms (https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library.html) —
-  free for academic and personal use with attribution. Cite Fama &
-  French (1993, 2015) when publishing.
+- **来源**：Ken French Data Library（https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library.html）。
+- **覆盖区间**：日频与月频均从 1926 年 7 月至今。
+- **因子**：FF3（Mkt-RF、SMB、HML、RF）、FF5（增加 RMW、CMA）、Momentum（MOM），以及发达市场 FF3、按规模与 B/M 排序的 25 个组合、按行业收益排序的 5 个组合。
+- **磁盘占用**：总计约 1 MB。
+- **运行时间**：通常少于 1 分钟，数据来自 Dartmouth 的小型 CSV 文件。
+- **API key**：不需要。
+- **许可与署名**：因子序列按 Ken French 条款分发，注明来源后可免费用于学术和个人研究。发布时应引用 Fama 与 French（1993，2015）。
 
-## AQR (AQR Data Sets)
+## AQR（AQR Data Sets）
 
-- **Source**: AQR Data Sets (https://www.aqr.com/Insights/Datasets).
-- **Coverage**: Varies by series (QMJ 1957→; BAB 1931→; HML-Devil 1926→;
-  VME 1972→; century premia 1800s→).
-- **Factors**: QMJ (Quality Minus Junk), BAB (Betting Against Beta),
-  HML-Devil (value, devil variant), VME (Value/Momentum Everywhere),
-  century premia, credit premium, ESG frontier, TSMOM, 6 QMJ portfolios,
-  25 VME portfolios.
-- **Size on disk**: ~12 MB.
-- **Runtime**: ~1-2 minutes (Excel workbook downloads).
-- **API key**: not required.
-- **License / attribution**: AQR permits use for personal research with
-  attribution to the AQR Capital Management white-paper that introduced
-  the factor. See https://www.aqr.com/Insights/Datasets (terms on each
-  dataset page).
+- **来源**：AQR Data Sets（https://www.aqr.com/Insights/Datasets）。
+- **覆盖区间**：因序列而异；QMJ 从 1957 年开始，BAB 从 1931 年开始，HML-Devil 从 1926 年开始，VME 从 1972 年开始，century premia 可追溯到 19 世纪。
+- **因子**：QMJ、BAB、HML-Devil、VME、century premia、credit premium、ESG frontier、TSMOM、6 个 QMJ 组合和 25 个 VME 组合。
+- **磁盘占用**：约 12 MB。
+- **运行时间**：约 1-2 分钟，主要用于下载 Excel workbook。
+- **API key**：不需要。
+- **许可与署名**：AQR 允许在注明来源的前提下用于个人研究，具体条款见各数据集页面。
 
-## Download
+## 下载
 
 ```bash
-# Fama-French — core (ff3, ff5, mom, daily + monthly)
+# Fama-French 核心数据（ff3、ff5、mom，日频与月频）
 uv run python data/factors/ff_download.py
 
-# Fama-French — all 70+ datasets from the library
+# Fama-French Library 中的 70 多个数据集
 uv run python data/factors/ff_download.py --all
 
-# Fama-French — single dataset
+# 单个 Fama-French 数据集
 uv run python data/factors/ff_download.py --dataset ff5
 
-# AQR — all four primary factor sets
+# AQR 四组主要因子
 uv run python data/factors/aqr_download.py
 ```
 
-Output layout under `$ML4T_DATA_PATH/factors/`:
+`$ML4T_DATA_PATH/factors/` 下的输出布局：
 
 ```
 fama-french/
@@ -75,10 +61,10 @@ aqr/
 ├── century_premia.parquet       credit_premium.parquet
 ├── esg_frontier.parquet         tsmom.parquet
 ├── metadata.json
-└── source/                      # raw Excel / CSV archives
+└── source/                      # 原始 Excel / CSV 压缩包
 ```
 
-## Loading
+## 加载
 
 ```python
 from data import load_ff_factors, load_aqr_factors
@@ -99,18 +85,17 @@ vme = load_aqr_factors(dataset="vme")
 hml = load_aqr_factors(dataset="hml_devil")
 ```
 
-Schema (both loaders return canonical `timestamp` + per-factor float
-columns; FF files include `RF` risk-free rate, AQR files include
-per-geography columns).
+数据结构：两个 loader 都返回标准 `timestamp` 字段和各因子的浮点数列；FF 文件包含
+无风险利率 `RF`，AQR 文件包含按地区拆分的列。
 
-## Consumers
+## 使用方
 
 ### Fama-French
-- **Ch16**: `09_performance_reporting.py` (factor attribution tab).
-- **All 9 case studies** — `*_strategy_analysis.py` uses FF5 for
-  factor-attribution tearsheets (`case_studies/utils/factor_attribution.py`).
+
+- **第 16 章**：`09_performance_reporting.py` 中的因子归因页面。
+- **全部 9 个案例研究**：`*_strategy_analysis.py` 使用 FF5 生成因子归因报告，相关实现位于 `case_studies/utils/factor_attribution.py`。
 
 ### AQR
-- **Ch10**: factor-family surveys (AQR QMJ / BAB primary references).
-- **Ch14**: latent factor models use AQR factor returns as comparison
-  benchmarks.
+
+- **第 10 章**：因子族综述，重点参考 AQR QMJ 与 BAB。
+- **第 14 章**：潜在因子模型使用 AQR 因子收益作为比较基准。

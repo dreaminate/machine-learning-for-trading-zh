@@ -1,4 +1,4 @@
-"""Return-panel PCA baseline for persistent-ID datasets."""
+"""面向持久 ID 数据集的收益 panel PCA 基准。"""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ def run_pca_fold(
     returns_val: np.ndarray,
     n_factors: int,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """Fit PCA on the training return panel and emit expected-return forecasts."""
+    """在训练收益 panel 上拟合 PCA，并输出预期收益预测。"""
     del chars_train, chars_val
     return run_pca_fold_with_library(
         returns_train,

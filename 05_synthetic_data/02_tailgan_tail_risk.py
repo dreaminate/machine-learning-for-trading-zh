@@ -14,46 +14,44 @@
 # ---
 
 # %% [markdown]
-# # Tail-GAN: Learning to Generate Tail-Risk Preserving Scenarios
+# # Tail-GAN：生成保留尾部风险的情景
 #
-# **Chapter 5: Synthetic Data Generation**
-# **Section Reference**: Section 5.4 (GANs for Time Series)
+# **第 5 章：合成数据生成**
+# **对应小节**：5.4（时间序列 GAN）
 #
-# **Docker image**: `ml4t-gpu`
+# **Docker 镜像**：`ml4t-gpu`
 #
-# > **GPU recommended**: This notebook trains models with PyTorch/CUDA. It will run on CPU
-# > but training may be very slow. For GPU acceleration:
+# > **建议使用 GPU**：本 Notebook 使用 PyTorch/CUDA 训练模型。CPU 可以运行，但训练速度
+# > 可能很慢。GPU 运行命令：
 # > ```bash
 # > docker compose run --rm ml4t-gpu python 05_synthetic_data/02_tailgan_tail_risk.py
 # > ```
 #
 #
-# ## Purpose
+# ## 研究目的
 #
-# This notebook implements **Tail-GAN** (Cont, Xu, and Zhang 2022), a GAN
-# architecture that uses differentiable sorting to preserve tail risk
-# characteristics (VaR, ES) in synthetic financial scenarios.
+# 本 Notebook 实现 Cont、Xu 与 Zhang（2022）的 **Tail-GAN**。该 GAN 架构使用可微排序，
+# 在合成金融情景中保留 VaR、ES 等尾部风险特征。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# - Understand how differentiable sorting enables gradient flow through quantile
-#   computation (VaR/ES)
-# - Implement constraint projection to enforce the relationship $W \cdot VaR \leq ES$
-# - Generate portfolio PnL scenarios that preserve tail risk structure
-# - Evaluate generation quality using relative VaR/ES error
+# - 理解可微排序如何让梯度穿过 VaR/ES 分位数计算；
+# - 实现约束投影，强制满足 $W \cdot VaR \leq ES$；
+# - 生成保留尾部风险结构的投资组合损益情景；
+# - 使用 VaR/ES 相对误差评估生成质量。
 #
-# ## Book Reference
+# ## 教材位置
 #
-# Section 5.4 discusses how Tail-GAN targets specific risk metrics rather
-# than general distributional matching, filling a gap left by TimeGAN.
+# 5.4 节讨论 Tail-GAN 如何直接针对特定风险指标，而不是做一般性的分布匹配，从而补充
+# TimeGAN 未覆盖的目标。
 #
-# ## Prerequisites
+# ## 先修条件
 #
-# Requires ETF data. The generator clamps outputs to [-1, 1], so returns
-# are scaled using 99th-percentile normalization with headroom for tails.
+# 需要 ETF 数据。生成器将输出截断到 $[-1,1]$，因此收益率使用第 99 百分位归一化，并为
+# 尾部留出空间。
 
 # %%
-"""Tail-GAN: Tail-risk preserving scenario generation (Cont et al., 2022)."""
+"""Tail-GAN：生成保留尾部风险的情景（Cont et al., 2022）。"""
 
 import warnings
 from pathlib import Path
@@ -78,30 +76,28 @@ from utils.style import COLORS, plot_fidelity_comparison
 N_EPOCHS = 3000
 BATCH_SIZE = 1000
 LATENT_DIM = 1000
-N_COLS = 100  # Time steps per scenario
-N_STRATEGIES = 32  # Number of portfolio strategies
-N_SCENARIO_MULTIPLIER = 10  # Multiplier for number of scenarios (batch_size * this)
-RETRAIN = False  # Set True to force retraining even if checkpoint exists
-SEED = 1  # Seed pinned to preserve §5.4 prose numbers (VaR 13.1% / ES 11.3%)
+N_COLS = 100  # 每个情景的时间步数
+N_STRATEGIES = 32  # 静态投资组合数量
+N_SCENARIO_MULTIPLIER = 10
+RETRAIN = False  # 设为 True 可忽略本地模型检查点
+SEED = 1
 
 # %%
 set_global_seeds(SEED)
 
-# Paths
+# 路径
 CHECKPOINT_PATH = get_output_dir(5, "tailgan") / "checkpoints" / "tailgan_model.pt"
 
-# Device setup
+# 计算设备
 cuda = torch.cuda.is_available()
 device = torch.device("cuda" if cuda else "cpu")
 Tensor = torch.cuda.FloatTensor if cuda else torch.FloatTensor
 
 # %% [markdown]
-# ## Tail-GAN Architecture
+# ## Tail-GAN 架构
 #
-# Tail-GAN uses **differentiable sorting** to compute VaR and ES in a way that
-# allows gradients to flow through quantile estimates. The generator learns to
-# produce scenarios where the relationship $W \cdot VaR \leq ES$ holds, ensuring
-# realistic tail risk structure.
+# Tail-GAN 使用**可微排序**计算 VaR 和 ES，使梯度可以穿过分位数估计。生成器学习生成满足
+# $W \cdot VaR \leq ES$ 的情景，以维持尾部风险结构。
 
 # %%
 ASSETS_DIR = get_chapter_dir(5) / "assets"
@@ -111,85 +107,84 @@ if (ASSETS_DIR / "tailgan_architecture.jpeg").exists():
 print(f"Device: {device}")
 
 # %% [markdown]
-# ## 1. Configuration
+# ## 1. 配置
 #
-# Hyperparameters following Zhang et al. (2022):
+# 超参数沿用 Zhang et al.（2022）：
 
 # %%
 CONFIG = {
-    # Training
+    # 训练
     "n_epochs": N_EPOCHS,
     "batch_size": BATCH_SIZE,
     "lr_D": 1e-7,
     "lr_G": 1e-6,
     "b1": 0.5,  # Adam beta1
     "b2": 0.999,  # Adam beta2
-    # Architecture
+    # 架构
     "latent_dim": LATENT_DIM,
-    "n_rows": 5,  # Assets per scenario
-    "n_cols": N_COLS,  # Time steps per scenario
-    # Tail-GAN specific
-    "temp": 0.01,  # Neural sort temperature
-    "alphas": [0.05],  # VaR/ES quantiles
-    "W": 10.0,  # Scale parameter
-    "project": True,  # Project onto constraint set
-    # Noise distribution
-    "noise_name": "normal",  # "normal" or "t5" for Student-t(5)
-    # Strategies
-    "n_strategies": N_STRATEGIES,  # Number of portfolio strategies
-    "Cap": 10,  # Investment capital
+    "n_rows": 5,  # 每个情景的资产数
+    "n_cols": N_COLS,  # 每个情景的时间步数
+    # Tail-GAN 特有参数
+    "temp": 0.01,  # Neural sort 温度参数
+    "alphas": [0.05],  # VaR/ES 分位数
+    "W": 10.0,  # 缩放参数
+    "project": True,  # 投影到约束集合
+    # 噪声分布
+    "noise_name": "normal",  # "normal"；"t5" 表示 Student-t(5)
+    # 策略
+    "n_strategies": N_STRATEGIES,  # 投资组合策略数量
+    "Cap": 10,  # 投资本金
 }
 
-# Derived shapes
+# 派生形状
 R_shape = (CONFIG["n_rows"], CONFIG["n_cols"])
 print(f"Return matrix shape: {R_shape}")
 print(f"Epochs: {CONFIG['n_epochs']}, Batch size: {CONFIG['batch_size']}")
 
 # %% [markdown]
-# ## 2. Data Loading
+# ## 2. 加载数据
 #
-# We use ETF returns and create portfolio strategies to generate PnL scenarios.
+# 使用 ETF 收益率和投资组合策略生成损益情景。
 #
-# **Important**: Returns are scaled to fit the generator's [-1, 1] output range.
-# We use a conservative scaling factor to keep most returns well within bounds
-# while preserving tail structure.
+# **重要**：收益率会缩放到生成器的 $[-1,1]$ 输出区间。这里使用较保守的缩放系数，使大多数
+# 收益率位于边界以内，同时保留尾部结构。
 
 
 # %%
 def load_etf_returns() -> tuple[np.ndarray, float]:
-    """Load ETF returns for scenario generation.
+    """加载用于生成情景的 ETF 收益率。
 
-    Returns:
-        Tuple of (scaled_returns, scale_factor) where:
-        - scaled_returns: Returns scaled to fit [-1, 1] range
-        - scale_factor: Multiplier used (for inverse transform)
+    返回：
+        `(scaled_returns, scale_factor)`，其中：
+        - `scaled_returns`：缩放到 `[-1,1]` 区间的收益率；
+        - `scale_factor`：逆变换使用的乘数。
     """
-    # Use the data loader (handles Docker/local paths)
+    # 使用数据加载器，同时兼容 Docker 与本地路径
     df = load_etfs()
 
-    # Compute returns
+    # 计算收益率
     returns = (
         df.sort(["symbol", "timestamp"])
         .with_columns(pl.col("close").pct_change().over("symbol").alias("return"))
         .filter(pl.col("return").is_not_null())
     )
 
-    # Pivot to wide format
+    # 转为宽表格式
     pivot = (
         returns.pivot(values="return", index="timestamp", on="symbol")
         .drop("timestamp")
         .drop_nulls()
     )
 
-    # Select subset of assets
+    # 选择资产子集
     n_assets = CONFIG["n_rows"]
     data = pivot.select(pivot.columns[:n_assets]).to_numpy()
 
-    # Scale returns to fit generator's [-1, 1] output range
-    # Use 99th percentile of absolute returns as scale factor
-    # This keeps ~99% of returns in [-0.5, 0.5], with headroom for tails
+    # 将收益率缩放到生成器的 [-1,1] 输出区间
+    # 使用绝对收益率的第 99 百分位作为缩放系数
+    # 使约 99% 的收益率位于 [-0.5,0.5]，为尾部留出空间
     abs_returns = np.abs(data)
-    scale_factor = np.percentile(abs_returns, 99) * 2  # *2 to target [-0.5, 0.5]
+    scale_factor = np.percentile(abs_returns, 99) * 2  # 乘以 2，使目标区间为 [-0.5, 0.5]
     scaled_data = data / scale_factor
 
     print(f"Loaded returns: {data.shape} (days x assets)")
@@ -203,27 +198,27 @@ def load_etf_returns() -> tuple[np.ndarray, float]:
 returns_data, SCALE_FACTOR = load_etf_returns()
 
 # %% [markdown]
-# ## 3. Scenario and Strategy Generation
+# ## 3. 生成情景与策略
 #
-# Create return scenarios and portfolio strategies for PnL computation.
+# 构造用于损益计算的收益率情景与投资组合策略。
 
 
 # %%
 def create_scenarios(returns: np.ndarray, n_scenarios: int, seq_len: int) -> np.ndarray:
-    """Create rolling window scenarios from returns.
+    """从收益率构造滚动窗口情景。
 
-    Args:
-        returns: (T, n_assets) daily returns
-        n_scenarios: Number of scenarios to create
-        seq_len: Length of each scenario
+    参数：
+        returns: `(T,n_assets)` 日收益率；
+        n_scenarios: 待构造的情景数；
+        seq_len: 每个情景的长度。
 
-    Returns:
-        scenarios: (n_scenarios, n_assets, seq_len) return scenarios
+    返回：
+        scenarios: `(n_scenarios,n_assets,seq_len)` 收益率情景。
     """
     T, n_assets = returns.shape
     max_start = T - seq_len
 
-    # Random starting points
+    # 随机起点
     starts = np.random.randint(0, max_start, size=n_scenarios)
 
     scenarios = np.zeros((n_scenarios, n_assets, seq_len))
@@ -234,32 +229,32 @@ def create_scenarios(returns: np.ndarray, n_scenarios: int, seq_len: int) -> np.
 
 
 # %% [markdown]
-# ### Portfolio Strategy Weights
+# ### 组合策略权重
 #
-# Random long-short portfolios whose PnL distributions we want to preserve.
+# 构造随机多空投资组合，目标是保留其损益分布。
 
 
 # %%
 def create_strategies(n_strategies: int, n_assets: int) -> np.ndarray:
-    """Create random long-short portfolio strategies.
+    """构造随机多空投资组合策略。
 
-    Random weights normalized to sum to 1.
+    随机权重按绝对值之和归一化为 1。
 
-    Args:
-        n_strategies: Number of portfolio strategies
-        n_assets: Number of assets
+    参数：
+        n_strategies: 投资组合策略数量；
+        n_assets: 资产数量。
 
-    Returns:
-        weights: (n_strategies, n_assets) portfolio weights
+    返回：
+        weights: `(n_strategies,n_assets)` 投资组合权重。
     """
-    # Random weights (can be negative for short positions)
+    # 随机权重；空头仓位可取负值
     weights = np.random.randn(n_strategies, n_assets)
-    # Normalize each strategy
+    # 对每个策略归一化
     weights = weights / np.abs(weights).sum(axis=1, keepdims=True)
     return weights
 
 
-# Create scenarios and strategies
+# 构造情景与策略
 n_scenarios = CONFIG["batch_size"] * N_SCENARIO_MULTIPLIER
 scenarios = create_scenarios(returns_data, n_scenarios, CONFIG["n_cols"])
 strategies = create_strategies(CONFIG["n_strategies"], CONFIG["n_rows"])
@@ -268,96 +263,95 @@ print(f"Created {len(scenarios)} scenarios of shape {scenarios[0].shape}")
 print(f"Created {len(strategies)} portfolio strategies")
 
 # %% [markdown]
-# ## 4. Neural Sort (Differentiable Sorting)
+# ## 4. Neural Sort（可微排序）
 #
-# Differentiable sorting is critical for gradient flow through VaR/ES computation.
+# 可微排序使梯度能够穿过 VaR/ES 计算。
 
 
 # %%
 def deterministic_neural_sort(s: torch.Tensor, tau: float) -> torch.Tensor:
-    """Differentiable sorting via neural sort (Cont et al., 2022).
+    """使用 Neural Sort 实现可微排序（Cont et al., 2022）。
 
-    Args:
-        s: Input elements to sort. Shape: (batch_size, n, 1)
-        tau: Temperature for relaxation (lower = sharper sort)
+    参数：
+        s: 待排序输入，形状为 `(batch_size,n,1)`；
+        tau: 松弛温度，值越小，排序越接近离散结果。
 
-    Returns:
-        P_hat: Soft permutation matrix. Shape: (batch_size, n, n)
+    返回：
+        P_hat: 形状为 `(batch_size,n,n)` 的软置换矩阵。
     """
     n = s.size()[1]
     one = torch.ones((n, 1), device=s.device, dtype=s.dtype)
 
-    # Pairwise absolute differences
+    # 两两绝对差
     A_s = torch.abs(s - s.permute(0, 2, 1))
 
-    # Sum of differences
+    # 差值求和
     B = torch.matmul(A_s, torch.matmul(one, one.T))
 
-    # Position scaling
+    # 位置缩放
     scaling = n + 1 - 2 * (torch.arange(n, device=s.device, dtype=s.dtype) + 1)
     C = torch.matmul(s, scaling.unsqueeze(0))
 
-    # Compute permutation scores
+    # 计算置换得分
     P_max = (C - B).permute(0, 2, 1)
 
-    # Softmax to get soft permutation
+    # 通过 Softmax 得到软置换矩阵
     P_hat = torch.nn.functional.softmax(P_max / tau, dim=-1)
 
     return P_hat
 
 
 # %% [markdown]
-# ## 5. Score Functions
+# ## 5. 评分函数
 #
-# Scoring functions for VaR/ES constraint enforcement.
-# The S_quant function has better optimization properties than the general S_stats.
+# 以下评分函数用于施加 VaR/ES 约束。`S_quant` 相比通用 `S_stats`
+# 具有更好的优化性质。
 
 
 # %%
 def G1_quant(v: torch.Tensor, W: float) -> torch.Tensor:
-    """G1 function for quantile scoring."""
+    """分位数得分中的 G1 项。"""
     return -W * v**2 / 2
 
 
 def G2_quant(e: torch.Tensor, alpha: float) -> torch.Tensor:
-    """G2 function for quantile scoring."""
+    """分位数得分中的 G2 项。"""
     return alpha * e
 
 
 def G2in_quant(e: torch.Tensor, alpha: float) -> torch.Tensor:
-    """G2 integral function for quantile scoring."""
+    """分位数得分中 G2 的积分项。"""
     return alpha * e**2 / 2
 
 
 # %% [markdown]
-# ### Quantile Score Function
+# ### 分位数评分函数（Quantile Score Function）
 #
-# The core scoring function combines VaR and ES constraints with indicator
-# functions. This formulation has better optimization properties than
-# general scoring rules because it directly targets quantile risk.
+# 核心评分函数将 VaR/ES 约束与指示函数结合。由于直接针对分位数风险，该形式比通用评分
+# 规则更便于优化。
 
 
 # %%
 def S_quant(
     v: torch.Tensor, e: torch.Tensor, X: torch.Tensor, alpha: float, W: float
 ) -> torch.Tensor:
-    """Quantile-specific score function (Cont et al., 2022).
+    """分位数专用评分函数（Cont et al., 2022）。
 
-    This scoring function has constraints on VaR and ES with
-    better optimization properties than the general score.
+    该函数对 VaR 与 ES 施加约束，优化性质优于通用得分。
 
-    Args:
-        v: VaR estimates (n_strategies,)
-        e: ES estimates (n_strategies,)
-        X: PnL samples (n_strategies, batch_size) - transposed from discriminator
-        alpha: Quantile level (e.g., 0.05 for 5% VaR)
-        W: Scale parameter
+    参数：
+        v: 形状为 `(n_strategies,)` 的 VaR estimate；
+        e: 形状为 `(n_strategies,)` 的 ES estimate；
+        X: 从 discriminator 转置得到的 PnL sample，形状为
+           `(n_strategies,batch_size)`；
+        alpha: Quantile level，例如 5% VaR 对应 0.05；
+        W: 缩放参数。
 
-    Returns:
-        score: Scalar loss value
+    返回：
+        score: scalar loss。
     """
     if alpha < 0.5:
-        # Left tail (losses)
+        # 左尾，即损失
         indicator = (v.unsqueeze(1) >= X).float()
         rt = (
             (indicator - alpha) * (G1_quant(v.unsqueeze(1), W) - G1_quant(X, W))
@@ -366,7 +360,7 @@ def S_quant(
             - G2in_quant(e.unsqueeze(1), alpha)
         )
     else:
-        # Right tail (gains)
+        # 右尾，即收益
         alpha_inv = 1 - alpha
         indicator = (v.unsqueeze(1) <= X).float()
         rt = (
@@ -383,14 +377,14 @@ def S_quant(
 
 
 # %% [markdown]
-# ## 6. Score Criterion Module
+# ## 6. 评分准则模块
 #
-# Wraps the scoring function for use in training.
+# 封装 scoring function，供训练使用。
 
 
 # %%
 class ScoreCriterion(nn.Module):
-    """Score criterion for tail risk constraints."""
+    """汇总多个 tail probability 的 VaR/ES score。"""
 
     def __init__(self, alphas: list[float], W: float):
         super().__init__()
@@ -398,14 +392,19 @@ class ScoreCriterion(nn.Module):
         self.W = W
 
     def forward(self, PNL_validity: torch.Tensor, PNL: torch.Tensor) -> torch.Tensor:
-        """Compute score across all quantiles.
+        """计算所有配置 alpha 的 score 总和。
 
-        Args:
-            PNL_validity: (n_strategies, 2*len(alphas)) VaR/ES estimates
-            PNL: (batch_size, n_strategies) PnL values
+        参数
+        ----
+        PNL_validity
+            `(n_strategies, 2*len(alphas))` VaR/ES estimate。
+        PNL
+            `(batch_size, n_strategies)` PnL。
 
-        Returns:
-            Total score (lower is better for real data)
+        返回
+        ----
+        torch.Tensor
+            scalar score；其绝对大小只在相同配置下可比。
         """
         loss = 0.0
         for i, alpha in enumerate(self.alphas):
@@ -416,35 +415,35 @@ class ScoreCriterion(nn.Module):
 
 
 # %% [markdown]
-# ## 7. PnL Computation
+# ## 7. PnL 计算
 #
-# Simplified version of Transform.py - computes portfolio PnL from returns.
+# 这是 `Transform.py` 的简化版本，用收益率计算投资组合损益。
 
 
 # %%
 def compute_pnl(R: torch.Tensor, strategies: torch.Tensor, Cap: float = 10.0) -> torch.Tensor:
-    """Compute portfolio PnL from return scenarios.
+    """从收益率情景计算投资组合损益。
 
-    Args:
-        R: (batch_size, n_assets, n_cols) return scenarios
-        strategies: (n_strategies, n_assets) portfolio weights
-        Cap: Investment capital
+    参数：
+        R: `(batch_size,n_assets,n_cols)` 收益率情景；
+        strategies: `(n_strategies,n_assets)` 投资组合权重；
+        Cap: 投资本金。
 
-    Returns:
-        PNL: (batch_size, n_strategies) portfolio PnL
+    返回：
+        PNL: `(batch_size,n_strategies)` 投资组合损益。
     """
     batch_size, n_assets, n_cols = R.shape
 
-    # Convert returns to prices (start at 1)
+    # 将收益率转换为从 1 开始的价格
     ones = torch.ones(batch_size, n_assets, 1, device=R.device, dtype=R.dtype)
     prices = torch.cat([ones, R], dim=2)
     prices = torch.cumsum(prices, dim=2)
 
-    # Compute PnL for each strategy: sum of (weight * price_change * Cap)
-    # Final price - initial price for each asset
+    # 每个策略的损益为权重 * 价格变动 * Cap 之和
+    # 每个资产的价格变动等于终值减初值
     price_change = prices[:, :, -1] - prices[:, :, 0]  # (batch, n_assets)
 
-    # Portfolio PnL = sum over assets of weight * price_change * Cap
+    # 组合盈亏 = 各资产权重 × 价格变动 × Cap 之和
     # strategies: (n_strategies, n_assets)
     # price_change: (batch, n_assets)
     PNL = Cap * torch.matmul(price_change, strategies.T)  # (batch, n_strategies)
@@ -453,18 +452,17 @@ def compute_pnl(R: torch.Tensor, strategies: torch.Tensor, Cap: float = 10.0) ->
 
 
 # %% [markdown]
-# ## 8. Generator Architecture
+# ## 8. 生成器架构
 #
-# 4-layer MLP with BatchNorm, clamp output to [-1, 1].
+# 四层 MLP，使用 BatchNorm，并将输出截断到 $[-1,1]$。
 
 
 # %%
 class Generator(nn.Module):
-    """Tail-GAN Generator (Cont et al., 2022).
+    """Tail-GAN 教学版生成器。
 
-    Architecture: latent_dim -> 128 -> 256 -> 512 -> 1024 -> output
-    Uses BatchNorm and LeakyReLU(0.2).
-    Output is clamped to [-1, 1].
+    架构：`latent_dim -> 128 -> 256 -> 512 -> 1024 -> output`，使用 BatchNorm、
+    LeakyReLU(0.2) 和 `[-1,1]` 截断。
     """
 
     def __init__(self, latent_dim: int, output_shape: tuple[int, int]):
@@ -488,13 +486,17 @@ class Generator(nn.Module):
         )
 
     def forward(self, z: torch.Tensor) -> torch.Tensor:
-        """Generate return scenarios from noise.
+        """从噪声生成缩放空间中的收益率情景。
 
-        Args:
-            z: (batch_size, latent_dim) noise
+        参数
+        ----
+        z
+            `(batch_size, latent_dim)` 噪声。
 
-        Returns:
-            R: (batch_size, n_assets, n_cols) return scenarios, clamped to [-1, 1]
+        返回
+        ----
+        torch.Tensor
+            `(batch_size, n_assets, n_cols)`，元素位于 `[-1,1]`。
         """
         x = self.model(z)
         x = torch.clamp(x, min=-1, max=1)
@@ -502,18 +504,17 @@ class Generator(nn.Module):
 
 
 # %% [markdown]
-# ## 9. Discriminator Architecture
+# ## 9. 判别器架构
 #
-# Takes sorted PnL, outputs VaR/ES estimates with constraint projection.
+# 输入排序后的损益，经过约束投影后输出 VaR/ES 估计值。
 
 
 # %%
 class Discriminator(nn.Module):
-    """Tail-GAN Discriminator (Cont et al., 2022).
+    """Tail-GAN 判别器（Cont et al., 2022）。
 
-    Architecture: batch_size -> 256 -> 128 -> 2*len(alphas)
-    Uses neural sort for differentiable sorting.
-    Projects outputs onto constraint set W*v <= e.
+    架构为 `batch_size -> 256 -> 128 -> 2*len(alphas)`。使用 Neural Sort 实现可微排序，
+    并把输出投影到约束集合 `W*v <= e`。
     """
 
     def __init__(
@@ -543,16 +544,16 @@ class Discriminator(nn.Module):
         )
 
     def project_op(self, validity: torch.Tensor) -> torch.Tensor:
-        """Project onto constraint set W*v <= e."""
+        """投影到约束集合 `W*v <= e`。"""
         for i, alpha in enumerate(self.alphas):
             v = validity[:, 2 * i].clone()
             e = validity[:, 2 * i + 1].clone()
             indicator = torch.sign(torch.tensor(0.5 - alpha, device=validity.device))
 
-            # Check if constraint violated: W*v >= e
+            # 检查是否违反 W*v < e 约束
             violated = self.W * v >= e
 
-            # Project onto boundary when violated
+            # 违反时投影到边界
             v_proj = torch.where(violated, (v + self.W * e) / (1 + self.W**2), v)
             e_proj = torch.where(violated, self.W * (v + self.W * e) / (1 + self.W**2), e)
 
@@ -562,31 +563,31 @@ class Discriminator(nn.Module):
         return validity
 
     def forward(self, R: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Process return scenarios to VaR/ES estimates.
+        """把收益率情景转换为 VaR/ES 估计值。
 
-        Args:
-            R: (batch_size, n_assets, n_cols) return scenarios
+        参数：
+            R: `(batch_size,n_assets,n_cols)` 收益率情景。
 
-        Returns:
-            PNL: (batch_size, n_strategies) portfolio PnL
-            validity: (n_strategies, 2*len(alphas)) VaR/ES estimates
+        返回：
+            PNL: `(batch_size,n_strategies)` 投资组合损益；
+            validity: `(n_strategies,2*len(alphas))` VaR/ES 估计值。
         """
-        # Compute portfolio PnL
+        # 计算投资组合损益
         PNL = compute_pnl(R, self.strategies, self.Cap)
 
-        # Transpose for per-strategy processing
+        # 转置后逐策略处理
         PNL_T = PNL.T  # (n_strategies, batch_size)
 
-        # Neural sort for differentiable sorting
+        # 使用 Neural Sort 做可微排序
         PNL_s = PNL_T.unsqueeze(-1)  # (n_strategies, batch_size, 1)
         perm_matrix = deterministic_neural_sort(PNL_s, self.temp)
         PNL_sorted = torch.bmm(perm_matrix, PNL_s)  # (n_strategies, batch_size, 1)
         PNL_sorted = PNL_sorted.squeeze(-1)  # (n_strategies, batch_size)
 
-        # MLP to predict VaR/ES
+        # 使用 MLP 预测 VaR/ES
         validity = self.model(PNL_sorted)  # (n_strategies, 2*len(alphas))
 
-        # Project onto constraint set
+        # 投影到约束集合
         if self.do_project:
             validity = self.project_op(validity)
 
@@ -594,13 +595,13 @@ class Discriminator(nn.Module):
 
 
 # %% [markdown]
-# ## 10. Initialize Models
+# ## 10. 初始化模型
 
 # %%
-# Convert strategies to tensor
+# 将策略转为张量
 strategies_tensor = torch.tensor(strategies, dtype=torch.float32, device=device)
 
-# Initialize models
+# 初始化模型
 generator = Generator(
     latent_dim=CONFIG["latent_dim"],
     output_shape=R_shape,
@@ -618,7 +619,7 @@ discriminator = Discriminator(
 
 criterion = ScoreCriterion(CONFIG["alphas"], CONFIG["W"])
 
-# Optimizers
+# 优化器
 optimizer_G = torch.optim.Adam(
     generator.parameters(), lr=CONFIG["lr_G"], betas=(CONFIG["b1"], CONFIG["b2"])
 )
@@ -630,7 +631,7 @@ print(f"Generator params: {sum(p.numel() for p in generator.parameters()):,}")
 print(f"Discriminator params: {sum(p.numel() for p in discriminator.parameters()):,}")
 
 # %%
-# Check for existing checkpoint
+# 检查现有模型检查点
 SKIP_TRAINING = False
 if CHECKPOINT_PATH.exists() and not RETRAIN:
     print(f"Loading checkpoint from {CHECKPOINT_PATH}")
@@ -649,27 +650,27 @@ else:
         print("No checkpoint found, training from scratch")
 
 # %% [markdown]
-# ## 11. Create DataLoader
+# ## 11. 创建 DataLoader
 
 # %%
-# Convert scenarios to tensor dataset
+# 将情景转为张量数据集
 scenarios_tensor = torch.tensor(scenarios, dtype=torch.float32)
 dataloader = torch.utils.data.DataLoader(
     scenarios_tensor,
     batch_size=CONFIG["batch_size"],
     shuffle=True,
-    drop_last=True,  # Discriminator expects fixed batch size
+    drop_last=True,  # 判别器要求固定批次大小
 )
 
 print(f"DataLoader: {len(dataloader)} batches of size {CONFIG['batch_size']}")
 
 # %% [markdown]
-# ## 12. Training Loop
+# ## 12. 训练循环
 
 
 # %%
 def sample_noise(batch_size: int, latent_dim: int, noise_name: str) -> torch.Tensor:
-    """Sample noise for generator. Supports Gaussian and Student-t."""
+    """为生成器抽取噪声，支持高斯分布与 Student-t 分布。"""
     if noise_name.startswith("t"):
         df = int(noise_name[1:])
         z = np.random.standard_t(df, (batch_size, latent_dim))
@@ -680,7 +681,7 @@ def sample_noise(batch_size: int, latent_dim: int, noise_name: str) -> torch.Ten
 
 # %%
 if not SKIP_TRAINING:
-    # Training history
+    # 训练历史
     history = {"d_loss": [], "g_loss": []}
 
     print("=" * 60)
@@ -699,27 +700,27 @@ if not SKIP_TRAINING:
         for i, R in enumerate(dataloader):
             R = R.to(device)
 
-            # Sample noise
+            # 抽取噪声
             z = sample_noise(R.shape[0], CONFIG["latent_dim"], CONFIG["noise_name"])
 
-            # Generate fake returns
+            # 生成合成收益率
             gen_R = generator(z)
 
             # ---------------------
-            # Train Discriminator
+            # 训练判别器
             # ---------------------
             optimizer_D.zero_grad()
 
-            # Real data score
+            # 真实数据得分
             PNL_real, validity_real = discriminator(R)
             real_score = criterion(validity_real, PNL_real)
 
-            # Fake data score (use real PNL for scoring fake validity)
+            # 合成数据得分；使用真实损益评价合成数据的有效性
             PNL_fake, validity_fake = discriminator(gen_R)
             fake_score = criterion(validity_fake, PNL_real)
 
-            # Discriminator loss: maximize real_score - fake_score
-            # (minimize fake_score - real_score is equivalent)
+            # 判别器损失：最大化 real_score - fake_score
+            # 等价于最小化 fake_score - real_score
             loss_D = real_score - fake_score
 
             loss_D.backward(retain_graph=True)
@@ -728,11 +729,11 @@ if not SKIP_TRAINING:
             epoch_loss_D.append(loss_D.item())
 
             # ---------------------
-            # Train Generator
+            # 训练生成器
             # ---------------------
             optimizer_G.zero_grad()
 
-            # Generator wants fake validity to score well on real PNL
+            # 生成器希望合成数据有效性在真实损益上取得较好得分
             PNL_fake, validity_fake = discriminator(gen_R)
             loss_G = criterion(validity_fake, PNL_real)
 
@@ -741,13 +742,13 @@ if not SKIP_TRAINING:
 
             epoch_loss_G.append(loss_G.item())
 
-        # Record epoch losses
+        # 记录每轮损失
         d_loss = np.mean(epoch_loss_D)
         g_loss = np.mean(epoch_loss_G)
         history["d_loss"].append(d_loss)
         history["g_loss"].append(g_loss)
 
-        # Log progress
+        # 输出进度
         if epoch % 100 == 0 or epoch == CONFIG["n_epochs"] - 1:
             print(
                 f"[Epoch {epoch:4d}/{CONFIG['n_epochs']}] D loss: {d_loss:.6f}, G loss: {g_loss:.6f}",
@@ -758,7 +759,7 @@ if not SKIP_TRAINING:
 
 # %%
 if not SKIP_TRAINING:
-    # Save checkpoint
+    # 保存模型检查点
     CHECKPOINT_PATH.parent.mkdir(parents=True, exist_ok=True)
     checkpoint = {
         "generator_state_dict": generator.state_dict(),
@@ -773,7 +774,7 @@ else:
     print("Skipping training (checkpoint loaded)")
 
 # %% [markdown]
-# ## 13. Generate Synthetic Scenarios
+# ## 13. 生成合成情景
 
 
 # %%
@@ -783,7 +784,7 @@ def generate_synthetic(
     latent_dim: int,
     noise_name: str,
 ) -> np.ndarray:
-    """Generate synthetic return scenarios."""
+    """生成合成收益率情景。"""
     generator.eval()
     with torch.no_grad():
         z = sample_noise(n_samples, latent_dim, noise_name)
@@ -800,12 +801,11 @@ print(f"Generated {n_synthetic} synthetic scenarios")
 print(f"Shape: {synthetic_scenarios.shape}")
 
 # %% [markdown]
-# ## 14. Evaluation
+# ## 14. 评估
 #
-# ### 14.1 Fidelity: Visual Comparison with PCA and t-SNE
+# ### 14.1 保真度：PCA 与 t-SNE 可视化比较
 #
-# We project both real and synthetic scenarios into 2D to assess whether the
-# generator covers the same regions of the data manifold.
+# 将真实情景与合成情景投影到二维空间，检查生成器是否覆盖相同的数据流形区域。
 
 # %%
 fig = plot_fidelity_comparison(
@@ -813,63 +813,62 @@ fig = plot_fidelity_comparison(
     synthetic_scenarios,
     title="Tail-GAN: Real vs Synthetic Distribution",
     n_samples=1000,
-    flatten_method="mean",  # Average across assets for visualization
+    flatten_method="mean",  # 对资产维度取平均后可视化
 )
 plt.show()
 
 # %% [markdown]
-# **Interpretation**: Overlapping point clouds confirm that synthetic scenarios occupy
-# the same region of feature space as real data. Gaps would indicate missing regimes.
-# However, Tail-GAN's primary objective is tail risk preservation (below), not
-# distributional matching -- slight visual differences are acceptable if VaR/ES align.
+# **结果解读**：点云重叠说明合成情景位于与真实数据相同的特征空间区域；明显空缺可能表示
+# 遗漏了某些市场状态。不过，Tail-GAN 的主要目标是保留下文所示的尾部风险，
+# 而不是一般性分布匹配；如果 VaR/ES 一致，轻微的视觉差异可以接受。
 
 # %% [markdown]
-# ### 14.2 Tail Risk Metrics
+# ### 14.2 尾部风险指标
 #
-# Both real and synthetic scenarios are in scaled space, so relative error
-# comparison is valid. We also report unscaled VaR/ES for interpretability.
+# 真实情景与合成情景都位于缩放空间，因此可以比较相对误差。另报告未缩放的 VaR/ES，
+# 便于解释。
 
 
 # %%
 def compute_portfolio_pnl_np(
     scenarios: np.ndarray, strategies: np.ndarray, Cap: float = 10.0
 ) -> np.ndarray:
-    """Compute portfolio PnL (numpy version for evaluation)."""
+    """计算投资组合损益，供评估使用的 NumPy 版本。"""
     batch_size, n_assets, n_cols = scenarios.shape
 
-    # Convert to prices
+    # 转为价格
     ones = np.ones((batch_size, n_assets, 1))
     prices = np.concatenate([ones, scenarios], axis=2)
     prices = np.cumsum(prices, axis=2)
 
-    # Price change
+    # 价格变化
     price_change = prices[:, :, -1] - prices[:, :, 0]
 
-    # Portfolio PnL
+    # 组合盈亏
     PNL = Cap * np.dot(price_change, strategies.T)
     return PNL
 
 
 # %% [markdown]
-# Compute empirical Value at Risk and Expected Shortfall from portfolio PnL.
+# 从投资组合损益计算经验风险价值（VaR）与预期损失（ES）。
 
 
 # %%
 def empirical_var_es(pnl: np.ndarray, alpha: float) -> tuple[float, float]:
-    """Compute empirical VaR and ES."""
+    """计算经验 VaR 与 ES。"""
     var = np.percentile(pnl, alpha * 100)
     es = pnl[pnl <= var].mean() if np.any(pnl <= var) else var
     return var, es
 
 
 # %%
-# Compute PnL for real and synthetic
+# 计算真实与合成损益
 real_pnl = compute_portfolio_pnl_np(scenarios, strategies)
 synth_pnl = compute_portfolio_pnl_np(synthetic_scenarios, strategies)
 
 alpha = CONFIG["alphas"][0]
 
-# Per-strategy metrics
+# 逐策略指标
 real_vars, real_ess = [], []
 synth_vars, synth_ess = [], []
 
@@ -881,7 +880,7 @@ for i in range(CONFIG["n_strategies"]):
     synth_vars.append(s_var)
     synth_ess.append(s_es)
 
-# Aggregate metrics
+# 汇总指标
 real_var_mean = np.mean(real_vars)
 synth_var_mean = np.mean(synth_vars)
 real_es_mean = np.mean(real_ess)
@@ -904,14 +903,12 @@ print(f"  Synthetic mean: {synth_es_mean:.6f}")
 print(f"  Relative error: {es_re:.1f}%")
 
 # %% [markdown]
-# **Interpretation**: VaR relative error of ~13% and ES error of ~11% show the
-# generator captures the tail structure reasonably, though not perfectly.
-# ES error is typically comparable to VaR error because Expected Shortfall
-# depends on the conditional mean below VaR. Points near the 45-degree line
-# in the scatter plots below confirm per-strategy accuracy, not just average accuracy.
+# **结果解读**：约 13% 的 VaR 相对误差和约 11% 的 ES 误差表明生成器能够较好但并不
+# 完美地刻画尾部结构。由于预期损失取决于 VaR 以下的条件均值，ES 误差通常与 VaR 误差
+# 接近。下方散点图中接近 45 度线的点反映逐策略的准确度，而不仅是平均准确度。
 
 # %% [markdown]
-# ## 15. Visualization
+# ## 15. 可视化
 
 # %%
 fig = make_subplots(
@@ -920,7 +917,7 @@ fig = make_subplots(
     subplot_titles=["Discriminator Loss", "Generator Loss", "VaR Comparison", "ES Comparison"],
 )
 
-# Loss curves
+# 损失曲线
 fig.add_trace(
     go.Scatter(y=history["d_loss"], name="D Loss", line=dict(color=COLORS["blue"])),
     row=1,
@@ -932,7 +929,7 @@ fig.add_trace(
     col=2,
 )
 
-# VaR comparison
+# VaR 比较
 fig.add_trace(
     go.Scatter(
         x=real_vars, y=synth_vars, mode="markers", name="VaR", marker=dict(color=COLORS["blue"])
@@ -953,7 +950,7 @@ fig.add_trace(
     col=1,
 )
 
-# ES comparison
+# ES 比较
 fig.add_trace(
     go.Scatter(
         x=real_ess, y=synth_ess, mode="markers", name="ES", marker=dict(color=COLORS["copper"])
@@ -992,7 +989,7 @@ fig.update_yaxes(title_text="Synthetic ES", row=2, col=2)
 fig.show()
 
 # %% [markdown]
-# ## 16. Results Summary
+# ## 16. 结果总结
 
 # %%
 print("=" * 60)
@@ -1006,19 +1003,16 @@ print(f"VaR relative error: {var_re:.1f}%")
 print(f"ES relative error: {es_re:.1f}%")
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 核心结论
 #
-# 1. **Differentiable sorting**: Neural sort enables gradient flow through VaR/ES
-#    computation, making tail risk metrics trainable loss components
-# 2. **Constraint projection**: Hard projection onto $W \cdot v \leq e$ ensures
-#    the discriminator's VaR/ES estimates remain economically consistent
-# 3. **Tail risk preservation**: The generator learns to match real tail
-#    distributions rather than just marginal statistics
-# 4. **Scaling matters**: The generator's clamped [-1, 1] output requires
-#    careful input scaling to preserve tail structure without saturation
+# 1. **可微排序**：Neural Sort 使梯度能够穿过 VaR/ES 计算，从而把尾部风险指标作为可训练
+#    的损失组成部分；
+# 2. **约束投影**：对 $W \cdot v \leq e$ 做硬投影，保证判别器的 VaR/ES 估计值在经济含义上
+#    保持一致；
+# 3. **保留尾部风险**：生成器学习匹配真实尾部分布，而不只是边际统计量；
+# 4. **缩放很重要**：生成器的输出截断在 $[-1,1]$，需要谨慎缩放输入，才能在避免饱和的
+#    同时保留尾部结构。
 #
-# **Next**: See `03_sigcwgan_signatures` for a signature-based approach that
-# eliminates the adversarial discriminator entirely.
+# **下一步**：`03_sigcwgan_signatures` 将介绍一种基于路径签名、完全取消对抗判别器的方法。
 #
-# **Book**: Section 5.4 compares Tail-GAN's targeted risk approach with
-# general-purpose distributional matching.
+# **教材**：5.4 节比较 Tail-GAN 的定向风险方法与通用分布匹配方法。

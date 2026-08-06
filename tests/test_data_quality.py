@@ -1,11 +1,11 @@
-"""Tests for utils/data_quality.py.
+"""测试 ``utils/data_quality.py``。
 
-Pins:
-- apply_max_symbols: seed determinism + edge cases (no-op when max<=0 or >=N).
-  Called by every loader; non-determinism would break reproducibility of tests
-  and notebooks that depend on a sampled subset.
-- check_ohlc_invariants: correct detection of OHLC violations, graceful
-  handling of null values (TAQ no-trade bars), and missing-column tolerance.
+固定以下契约：
+- ``apply_max_symbols``：seed 确定性及边界情况；当 ``max<=0`` 或 ``max>=N`` 时
+  原样返回。所有加载器都会调用该函数，非确定性会破坏依赖抽样子集的测试与 notebook
+  的可复现性。
+- ``check_ohlc_invariants``：正确识别 OHLC 约束违规，稳妥处理空值（TAQ 无成交 bar），
+  并容忍缺失列。
 """
 
 from __future__ import annotations
@@ -68,7 +68,7 @@ def test_apply_max_symbols_samples_requested_count() -> None:
 
 
 def test_apply_max_symbols_is_seed_deterministic() -> None:
-    """Same seed → same subset; critical for reproducible tests."""
+    """相同 seed 必须得到相同子集，这是测试可复现性的基本要求。"""
     df = _make_prices(["A", "B", "C", "D", "E", "F", "G", "H"])
 
     first = apply_max_symbols(df, 3, seed=42)["symbol"].unique().sort().to_list()
@@ -81,22 +81,24 @@ def test_apply_max_symbols_different_seed_yields_different_sample() -> None:
 
     s42 = set(apply_max_symbols(df, 3, seed=42)["symbol"].unique().to_list())
     s7 = set(apply_max_symbols(df, 3, seed=7)["symbol"].unique().to_list())
-    # At least one sample differs — very high probability for k=3, n=8
+    # 当 k=3、n=8 时，两次样本至少有一个标的不同的概率很高
     assert s42 != s7
 
 
 def test_apply_max_symbols_preserves_all_rows_per_symbol() -> None:
     df = _make_prices(["A", "B", "C", "D"], n_rows=5)
     out = apply_max_symbols(df, 2)
-    # Each selected symbol should keep all its rows (function filters by symbol set)
+    # 函数按标的集合筛选，因此每个入选标的都应保留全部记录
     per_symbol = out.group_by("symbol").len()
     assert per_symbol["len"].to_list() == [5, 5]
 
 
 def test_apply_max_symbols_sort_then_sample_is_order_invariant() -> None:
-    """Shuffling the input before sampling must yield the same subset: the
-    function sorts symbols before seeding the RNG so unstable loader order
-    (e.g., parquet partition order) can't perturb the selection."""
+    """抽样前打乱输入顺序仍应得到相同子集。
+
+    函数在设置随机数生成器前先对标的排序，因此加载顺序不稳定（例如 parquet 分区顺序）
+    不会干扰选择结果。
+    """
     df_asc = _make_prices(["A", "B", "C", "D", "E"])
     df_desc = df_asc.sort("symbol", descending=True)
 
@@ -127,7 +129,7 @@ def test_apply_max_symbols_with_lazyframe_returns_lazyframe() -> None:
 def test_check_ohlc_invariants_clean_data_is_100_percent() -> None:
     df = _make_prices(["A"], n_rows=5)
     invariants = check_ohlc_invariants(df)
-    # 6 checks expected: high_gte_low/open/close, low_lte_open/close, volume_non_negative
+    # 预期 6 项检查：high_gte_low/open/close、low_lte_open/close、volume_non_negative
     assert invariants.height == 6
     assert (invariants["valid_pct"] == 100.0).all()
 
@@ -136,7 +138,7 @@ def test_check_ohlc_invariants_detects_high_below_low() -> None:
     df = pl.DataFrame(
         {
             "open": [100.0, 100.0],
-            "high": [99.0, 105.0],  # first row violates high >= low
+            "high": [99.0, 105.0],  # 第一行违反 high >= low
             "low": [100.0, 95.0],
             "close": [99.5, 102.0],
             "volume": [1_000, 1_000],
@@ -149,7 +151,7 @@ def test_check_ohlc_invariants_detects_high_below_low() -> None:
 
 
 def test_check_ohlc_invariants_ignores_null_rows() -> None:
-    """Rows where any required col is null are excluded from the percentage."""
+    """任何必需列为 null 的记录都不计入有效率分母。"""
     df = pl.DataFrame(
         {
             "open": [100.0, None, 100.0],
@@ -161,7 +163,7 @@ def test_check_ohlc_invariants_ignores_null_rows() -> None:
     )
     invariants = check_ohlc_invariants(df)
     row = invariants.filter(pl.col("check") == "high_gte_low").row(0, named=True)
-    assert row["applicable_rows"] == 2  # 3 rows, 1 excluded for nulls
+    assert row["applicable_rows"] == 2  # 共 3 行，其中 1 行因 null 被排除
     assert row["valid_pct"] == 100.0
 
 
@@ -184,7 +186,7 @@ def test_check_ohlc_invariants_omits_volume_when_missing() -> None:
     df = pl.DataFrame({"open": [100.0], "high": [105.0], "low": [95.0], "close": [101.0]})
     invariants = check_ohlc_invariants(df)
     assert "volume_non_negative" not in invariants["check"].to_list()
-    assert invariants.height == 5  # 5 price checks, no volume check
+    assert invariants.height == 5  # 仅有 5 项价格检查，不含成交量检查
 
 
 def test_check_ohlc_invariants_empty_df_returns_empty_result() -> None:
@@ -194,7 +196,7 @@ def test_check_ohlc_invariants_empty_df_returns_empty_result() -> None:
 
 
 # -----------------------------------------------------------------------------
-# Smaller coverage helpers
+# 其他覆盖统计辅助函数
 # -----------------------------------------------------------------------------
 
 
@@ -210,6 +212,6 @@ def test_null_rate_reports_per_column() -> None:
     df = pl.DataFrame({"a": [1, None, 3], "b": [None, None, 3]})
     rates = null_rate(df)
     by_col = dict(zip(rates["column"], rates["null_pct"], strict=True))
-    # 1/3 ≈ 33.33 for a, 2/3 ≈ 66.66 for b
+    # a 的缺失率为 1/3≈33.33，b 为 2/3≈66.66
     assert round(by_col["a"], 2) == 33.33
     assert round(by_col["b"], 2) == 66.67

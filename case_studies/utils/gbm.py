@@ -1,11 +1,11 @@
-"""Shared GBM pipeline infrastructure for Ch12 notebooks and case study templates.
+"""供第 12 章 notebook 和案例模板共用的 GBM 流水线基础设施。
 
-Provides:
-- load_gbm_config(): Load canonical params from YAML config files
-- make_model_params(): Transparent library-specific parameter mapping
-- create_model(): Factory for unfitted sklearn-compatible GBM regressors
+提供以下接口：
+- load_gbm_config()：从 YAML 配置文件加载规范参数
+- make_model_params()：将规范参数显式映射为各库所需参数
+- create_model()：创建未拟合、兼容 sklearn 的 GBM 回归器
 
-Usage:
+用法：
     from case_studies.utils.gbm import load_gbm_config, make_model_params, create_model
 
     config = load_gbm_config("medium")
@@ -23,12 +23,12 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-# Import torch before ml4t.diagnostic. ml4t.diagnostic transitively loads the
-# `cuda` Python package, which dlopens the older system `libcudart.so.12`
-# (12.0.146) and wins the symbol resolution; subsequent torch imports then
-# fail with `undefined symbol: cudaGetDriverEntryPointByVersion`. Loading
-# torch first ensures its bundled CUDA runtime wins. Same pattern as in
-# `case_studies/utils/latent_factors/__init__.py` and `model_analysis.py`.
+# 必须先于 ml4t.diagnostic 导入 torch。ml4t.diagnostic 会间接加载 Python
+# `cuda` 包，后者通过 dlopen 打开较旧的系统 `libcudart.so.12`（12.0.146）并
+# 优先完成符号解析，导致随后导入 torch 时出现
+# `undefined symbol: cudaGetDriverEntryPointByVersion`。预先导入 torch 可确保
+# 使用其自带的 CUDA runtime。`case_studies/utils/latent_factors/__init__.py`
+# 和 `model_analysis.py` 采用相同处理方式。
 import torch  # noqa: F401
 import yaml
 from ml4t.diagnostic.metrics import cross_sectional_ic
@@ -36,14 +36,14 @@ from ml4t.diagnostic.metrics import cross_sectional_ic
 from utils.config import REPO_ROOT
 
 # ---------------------------------------------------------------------------
-# Configuration
+# 配置
 # ---------------------------------------------------------------------------
 from utils.modeling import RANDOM_SEED, seed_everything
 
 _CONFIGS_DIR = REPO_ROOT / "case_studies" / "_configs" / "gbm"
 _MODELING_CONFIG = REPO_ROOT / "case_studies" / "_configs" / "modeling.yaml"
 
-# Fallback presets (used when YAML files are not available)
+# YAML 文件不可用时采用的后备预设
 PRESETS: dict[str, dict[str, Any]] = {
     "light": {
         "n_trees": 200,
@@ -79,19 +79,19 @@ PRESETS: dict[str, dict[str, Any]] = {
 
 
 def load_gbm_config(preset: str = "medium") -> dict[str, Any]:
-    """Load canonical GBM parameters from YAML config.
+    """从 YAML 配置中加载 GBM 规范参数。
 
-    Falls back to built-in PRESETS if YAML file not found.
+    找不到 YAML 文件时，回退到内置 PRESETS。
 
-    Parameters
-    ----------
+    参数
+    ----
     preset : str
-        Preset name ("light", "medium", "heavy") or path to YAML file.
+        预设名称（"light"、"medium"、"heavy"）或 YAML 文件路径。
 
-    Returns
-    -------
+    返回
+    ----
     dict
-        Canonical parameters (n_trees, max_depth, lr, l2, ...).
+        规范参数（n_trees、max_depth、lr、l2 等）。
     """
     yaml_path = _CONFIGS_DIR / f"{preset}.yaml"
     if yaml_path.exists():
@@ -105,7 +105,7 @@ def load_gbm_config(preset: str = "medium") -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Parameter Translation (transparent name mapping)
+# 参数转换（显式名称映射）
 # ---------------------------------------------------------------------------
 
 PARAM_NAMES: dict[str, dict[str, str]] = {
@@ -142,22 +142,22 @@ PARAM_NAMES: dict[str, dict[str, str]] = {
     },
 }
 
-# Canonical params that have no equivalent in certain libraries
+# 在部分库中没有对应项的规范参数
 _SKIP_PARAMS: dict[str, set[str]] = {
     "sklearn_hgb": {"subsample"},
     "catboost": {"colsample"},
 }
 
-# Cached GPU device per library: "cuda" or None (CPU only)
-# OpenCL ("gpu") is NEVER used — it is slower and produces misleading benchmarks.
+# 按库缓存 GPU 设备："cuda" 或 None（仅 CPU）
+# 不使用 OpenCL（"gpu"），其速度较慢且会使基准测试失真
 _BEST_GPU: dict[str, str | None] = {}
 
 
 def _best_gpu_device(library: str) -> str | None:
-    """Return "cuda" if library supports CUDA on this system, else None.
+    """若指定库在当前系统支持 CUDA，则返回 "cuda"，否则返回 None。
 
-    Only CUDA is accepted. OpenCL (device="gpu") is explicitly excluded —
-    it is orders of magnitude slower and produces misleading benchmark results.
+    这里只接受 CUDA，明确排除 OpenCL（device="gpu"）。OpenCL 的运行速度
+    可能低几个数量级，容易产生误导性的基准测试结果。
     """
     if library not in _BEST_GPU:
         import numpy as _np
@@ -182,7 +182,7 @@ def _best_gpu_device(library: str) -> str | None:
     return _BEST_GPU[library]
 
 
-# Library-specific defaults (not in canonical config)
+# 各库专用的默认参数，不属于规范配置
 _LIB_DEFAULTS: dict[str, dict[str, Any]] = {
     "xgboost": {"tree_method": "hist", "random_state": RANDOM_SEED, "verbosity": 0, "n_jobs": -1},
     "lightgbm": {"random_state": RANDOM_SEED, "verbose": -1, "n_jobs": -1},
@@ -196,7 +196,7 @@ _LIB_DEFAULTS: dict[str, dict[str, Any]] = {
     "sklearn_hgb": {"random_state": RANDOM_SEED},
 }
 
-# Canonical objective → library-specific mapping
+# 将规范 objective 映射到各库
 _OBJECTIVE_MAP: dict[str, dict[str, str]] = {
     "lightgbm": {
         "mse": "regression",
@@ -227,24 +227,23 @@ def make_model_params(
     library: str,
     device: str = "cpu",
 ) -> dict[str, Any]:
-    """Map canonical params to library-specific kwargs.
+    """将规范参数映射为各库专用的关键字参数。
 
-    GPU overrides come from the config's ``gpu`` section (visible in YAML),
-    not from hidden internal logic.
+    GPU 覆盖项取自配置中的 ``gpu`` 节，并在 YAML 中明确列出，不依赖隐藏逻辑。
 
-    Parameters
-    ----------
+    参数
+    ----
     canonical : dict
-        Canonical params (n_trees, max_depth, lr, ...).
+        规范参数（n_trees、max_depth、lr 等）。
     library : str
-        One of "xgboost", "lightgbm", "catboost", "sklearn_hgb".
+        "xgboost"、"lightgbm"、"catboost"、"sklearn_hgb" 之一。
     device : str
-        "cpu" or "gpu".
+        "cpu" 或 "gpu"。
 
-    Returns
-    -------
+    返回
+    ----
     dict
-        Library-specific kwargs ready for model constructor.
+        可直接传给模型构造函数的库专用关键字参数。
     """
     if library not in PARAM_NAMES:
         raise ValueError(f"Unknown library: {library}. Use xgboost/lightgbm/catboost/sklearn_hgb.")
@@ -252,34 +251,34 @@ def make_model_params(
     name_map = PARAM_NAMES[library]
     lib_params: dict[str, Any] = {}
 
-    # Map canonical names to library names
+    # 将规范名称映射到库内名称
     skip = _SKIP_PARAMS.get(library, set())
     for k, v in canonical.items():
         if k in ("gpu", "objective"):
-            continue  # Handled separately
+            continue  # 单独处理
         if k in skip:
-            continue  # No equivalent in this library
+            continue  # 该库没有对应参数
         lib_name = name_map.get(k, k)
         lib_params[lib_name] = v
 
-    # LightGBM: num_leaves — explicit value wins over max_depth derivation
+    # LightGBM：显式设置的 num_leaves 优先于根据 max_depth 推导的值
     if library == "lightgbm":
         if "num_leaves" in canonical:
             lib_params["num_leaves"] = canonical["num_leaves"]
         elif "max_depth" in canonical:
             lib_params["num_leaves"] = 2 ** canonical["max_depth"] - 1
 
-    # Objective mapping (canonical → library-specific)
+    # 将规范 objective 映射到各库
     if "objective" in canonical and library in _OBJECTIVE_MAP:
         lib_params["objective"] = _OBJECTIVE_MAP[library].get(
             canonical["objective"], canonical["objective"]
         )
 
-    # Library defaults
+    # 各库默认参数
     lib_params.update(_LIB_DEFAULTS.get(library, {}))
 
-    # GPU: device params + config overrides (visible in YAML)
-    # Accept both "gpu" and "cuda" — both mean "use CUDA" (OpenCL is never used)
+    # GPU：设备参数与配置覆盖项，均可在 YAML 中查看
+    # 同时接受 "gpu" 和 "cuda"，二者都表示使用 CUDA；不使用 OpenCL
     if device in ("gpu", "cuda"):
         if library in ("xgboost", "lightgbm"):
             gpu_dev = _best_gpu_device(library)
@@ -301,7 +300,7 @@ def make_model_params(
 
 
 # ---------------------------------------------------------------------------
-# Model Factory
+# 模型工厂
 # ---------------------------------------------------------------------------
 
 
@@ -312,24 +311,24 @@ def create_model(
     gpu_adjustments: bool = True,
     task_type: str = "regression",
 ):
-    """Create an unfitted sklearn-compatible GBM model.
+    """创建未拟合、兼容 sklearn 的 GBM 模型。
 
-    Parameters
-    ----------
+    参数
+    ----
     library : str
-        One of "xgboost", "lightgbm", "catboost", "sklearn_hgb".
+        "xgboost"、"lightgbm"、"catboost"、"sklearn_hgb" 之一。
     params : dict, optional
-        Canonical params. Defaults to "medium" preset.
+        规范参数。默认使用 "medium" 预设。
     device : str
-        "cpu" or "gpu".
+        "cpu" 或 "gpu"。
     gpu_adjustments : bool
-        If True and device="gpu", applies GPU-specific params from config.
+        为 True 且 device="gpu" 时，应用配置中的 GPU 专用参数。
     task_type : str
-        "regression" or "classification".
+        "regression" 或 "classification"。
 
-    Returns
-    -------
-    Unfitted sklearn-compatible model (regressor or classifier).
+    返回
+    ----
+    未拟合、兼容 sklearn 的模型（回归器或分类器）。
     """
     import catboost as cb
     import lightgbm as lgb
@@ -366,15 +365,15 @@ def create_model(
 
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
-# Checkpoint Prediction
+# 检查点预测
 # ---------------------------------------------------------------------------
 
 
 def _predict_at_checkpoint(model, X: np.ndarray, n_trees: int, library: str) -> np.ndarray:
-    """Predict using only the first `n_trees` trees from a trained model.
+    """仅使用已训练模型的前 `n_trees` 棵树进行预测。
 
-    Supports partial-iteration prediction for LightGBM, XGBoost, and CatBoost.
-    For sklearn HistGradientBoosting, returns full prediction (no checkpoint support).
+    LightGBM、XGBoost 和 CatBoost 支持按部分迭代次数预测；sklearn
+    HistGradientBoosting 不支持检查点，因此返回完整模型的预测结果。
     """
     if library == "lightgbm":
         return model.predict(X, num_iteration=n_trees)
@@ -382,14 +381,14 @@ def _predict_at_checkpoint(model, X: np.ndarray, n_trees: int, library: str) -> 
         return model.predict(X, iteration_range=(0, n_trees))
     elif library == "catboost":
         return model.predict(X, ntree_end=n_trees)
-    else:  # sklearn_hgb — no checkpoint support
+    else:  # sklearn_hgb 不支持检查点
         return model.predict(X)
 
 
 def _extract_feature_importance(
     model, feature_names: list[str], library: str, top_n: int = 10
 ) -> list[tuple[str, float]]:
-    """Extract top-N feature importances from a fitted model."""
+    """从已拟合模型中提取重要性最高的 N 个特征。"""
     try:
         importances = model.feature_importances_
         if importances is None or len(importances) == 0:
@@ -403,7 +402,7 @@ def _extract_feature_importance(
 
 
 # ---------------------------------------------------------------------------
-# Config-driven GBM training (public API for notebooks)
+# 配置驱动的 GBM 训练（供 notebook 调用的公开 API）
 # ---------------------------------------------------------------------------
 
 
@@ -421,47 +420,45 @@ def prepare_gbm_folds(
     temporal_feature_names: list[str] | None = None,
     train_sample_frac: float = 1.0,
 ) -> list[dict[str, Any]]:
-    """Prepare CV fold data for GBM training.
+    """为 GBM 训练准备各个 CV fold 的数据。
 
-    Unlike linear folds, GBM folds:
-    - Use float32 (LightGBM native precision)
-    - No imputation or scaling (GBM handles NaN natively)
-    - Include remapped labels for classification (0-indexed for LightGBM)
+    与线性模型的 fold 不同，GBM fold 具有以下处理：
+    - 使用 float32（LightGBM 原生精度）
+    - 不做缺失值填补或缩放（GBM 可原生处理 NaN）
+    - 分类任务包含重映射后的标签（LightGBM 标签从 0 开始）
 
-    Parameters
-    ----------
+    参数
+    ----
     dataset_pd : pandas DataFrame
-        Full dataset.
+        完整数据集。
     splits : list[dict]
-        Walk-forward splits.
+        walk-forward 划分。
     feature_names : list[str]
-        Feature column names.
+        特征列名。
     label_col, date_col, entity_col : str
-        Column names.
+        各字段的列名。
     task_type : str
-        "regression" or "classification".
+        "regression" 或 "classification"。
     class_values : list, optional
-        Sorted unique class values for classification.
+        分类任务中排序后的唯一类别值。
     temporal_by_fold : pd.DataFrame, optional
-        Per-fold temporal features with a 'fold' column.
+        含 'fold' 列的逐 fold 时序特征。
     temporal_keys : list[str], optional
-        Join keys for temporal features.
+        时序特征的连接键。
     temporal_feature_names : list[str], optional
-        Temporal feature column names to replace per fold.
+        每个 fold 中需要替换的时序特征列名。
     train_sample_frac : float, optional
-        Fraction of training rows to keep per fold (1.0 = keep all).
-        Walk-forward CV structure is preserved (date ranges unchanged);
-        only the within-fold row density is reduced. Validation set is
-        NEVER sampled — OOS IC is always computed on the full val slice.
-        Seed is tied to fold_id for reproducibility. Use < 1.0 for
-        memory/compute-constrained runs on large datasets (e.g.,
-        nasdaq100 minute bars). Default 1.0.
+        每个 fold 保留的训练行比例（1.0 表示全部保留）。walk-forward CV
+        结构及日期区间保持不变，只降低 fold 内的样本密度。验证集不做抽样，
+        OOS IC 始终在完整验证切片上计算。随机种子与 fold_id 绑定，以保证
+        可复现性。处理大型数据集且内存或算力受限时可设为小于 1.0，例如
+        nasdaq100 分钟线。默认值为 1.0。
 
-    Returns
-    -------
+    返回
+    ----
     list[dict]
-        Each dict has: fold, X_train, y_train, y_train_lgb, X_val, y_val,
-        y_val_lgb, dates, entities, n_train, n_val.
+        每个字典包含 fold、X_train、y_train、y_train_lgb、X_val、y_val、
+        y_val_lgb、dates、entities、n_train、n_val。
     """
     from utils.modeling import _replace_temporal_columns
 
@@ -508,7 +505,7 @@ def prepare_gbm_folds(
             y_val = dataset_pd.loc[val_mask, label_col].values.astype(np.float32)
             val_dates = dataset_pd.loc[val_mask, date_col].values
 
-        # Drop NaN labels
+        # 删除标签为 NaN 的样本
         tv = ~np.isnan(y_train)
         vv = ~np.isnan(y_val)
         X_train, y_train = X_train[tv], y_train[tv]
@@ -518,17 +515,17 @@ def prepare_gbm_folds(
             dataset_pd.loc[val_mask, entity_col].values[vv] if entity_series is not None else None
         )
 
-        # Optional train subsample (never touch val — OOS IC uses full val slice).
-        # Seed is tied to fold_id for reproducibility.
+        # 可选的训练集子采样；验证集保持完整，OOS IC 使用完整验证切片
+        # 随机种子与 fold_id 绑定，保证结果可复现
         if 0.0 < train_sample_frac < 1.0 and len(X_train) > 0:
             n_keep = max(1, int(len(X_train) * train_sample_frac))
             rng = np.random.default_rng(RANDOM_SEED + fold_id)
             keep_idx = rng.choice(len(X_train), size=n_keep, replace=False)
-            keep_idx.sort()  # preserve row order
+            keep_idx.sort()  # 保持行顺序
             X_train = X_train[keep_idx]
             y_train = y_train[keep_idx]
 
-        # Classification: remap labels to 0-indexed for LightGBM
+        # 分类任务：将标签重映射为从 0 开始，供 LightGBM 使用
         if is_classification:
             y_train_lgb, _ = _remap_labels_for_lgb(y_train.astype(int), class_values)
             y_val_lgb, _ = _remap_labels_for_lgb(y_val.astype(int), class_values)
@@ -568,35 +565,35 @@ def train_gbm_config(
     class_values: list | None = None,
     save_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Train a single GBM config across all CV folds.
+    """使用单个 GBM 配置训练所有 CV fold。
 
-    Trains to max_iterations, evaluates cross-sectional IC at checkpoints,
-    and returns the best checkpoint along with predictions and learning curves.
+    训练至 max_iterations，在各检查点评估截面 IC，并返回最佳检查点、
+    预测结果和学习曲线。
 
-    Parameters
-    ----------
+    参数
+    ----
     config : dict
-        Preset dict with config_name, params, max_iterations, checkpoint_interval.
+        包含 config_name、params、max_iterations、checkpoint_interval 的预设字典。
     fold_data : list[dict]
-        From prepare_gbm_folds().
+        prepare_gbm_folds() 的返回结果。
     feature_names : list[str]
-        For feature importance extraction.
+        用于提取特征重要性。
     device : str
-        "cpu" or "cuda"/"gpu".
+        "cpu" 或 "cuda"/"gpu"。
     max_bin : int, optional
-        Override max_bin (GPU typically needs 63).
+        覆盖 max_bin（GPU 通常需要设为 63）。
     entity_col, date_col : str
-        For IC computation.
+        用于计算 IC 的列名。
     task_type : str
-        "regression" or "classification".
+        "regression" 或 "classification"。
     class_values : list, optional
-        For classification score extraction.
+        用于提取分类分数。
     save_dir : Path, optional
-        Save booster files here.
+        booster 文件的保存目录。
 
-    Returns
-    -------
-    dict with keys:
+    返回
+    ----
+    字典包含以下键：
         config_name, best_iter, best_ic, elapsed_s, fold_ics (dict[int, list]),
         learning_curves (list[dict]), predictions (list[dict]), top_features.
     """
@@ -607,12 +604,12 @@ def train_gbm_config(
     checkpoint_interval = config.get("checkpoint_interval", 50)
     is_classification = task_type == "classification" and class_values
 
-    # Build LightGBM params from preset
+    # 根据预设构造 LightGBM 参数
     params = dict(config["params"])
     params["metric"] = "None"
     params["verbosity"] = params.get("verbosity", -1)
 
-    # Device setup
+    # 设置计算设备
     if device in ("cuda", "gpu"):
         gpu_dev = _best_gpu_device("lightgbm")
         if gpu_dev:
@@ -620,7 +617,7 @@ def train_gbm_config(
     if max_bin is not None:
         params["max_bin"] = max_bin
 
-    # Classification: ensure num_class for multiclass
+    # 分类任务：多分类时确保设置 num_class
     if is_classification and class_values and len(class_values) > 2:
         params["num_class"] = len(class_values)
 
@@ -648,9 +645,8 @@ def train_gbm_config(
                 feature_name=feature_names,
                 free_raw_data=False,
             )
-            # Print progress every 50 iterations so long runs aren't silent.
-            # Also print per-fold heartbeat so we see which fold is active
-            # on large datasets.
+            # 每 50 次迭代打印进度，便于跟踪长时间训练
+            # 同时输出逐 fold 心跳，处理大型数据集时可确认当前活动 fold
             print(
                 f"      fold {fd['fold']}: training "
                 f"n_train={fd['n_train']:,} n_val={fd['n_val']:,} "
@@ -673,13 +669,13 @@ def train_gbm_config(
         if booster_dir:
             model.save_model(str(booster_dir / f"fold_{fd['fold']}.txt"))
 
-        # Feature importance (first fold only)
+        # 仅在第一个 fold 提取特征重要性
         if not top_features:
             imp = model.feature_importance(importance_type="gain")
             pairs = sorted(zip(feature_names, imp, strict=False), key=lambda x: x[1], reverse=True)
             top_features = pairs[:10]
 
-        # Predict at all checkpoints
+        # 在所有检查点执行预测
         for cp in checkpoints:
             raw_preds = model.predict(fd["X_val"], num_iteration=cp)
             if is_classification:
@@ -717,7 +713,7 @@ def train_gbm_config(
 
         del dtrain, model
 
-    # Best checkpoint by mean IC
+    # 按平均 IC 选择最佳检查点
     best_cp = max(
         checkpoints, key=lambda cp: np.mean(checkpoint_ics[cp]) if checkpoint_ics[cp] else -1
     )
@@ -725,7 +721,7 @@ def train_gbm_config(
     best_ic_std = float(np.std(checkpoint_ics[best_cp])) if checkpoint_ics[best_cp] else 0.0
     elapsed = time.perf_counter() - t0
 
-    # Learning curves
+    # 学习曲线
     curves = [
         {
             "config": config_name,
@@ -736,7 +732,7 @@ def train_gbm_config(
         for cp in checkpoints
     ]
 
-    # Per-fold metrics at best checkpoint
+    # 最佳检查点的逐 fold 指标
     def _fold_ic(e: dict[str, Any]) -> float:
         frame = pl.DataFrame(
             {
@@ -784,25 +780,26 @@ def train_gbm_config(
 
 
 def _make_lgb_native_params(canonical: dict[str, Any], device: str) -> dict[str, Any]:
-    """Convert canonical config to native lgb.train() params dict.
+    """将规范配置转换为 lgb.train() 原生参数字典。
 
-    Strips sklearn-only keys (n_estimators) and disables built-in metrics.
+    删除 sklearn 专用参数（n_estimators），并关闭内置指标。
     """
     params = make_model_params(canonical, "lightgbm", device)
     params.pop("n_estimators", None)
     params.pop("n_jobs", None)
     params["metric"] = "None"
     params["seed"] = params.pop("random_state", RANDOM_SEED)
-    # Subsampling requires bagging_freq in native API
+    # 原生 API 启用子采样时必须设置 bagging_freq
     if params.get("subsample", 1.0) < 1.0:
         params["bagging_freq"] = 1
     return params
 
 
 def _remap_labels_for_lgb(y: np.ndarray, class_values: list) -> tuple[np.ndarray, dict]:
-    """Remap class labels to 0-indexed for LightGBM native API.
+    """将类别标签重映射为从 0 开始，供 LightGBM 原生 API 使用。
 
-    E.g., {-1, 0, 1} -> {0, 1, 2}. Returns (remapped_y, mapping_dict).
+    例如将 {-1, 0, 1} 映射为 {0, 1, 2}，返回
+    (remapped_y, mapping_dict)。
     """
     sorted_vals = sorted(class_values)
     mapping = {v: i for i, v in enumerate(sorted_vals)}
@@ -811,16 +808,16 @@ def _remap_labels_for_lgb(y: np.ndarray, class_values: list) -> tuple[np.ndarray
 
 
 def _extract_gbm_score(raw_preds: np.ndarray, class_values: list, n_samples: int) -> np.ndarray:
-    """Extract continuous score from GBM classification output for IC computation.
+    """从 GBM 分类输出中提取连续分数，用于计算 IC。
 
-    Binary: raw_preds is P(class=1) directly.
-    Multiclass: raw_preds shape = (n_samples, n_classes) -> expected value.
+    二分类：raw_preds 直接表示 P(class=1)。
+    多分类：raw_preds 形状为 (n_samples, n_classes)，返回其期望值。
     """
     sorted_vals = sorted(class_values)
     if len(sorted_vals) == 2:
-        # Binary: LightGBM native returns P(class=1) directly
+        # 二分类：LightGBM 原生接口直接返回 P(class=1)
         return raw_preds.ravel()
-    # Multiclass: raw_preds shape = (n_samples, n_classes)
+    # 多分类：raw_preds 形状为 (n_samples, n_classes)
     proba = raw_preds.reshape(n_samples, len(sorted_vals))
     return proba @ np.array(sorted_vals, dtype=np.float64)
 
@@ -839,20 +836,19 @@ def register_gbm_result(
     train_sample_frac: float = 1.0,
     prediction_split: str = "validation",
 ) -> str:
-    """Register a single GBM config's result to the registry.
+    """将单个 GBM 配置的结果登记到 registry。
 
-    Called INSIDE the training loop (per-config) so each config is persisted
-    immediately after it trains. This protects against interruption losing
-    all completed configs — a failure rule enforced by the memory file
-    ``feedback_incremental_save_violation.md``.
+    该函数在训练循环内部按配置调用，使每个配置完成训练后立即持久化，
+    避免任务中断时丢失全部已完成配置。此约束由记忆文件
+    ``feedback_incremental_save_violation.md`` 规定。
 
-    Writes training_run, prediction_set (best-iter predictions),
-    learning_curves.parquet, and fold_metrics.parquet.
+    写入 training_run、prediction_set（最佳迭代预测）、
+    learning_curves.parquet 和 fold_metrics.parquet。
 
-    Returns
-    -------
+    返回
+    ----
     str
-        The training_hash for the registered run.
+        已登记运行的 training_hash。
     """
     import polars as pl
 
@@ -879,7 +875,7 @@ def register_gbm_result(
         elapsed_s=result.get("elapsed_s"),
     )
 
-    # Best-checkpoint predictions as a DataFrame
+    # 将最佳检查点预测整理为 DataFrame
     best_preds = [e for e in result["predictions"] if e["n_trees"] == result["best_iter"]]
     if best_preds:
         pred_rows = []
@@ -908,7 +904,7 @@ def register_gbm_result(
             },
         )
 
-    # Save learning curves and fold metrics to registry training dir
+    # 将学习曲线和逐 fold 指标保存到 registry 训练目录
     reg_dir = get_training_dir(case_study_id, spec)
     cfg_curves = list(result.get("learning_curves", []))
     if cfg_curves:

@@ -14,41 +14,40 @@
 # ---
 
 # %% [markdown]
-# # Financial Named Entity Recognition (NER) Fine-Tuning
+# # 金融命名实体识别（NER）Fine-tuning
 #
-# **Chapter 10: From Text to Features - The Transformer Breakthrough**
-# **Section Reference**: See Section 10.4 for Transformers and token classification
+# **第 10 章：从文本到特征，Transformer 的突破**
+# **对应小节**：Transformer 与 token classification 见第 10.4 节
 #
-# **Docker image**: `ml4t-gpu`
+# **Docker 镜像**：`ml4t-gpu`
 #
-# > **GPU recommended**: This notebook trains models with PyTorch/CUDA. It will run on CPU
-# > but training may be very slow. For GPU acceleration:
+# > **建议使用 GPU**：本 notebook 使用 PyTorch/CUDA 训练模型。CPU 也能运行，但训练
+# > 速度可能很慢。使用 GPU 加速的命令如下：
 # > ```bash
 # > docker compose run --rm ml4t-gpu python 10_text_feature_engineering/05_financial_ner_finetuning.py
 # > ```
 #
 #
-# ## Purpose
-# This notebook demonstrates how to fine-tune a Transformer for Named Entity
-# Recognition (NER) on financial text. NER extracts structured entities
-# (companies, amounts, dates) from unstructured text, enabling automated
-# information extraction from earnings calls, SEC filings, and news.
+# ## 目的
+# 本 notebook 演示如何在金融文本上 fine-tune Transformer，完成命名实体识别（NER）。
+# NER 从非结构化文本中提取公司、金额、日期等结构化实体，从而自动处理业绩说明会、
+# SEC 申报文件和新闻中的信息。
 #
-# ## Learning Objectives
-# After completing this notebook, you will be able to:
-# - Understand BIO tagging for multi-word entity annotation
-# - Align subword tokens with word-level labels
-# - Fine-tune a Transformer for token classification (NER)
-# - Extract entities from financial text with the trained model
-# - Evaluate NER performance with precision, recall, and F1
+# ## 学习目标
+# 完成本 notebook 后，你将能够：
+# - 理解多词实体标注中的 BIO tagging
+# - 对齐 subword token 与词级标签
+# - 针对 token classification（NER）fine-tune Transformer
+# - 使用训练后的模型从金融文本中提取实体
+# - 使用 Precision、Recall 与 F1 评估 NER 表现
 #
-# ## Cross-References
-# - **Upstream**: `bert_finetuning.py` (fine-tuning basics), Chapter 5 (text data)
-# - **Downstream**: Chapter 10 (structured features from text)
-# - **Related**: Information extraction pipelines, knowledge graphs
+# ## 交叉引用
+# - **上游**：`bert_finetuning.py`（fine-tuning 基础）、第 5 章（文本数据）
+# - **下游**：第 10 章（根据文本构造结构化特征）
+# - **相关内容**：信息提取流水线、知识图谱
 
 # %%
-"""Financial Named Entity Recognition Fine-Tuning — fine-tune a Transformer for NER on financial text."""
+"""金融命名实体识别 Fine-tuning：在金融文本上训练 Transformer NER。"""
 
 import json
 import warnings
@@ -81,8 +80,8 @@ N_SAMPLES = 500
 N_EPOCHS = 3
 
 # %%
-# Reproducibility — set_global_seeds covers Python random / NumPy / Torch.
-# transformers Trainer uses its own RNG that needs explicit seeding.
+# 可复现性：set_global_seeds 覆盖 Python random、NumPy 与 Torch；transformers Trainer
+# 使用独立 RNG，需要显式设置随机种子
 set_global_seeds(SEED)
 set_transformers_seed(SEED)
 
@@ -119,31 +118,28 @@ print(f"\nUsing device: {device}")
 
 
 # %% [markdown]
-# ## 2. Generate Synthetic Financial NER Dataset
+# ## 2. 生成合成金融 NER 数据集
 #
-# This is a teaching-focused demo: we generate synthetic financial sentences
-# annotated with coarse-grained entity types (the next cell builds them from a
-# small set of templates). For a production NER benchmark, use a real annotated
-# corpus such as CoNLL-2003 or FiNER-139 — the training pipeline below is
-# identical.
+# 这是教学演示：根据少量模板生成带粗粒度实体标签的合成金融句子。生产级 NER 基准应使用
+# CoNLL-2003、FiNER-139 等真实标注语料；下方训练流水线保持不变。
 
 
 # %% [markdown]
-# ### Generate Synthetic NER Data
-# Create realistic financial sentences with BIO-tagged entities for training.
+# ### 生成合成 NER 数据
+# 构造带 BIO 实体标签、形式接近真实金融文本的训练句子。
 
 
 # %%
 def generate_synthetic_ner_data(n_samples: int = 500, seed: int = 42):
-    """Generate synthetic financial NER data for testing/demo purposes.
+    """生成供测试与演示使用的合成金融 NER 数据。
 
-    Creates realistic-looking financial sentences with entity annotations.
+    构造带实体标注、形式接近真实金融文本的句子。
     """
     import random
 
     random.seed(seed)
 
-    # Template components
+    # 模板组成部分
     orgs = ["Apple Inc.", "Microsoft", "Goldman Sachs", "JPMorgan Chase", "Tesla Motors"]
     people = ["Tim Cook", "Satya Nadella", "Warren Buffett", "Elon Musk", "Janet Yellen"]
     money = ["$500 million", "$1.2 billion", "$50,000", "€10 million", "£5.5 billion"]
@@ -197,7 +193,7 @@ def generate_synthetic_ner_data(n_samples: int = 500, seed: int = 42):
                 ner_tags.extend([10] * (len(pct_tokens) - 1))  # I-PERCENT
             else:
                 tokens.append(word)
-                ner_tags.append(0)  # O
+                ner_tags.append(0)  # O，非实体
 
         samples.append({"tokens": tokens, "ner_tags": ner_tags})
 
@@ -205,34 +201,33 @@ def generate_synthetic_ner_data(n_samples: int = 500, seed: int = 42):
 
 
 # %% [markdown]
-# ### Load NER Dataset
-# Load the dataset with provenance tracking, using the synthetic data generator.
+# ### 加载 NER 数据集
+# 使用合成数据生成器加载数据集，并记录数据来源。
 
 
 # %%
 def load_ner_dataset():
-    """Load financial NER dataset with explicit provenance tracking.
+    """加载金融 NER 数据集，并明确记录数据来源。
 
-    Uses synthetic data designed to match chapter prose (coarse-grained financial
-    entities: ORG, MONEY, DATE, PER, PERCENT). This provides consistent, reproducible
-    results for teaching purposes.
+    使用与本章叙述一致的合成数据，实体采用 ORG、MONEY、DATE、PER、PERCENT 等粗粒度
+    金融类别，以获得一致且可复现的教学结果。
 
-    Returns:
-        tuple: (dataset, label_list) where label_list is the BIO tag vocabulary
+    返回：
+        (dataset, label_list) 元组，其中 label_list 为 BIO 标签 vocabulary
     """
-    # Coarse-grained financial NER label scheme (matches chapter prose)
+    # 与本章叙述一致的粗粒度金融 NER 标签体系
     label_list = [
-        "O",  # 0: Outside
-        "B-ORG",  # 1: Beginning of organization
-        "I-ORG",  # 2: Inside organization
-        "B-MONEY",  # 3: Beginning of monetary value
-        "I-MONEY",  # 4: Inside monetary value
-        "B-DATE",  # 5: Beginning of date
-        "I-DATE",  # 6: Inside date
-        "B-PER",  # 7: Beginning of person
-        "I-PER",  # 8: Inside person
-        "B-PERCENT",  # 9: Beginning of percentage
-        "I-PERCENT",  # 10: Inside percentage
+        "O",  # 0：非实体
+        "B-ORG",  # 1：机构起始
+        "I-ORG",  # 2：机构内部
+        "B-MONEY",  # 3：金额起始
+        "I-MONEY",  # 4：金额内部
+        "B-DATE",  # 5：日期起始
+        "I-DATE",  # 6：日期内部
+        "B-PER",  # 7：人物起始
+        "I-PER",  # 8：人物内部
+        "B-PERCENT",  # 9：百分比起始
+        "I-PERCENT",  # 10：百分比内部
     ]
 
     print("\n" + "=" * 70)
@@ -253,39 +248,38 @@ def load_ner_dataset():
 
 
 # %%
-# Load dataset and label scheme
+# 加载数据集与标签体系
 dataset, LABEL_LIST = load_ner_dataset()
 
-# Create label mappings from the dataset's label scheme
+# 根据数据集标签体系构造标签映射
 id2label = dict(enumerate(LABEL_LIST))
 label2id = {label: i for i, label in id2label.items()}
 
-# Train/test split
+# 切分训练集与测试集
 split = dataset.train_test_split(test_size=0.2, seed=SEED)
 print(f"Train: {len(split['train'])}, Test: {len(split['test'])}")
 
 # %%
-# Preview data
+# 预览数据
 print("\nSample tokens and tags:")
 example = split["train"][0]
 for token, tag in zip(example["tokens"][:10], example["ner_tags"][:10], strict=False):
     print(f"  {token:15} -> {id2label[tag]}")
 
 # %% [markdown]
-# ## Tokenization for Token Classification
+# ## Token Classification 的分词处理
 #
-# Token classification requires aligning labels with subword tokens.
-# When a word is split into multiple subwords, we assign the label
-# only to the first subword and use -100 (ignore) for the rest.
+# Token classification 要求将标签与 subword token 对齐。一个词被拆为多个 subword 时，
+# 只给第一个 subword 分配标签，其余位置使用 -100，使 loss 忽略这些位置。
 
 # %%
-# Load tokenizer
-model_name = "ProsusAI/finbert"  # Use FinBERT for financial domain
+# 加载 tokenizer
+model_name = "ProsusAI/finbert"  # 金融领域使用 FinBERT
 tokenizer = AutoTokenizer.from_pretrained(model_name)
 
 
 def tokenize_and_align_labels(examples):
-    """Tokenize and align labels with subword tokens."""
+    """执行分词，并将标签与 subword token 对齐。"""
     tokenized_inputs = tokenizer(
         examples["tokens"],
         truncation=True,
@@ -302,13 +296,13 @@ def tokenize_and_align_labels(examples):
 
         for word_idx in word_ids:
             if word_idx is None:
-                # Special tokens get -100
+                # 特殊 token 标记为 -100
                 label_ids.append(-100)
             elif word_idx != previous_word_idx:
-                # First token of a word gets the label
+                # 每个词的首个 token 获得标签
                 label_ids.append(label[word_idx])
             else:
-                # Subsequent subwords get -100
+                # 后续 subword 标记为 -100
                 label_ids.append(-100)
             previous_word_idx = word_idx
 
@@ -318,7 +312,7 @@ def tokenize_and_align_labels(examples):
     return tokenized_inputs
 
 
-# Tokenize dataset
+# 对数据集分词
 tokenized_dataset = split.map(
     tokenize_and_align_labels,
     batched=True,
@@ -326,7 +320,7 @@ tokenized_dataset = split.map(
 )
 
 # %%
-# Load model
+# 加载模型
 model = AutoModelForTokenClassification.from_pretrained(
     model_name,
     num_labels=len(LABEL_LIST),
@@ -335,11 +329,11 @@ model = AutoModelForTokenClassification.from_pretrained(
     ignore_mismatched_sizes=True,
 )
 
-# Data collator
+# 数据整理器
 data_collator = DataCollatorForTokenClassification(tokenizer=tokenizer)
 
 # %%
-# Metrics - try seqeval first, fall back to sklearn if not installed
+# 指标：优先使用 seqeval；未安装时回退到 sklearn
 try:
     seqeval = evaluate.load("seqeval")
     SEQEVAL_AVAILABLE = True
@@ -350,23 +344,23 @@ except Exception:
 
 
 def compute_metrics(eval_pred):
-    """Compute metrics for NER evaluation.
+    """计算 NER 评估指标。
 
-    Handles both tuple format (predictions, labels) and EvalPrediction object
-    for compatibility across HuggingFace transformers versions.
+    同时处理 (predictions, labels) 元组与 EvalPrediction 对象，以兼容不同版本的
+    Hugging Face transformers。
     """
-    # Handle both tuple and EvalPrediction object formats
+    # 同时处理元组与 EvalPrediction 对象格式
     if hasattr(eval_pred, "predictions"):
-        # EvalPrediction object
+        # EvalPrediction 对象
         predictions = eval_pred.predictions
         labels = eval_pred.label_ids
     else:
-        # Tuple format
+        # 元组格式
         predictions, labels = eval_pred
 
     predictions = np.argmax(predictions, axis=2)
 
-    # Remove ignored index (special tokens)
+    # 移除被忽略的索引，即特殊 token
     true_predictions = [
         [LABEL_LIST[pred] for (pred, lab) in zip(prediction, label, strict=False) if lab != -100]
         for prediction, label in zip(predictions, labels, strict=False)
@@ -385,7 +379,7 @@ def compute_metrics(eval_pred):
             "accuracy": results["overall_accuracy"],
         }
     else:
-        # Flatten for sklearn metrics (token-level, not entity-level)
+        # 展平后计算 sklearn 指标；这是 token 级而非实体级指标
         flat_preds = [tag for seq in true_predictions for tag in seq]
         flat_labels = [tag for seq in true_labels for tag in seq]
         return {
@@ -399,22 +393,22 @@ def compute_metrics(eval_pred):
 
 
 # %%
-# Training arguments - save checkpoints under chapter output directory
+# 训练参数；将 checkpoint 保存到本章输出目录
 chapter_dir = get_chapter_dir(10)
 output_dir = chapter_dir / "output" / "financial_ner"
 output_dir.mkdir(parents=True, exist_ok=True)
 
-# Build training arguments dict with version-compatible parameter names
-# transformers 4.36+ uses eval_strategy, older versions use evaluation_strategy
+# 使用兼容不同版本的参数名构造训练参数字典
+# transformers 4.36+ 使用 eval_strategy，旧版本使用 evaluation_strategy
 import inspect
 
-eval_strat_key = "eval_strategy"  # Default to newer API
+eval_strat_key = "eval_strategy"  # 默认使用新版 API
 try:
     sig = inspect.signature(TrainingArguments)
     if "evaluation_strategy" in sig.parameters and "eval_strategy" not in sig.parameters:
         eval_strat_key = "evaluation_strategy"
 except Exception:
-    pass  # Use defaults
+    pass  # 使用默认值
 
 training_kwargs = {
     "output_dir": str(output_dir),
@@ -433,7 +427,7 @@ training_kwargs = {
 
 training_args = TrainingArguments(**training_kwargs)
 
-# Trainer
+# 训练器
 trainer = Trainer(
     model=model,
     args=training_args,
@@ -445,11 +439,11 @@ trainer = Trainer(
 )
 
 # %%
-# Train
+# 训练
 print("Training NER model...")
 trainer.train()
 
-# Evaluate
+# 评估
 results = trainer.evaluate()
 print("\nTest Results:")
 print(f"  Precision: {results['eval_precision']:.3f}")
@@ -457,15 +451,15 @@ print(f"  Recall: {results['eval_recall']:.3f}")
 print(f"  F1: {results['eval_f1']:.3f}")
 
 # %% [markdown]
-# ## Entity Extraction Examples
+# ## 实体提取示例
 #
-# Let's see the model in action on sample financial sentences.
+# 在金融样本句子上运行模型。
 
 
 # %%
 def extract_entities(text: str) -> list[tuple[str, str]]:
-    """Extract named entities from text using the fine-tuned model."""
-    # Tokenize
+    """使用 fine-tuned 模型从文本中提取命名实体。"""
+    # 分词
     inputs = tokenizer(
         text,
         return_tensors="pt",
@@ -473,11 +467,11 @@ def extract_entities(text: str) -> list[tuple[str, str]]:
         max_length=128,
     )
 
-    # Move inputs to same device as model
+    # 将输入移动到模型所在设备
     model_device = next(model.parameters()).device
     inputs = {k: v.to(model_device) for k, v in inputs.items()}
 
-    # Predict
+    # 预测
     model.eval()
     with torch.no_grad():
         outputs = model(**inputs)
@@ -485,44 +479,44 @@ def extract_entities(text: str) -> list[tuple[str, str]]:
     predictions = torch.argmax(outputs.logits, dim=2)
     tokens = tokenizer.convert_ids_to_tokens(inputs["input_ids"][0])
 
-    # Get special tokens to filter out
+    # 获取需要过滤的特殊 token
     special_tokens = set(tokenizer.all_special_tokens)
 
-    # Extract entities
+    # 提取实体
     entities = []
     current_entity = []
     current_type = None
 
     for token, pred in zip(tokens, predictions[0], strict=False):
-        # Skip special tokens like [CLS], [SEP], [PAD]
+        # 跳过 [CLS]、[SEP]、[PAD] 等特殊 token
         if token in special_tokens:
             continue
 
         label = id2label[pred.item()]
 
         if label.startswith("B-"):
-            # Save previous entity if exists
+            # 如存在上一实体，则先保存
             if current_entity:
                 entity_text = tokenizer.convert_tokens_to_string(current_entity)
                 entities.append((entity_text.strip(), current_type))
 
-            # Start new entity
+            # 开始新实体
             current_entity = [token]
             current_type = label[2:]
 
         elif label.startswith("I-") and current_type == label[2:]:
-            # Continue current entity
+            # 继续当前实体
             current_entity.append(token)
 
         else:
-            # End entity
+            # 结束当前实体
             if current_entity:
                 entity_text = tokenizer.convert_tokens_to_string(current_entity)
                 entities.append((entity_text.strip(), current_type))
                 current_entity = []
                 current_type = None
 
-    # Don't forget the last entity
+    # 保存最后一个实体
     if current_entity:
         entity_text = tokenizer.convert_tokens_to_string(current_entity)
         entities.append((entity_text.strip(), current_type))
@@ -530,7 +524,7 @@ def extract_entities(text: str) -> list[tuple[str, str]]:
     return entities
 
 
-# Test sentences
+# 测试句子
 test_sentences = [
     "Apple Inc. reported quarterly revenue of $94.8 billion in January 2024.",
     "Goldman Sachs CEO David Solomon announced a 15% increase in dividends.",
@@ -552,13 +546,13 @@ for sentence in test_sentences:
         print("  (No entities detected)")
 
 # %%
-# Entity distribution visualization
+# 实体分布可视化
 
-# Get predictions on test set
+# 获取测试集预测
 predictions = trainer.predict(tokenized_dataset["test"])
 pred_labels = np.argmax(predictions.predictions, axis=2)
 
-# Count entity types (excluding O and -100)
+# 统计实体类型，不含 O 与 -100
 entity_counts = Counter()
 for pred_seq, label_seq in zip(pred_labels, predictions.label_ids, strict=False):
     for p, l in zip(pred_seq, label_seq, strict=False):
@@ -589,16 +583,16 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# ## Downstream Feature Engineering: From Entities to ML Features
+# ## 下游特征工程：从实体到机器学习特征
 #
-# NER output is only useful if we convert it to structured features for ML models.
-# This section demonstrates how to create quantitative features from entity extractions.
+# 只有将 NER 输出转换为机器学习模型可用的结构化特征，实体提取才有实际价值。本节演示
+# 如何根据提取出的实体构造量化特征。
 
 # %%
 # ============================================================================
-# DOWNSTREAM FEATURE EXAMPLE: Entity Counts as Features
+# 下游特征示例：将实体计数作为特征
 # ============================================================================
-# This bridges NER to feature engineering for ML models.
+# 将 NER 输出接入机器学习特征工程
 
 print("\n" + "=" * 70)
 print("DOWNSTREAM FEATURE ENGINEERING")
@@ -607,23 +601,23 @@ print("=" * 70)
 
 def extract_entity_features(text: str) -> dict:
     """
-    Extract NER-based features from text for ML modeling.
+    从文本中提取基于 NER 的特征，供机器学习建模使用。
 
-    Returns:
-        Dictionary of features derived from extracted entities.
+    返回：
+        根据已提取实体构造的特征字典。
     """
     entities = extract_entities(text)
 
-    # Initialize feature counts
+    # 初始化特征计数
     features = {
-        "n_org": 0,  # Number of organizations mentioned
-        "n_money": 0,  # Number of monetary values
-        "n_date": 0,  # Number of dates
-        "n_per": 0,  # Number of people
-        "n_percent": 0,  # Number of percentages
-        "n_total_entities": 0,  # Total entity count
-        "has_money": 0,  # Binary: mentions money?
-        "has_multiple_orgs": 0,  # Binary: >1 org mentioned?
+        "n_org": 0,  # 提及的机构数量
+        "n_money": 0,  # 金额数量
+        "n_date": 0,  # 日期数量
+        "n_per": 0,  # 人物数量
+        "n_percent": 0,  # 百分比数量
+        "n_total_entities": 0,  # 实体总数
+        "has_money": 0,  # 二元特征：是否提及金额
+        "has_multiple_orgs": 0,  # 二元特征：是否提及超过一个机构
     }
 
     for _, etype in entities:
@@ -639,14 +633,14 @@ def extract_entity_features(text: str) -> dict:
         elif etype == "PERCENT":
             features["n_percent"] += 1
 
-    # Derived features
+    # 派生特征
     features["has_money"] = 1 if features["n_money"] > 0 else 0
     features["has_multiple_orgs"] = 1 if features["n_org"] > 1 else 0
 
     return features
 
 
-# Demo on sample financial texts
+# 在金融样本文本上演示
 sample_texts = [
     "Apple Inc. reported quarterly revenue of $94.8 billion in January 2024.",
     "Goldman Sachs CEO David Solomon announced a 15% increase in dividends.",
@@ -668,19 +662,17 @@ features_df = pl.DataFrame(feature_records).select(
 features_df
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# 1. **Token classification** extends Transformers from document-level to
-#    word-level predictions, enabling structured extraction from unstructured text.
+# 1. **Token classification** 将 Transformer 从文档级预测扩展到词级预测，从而能够从
+#    非结构化文本中提取结构化信息。
 #
-# 2. **BIO tagging** handles multi-word entities: B-ORG marks the beginning,
-#    I-ORG continues, O marks non-entities.
+# 2. **BIO tagging** 用于处理多词实体：B-ORG 标记起始，I-ORG 标记延续，O 表示非实体。
 #
-# 3. **Subword alignment** is critical: when tokenizers split words, only the
-#    first subword receives the label; others get -100 (ignored in loss).
+# 3. **Subword 对齐十分关键**：tokenizer 拆词后，只有第一个 subword 获得标签，其余位置
+#    使用 -100，在 loss 中被忽略。
 #
-# 4. Financial NER enables **automated extraction** of companies, amounts,
-#    dates, and people from earnings calls, filings, and news.
+# 4. 金融 NER 可以从业绩说明会、申报文件和新闻中**自动提取**公司、金额、日期与人物。
 #
-# 5. **Entity counts as features**: The number and types of entities in a document
-#    create structured features for ML models, complementing sentiment analysis.
+# 5. **将实体计数作为特征**：文档中的实体数量与类型可以构造机器学习结构化特征，
+#    补充情绪分析。

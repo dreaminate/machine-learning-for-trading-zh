@@ -1,82 +1,77 @@
-# Equity Fundamentals: SEC filings + XBRL
+# 股票基本面：SEC 申报与 XBRL
 
-10-K / 10-Q / 8-K filing text and XBRL financial facts from SEC EDGAR.
-All data is public domain (17 C.F.R. § 203.30-1); SEC asks that
-downloaders respect the **10 req/sec** rate limit via a descriptive
-`User-Agent` — downloaders here handle this automatically.
+数据来自 SEC EDGAR，包括 10-K、10-Q、8-K 申报文本和 XBRL 财务事实。根据
+17 C.F.R. § 203.30-1，这些数据属于公有领域。SEC 要求下载程序使用说明身份的
+`User-Agent`，并遵守每秒 10 次请求的限制；本仓库的下载脚本已内置相应控制。
 
-13F institutional holdings and Form 4 insider transactions (also SEC
-regulatory filings) live under `../positioning/` — they capture
-positioning rather than firm fundamentals, so they have their own home.
+13F 机构持仓和 Form 4 内部人交易位于 `../positioning/`。两者反映持仓与内部人活动，
+不属于公司基本面，因此单独存放。
 
-## License / Cost
+## 许可与成本
 
-- **License**: public domain; redistribution permitted. Cite SEC EDGAR
-  as the source (https://www.sec.gov/os/accessing-edgar-data).
-- **Disk**: ~240 MB for a full pull (SP500 10-Q MD&A ~190 MB; SP100 10-K
-  full text ~40 MB; 8-K ~1-5 MB per ticker; XBRL fundamentals ~5 MB).
-- **Runtime**: dominated by SEC's 10 req/sec cap. SP500 10-Q MD&A for
-  2017-2021 runs ~4-5 hours.
+- **许可**：数据属于公有领域，可再分发；使用时应注明 SEC EDGAR 为来源（https://www.sec.gov/os/accessing-edgar-data）。
+- **磁盘占用**：完整下载约 240 MB，其中 SP500 10-Q MD&A 约 190 MB、SP100 10-K 全文约 40 MB、每个 ticker 的 8-K 约 1-5 MB、XBRL 基本面约 5 MB。
+- **运行时间**：主要受 SEC 每秒 10 次请求的限制。下载 2017-2021 年 SP500 10-Q MD&A 约需 4-5 小时。
 
-## Datasets
+## 数据集
 
-| Form | Universe | Script | Loader(s) |
+| 表格 | 标的池 | 下载脚本 | Loader |
 | --- | --- | --- | --- |
-| 10-K (annual) | S&P 100 | `filings_download.py --form 10-K --universe sp100` | `load_sec_filings(form_type="10-K")`, `resolve_sec_filings_dir` |
-| 10-Q (quarterly MD&A) | S&P 500 | `filings_download.py --form 10-Q --universe sp500` | `load_sp500_10q_mda`, `load_sec_filings(form_type="10-Q", universe="sp500")` |
-| 8-K (event) | S&P 100 | `filings_download.py --form 8-K --universe sp100` | `load_sec_filings(form_type="8-K")` |
-| XBRL fundamentals | 20 large-cap US equities (default) | `xbrl_download.py` | `load_sec_xbrl_fundamentals` |
+| 10-K（年报） | S&P 100 | `filings_download.py --form 10-K --universe sp100` | `load_sec_filings(form_type="10-K")`, `resolve_sec_filings_dir` |
+| 10-Q（季度 MD&A） | S&P 500 | `filings_download.py --form 10-Q --universe sp500` | `load_sp500_10q_mda`, `load_sec_filings(form_type="10-Q", universe="sp500")` |
+| 8-K（事件申报） | S&P 100 | `filings_download.py --form 8-K --universe sp100` | `load_sec_filings(form_type="8-K")` |
+| XBRL 基本面 | 默认 20 只美国大盘股 | `xbrl_download.py` | `load_sec_xbrl_fundamentals` |
 
-## Download Commands
+## 下载命令
 
 ```bash
-# S&P 500 10-Q MD&A (~4-5 hours, rate-limited; writes 190 MB parquet)
+# S&P 500 10-Q MD&A（约 4-5 小时，受限流影响；写入约 190 MB parquet）
 uv run python data/equities/fundamentals/filings_download.py --form 10-Q --universe sp500 --years 2017-2021
 
-# S&P 100 10-K full text (~1 hour for 2020-2025; writes ~40 MB)
+# S&P 100 10-K 全文（2020-2025 年约需 1 小时；写入约 40 MB）
 uv run python data/equities/fundamentals/filings_download.py --form 10-K --universe sp100 --years 2020-2025
 
-# S&P 100 8-K (event filings, lighter)
+# S&P 100 8-K 事件申报，下载量较小
 uv run python data/equities/fundamentals/filings_download.py --form 8-K --universe sp100 --years 2024-2025
 
-# Smoke tests
+# 小样本连通性检查
 uv run python data/equities/fundamentals/filings_download.py --form 10-Q --universe sp500 --sample 20
 uv run python data/equities/fundamentals/filings_download.py --form 10-K --universe sp100 --sample 5
 
-# XBRL fundamentals (20 large-cap CIKs × 2022-2024, ~2-3 min)
+# XBRL 基本面（20 个大盘股 CIK × 2022-2024 年，约 2-3 分钟）
 uv run python data/equities/fundamentals/xbrl_download.py
 uv run python data/equities/fundamentals/xbrl_download.py --years 2020,2021,2022,2023,2024 \
     --concepts Assets,Revenues,NetIncomeLoss
 uv run python data/equities/fundamentals/xbrl_download.py --ciks 320193
 ```
 
-`filings_download.py` supports `--resume` for interrupted runs.
+`filings_download.py` 支持 `--resume`，可恢复中断运行。
 
-## Directory Layout
+## 目录布局
 
-Form-first: every dataset lives under `fundamentals/{form}/`.
+目录按申报表格组织，每个数据集位于 `fundamentals/{form}/` 下。
 
 ```
 $ML4T_DATA_PATH/equities/fundamentals/
 ├── 10k/
 │   └── sp100/
-│       ├── {TICKER}/{YEAR}.parquet          # Per-filing text
+│       ├── {TICKER}/{YEAR}.parquet          # 单份申报文本
 │       └── reference/
-│           └── all_10k_filings.parquet      # Aggregate for fast bulk loading
+│           └── all_10k_filings.parquet      # 汇总文件，便于批量加载
 ├── 10q/
 │   └── sp500/
-│       └── mda.parquet                      # 10-Q MD&A aggregate (all tickers)
+│       └── mda.parquet                      # 全部 ticker 的 10-Q MD&A 汇总文件
 ├── 8k/
 │   └── sp100/
 │       ├── {TICKER}/{YEAR}.parquet
 │       └── reference/
 │           └── all_8k_filings.parquet
 └── xbrl/
-    ├── fundamentals.parquet                 # CIK × quarter × concept panel
-    └── filing_dates/CIK{cik}.parquet        # Per-CIK accession → filing_date cache
+    ├── fundamentals.parquet                 # CIK × 季度 × concept 面板
+    └── filing_dates/CIK{cik}.parquet        # 每个 CIK 的 accession 到 filing_date 缓存
 ```
 
-## Loading
+## 加载
 
 ```python
 from data import (
@@ -85,28 +80,27 @@ from data import (
     load_sec_xbrl_fundamentals,
 )
 
-# Aggregate 10-K full text for S&P 100
+# S&P 100 的 10-K 全文汇总数据
 tenk = load_sec_filings(form_type="10-K", universe="sp100",
                         symbols=["AAPL", "MSFT"], start_date="2022-01-01")
 
-# 10-Q MD&A for S&P 500
+# S&P 500 的 10-Q MD&A
 mda = load_sp500_10q_mda(symbols=["AAPL"], start_date="2020-01-01")
 
-# XBRL fundamentals panel (use announcement_date for PIT backtesting)
+# XBRL 基本面面板；PIT 回测应使用 announcement_date
 fundamentals = load_sec_xbrl_fundamentals(
     symbols=["AAPL", "MSFT"], years=[2023, 2024],
     concepts=["Assets", "Revenues"],
 )
 ```
 
-If a required artifact is missing, loaders raise `DataNotFoundError` with
-the exact download command needed to produce it.
+如果所需文件缺失，loader 会抛出 `DataNotFoundError`，并给出对应的下载命令。
 
-## Consumers
+## 使用方
 
-- **Ch4 NB 02** — SEC filings explorer (10-K text)
-- **Ch4 NB 04** — XBRL fundamentals + bitemporal (PIT) query patterns
-- **Ch8 NB 04** — Fundamentals + macro cross-sectional features
-- **Ch10 NB 09** — Filing-text signals from 10-Q MD&A
-- **Ch22 NB 01-05, 08** — RAG pipeline over SP100 10-Ks
-- **Ch23** — 8-K extraction, supply chain KG, related RAG benchmarks
+- **第 4 章 NB 02**：SEC 申报探索，包括 10-K 文本；
+- **第 4 章 NB 04**：XBRL 基本面与双时点（PIT）查询；
+- **第 8 章 NB 04**：基本面与宏观横截面特征；
+- **第 10 章 NB 09**：来自 10-Q MD&A 的申报文本信号；
+- **第 22 章 NB 01-05、08**：基于 SP100 10-K 的 RAG 流程；
+- **第 23 章**：8-K 抽取、供应链知识图谱与相关 RAG benchmark。

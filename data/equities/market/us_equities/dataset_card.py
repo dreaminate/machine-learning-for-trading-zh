@@ -1,23 +1,23 @@
 # %% [markdown]
-# # US Equities Dataset
+# # 美国股票数据集
 #
-# Historical US equity data from NASDAQ Data Link (formerly Quandl Wiki Prices).
+# NASDAQ Data Link（原 Quandl Wiki Prices）提供的美国股票历史数据。
 #
-# | Property | Value |
+# | 属性 | 取值 |
 # |----------|-------|
-# | **Provider** | NASDAQ Data Link |
-# | **Asset Class** | US Equities |
-# | **Frequency** | Daily |
-# | **Symbols** | 3,199 |
-# | **Coverage** | 1962-2018 |
-# | **Size** | ~662 MB |
-# | **API Key** | `QUANDL_API_KEY` (free) |
-# | **Loader** | `load_us_equities()` |
+# | **数据提供方** | NASDAQ Data Link |
+# | **资产类别** | 美国股票 |
+# | **频率** | 日频 |
+# | **标的** | 3,199 个 |
+# | **覆盖区间** | 1962-2018 |
+# | **数据大小** | 约 662 MB |
+# | **API Key** | `QUANDL_API_KEY`，免费 |
+# | **加载器** | `load_us_equities()` |
 #
-# **NOTE**: This is a **frozen dataset** ending in 2018. It is not updateable.
+# **说明**：这是截至 2018 年的**冻结数据集**，无法更新。
 
 # %%
-"""US Equities - download, explore, and update workflow."""
+"""美国股票数据的下载、探索与更新流程。"""
 
 import json
 import os
@@ -26,21 +26,21 @@ from pathlib import Path
 import polars as pl
 from dotenv import load_dotenv
 
-# Load environment variables
+# 加载环境变量
 load_dotenv()
 
 # %% [markdown]
-# ## 1. Configuration
+# ## 1. 配置
 #
-# US Equities is a **frozen dataset** from NASDAQ Data Link (formerly Quandl Wiki Prices).
-# No local configuration file - the dataset is downloaded as-is.
+# 美国股票数据是 NASDAQ Data Link（原 Quandl Wiki Prices）提供的**冻结数据集**，
+# 不使用本地配置文件，按原始版本直接下载。
 #
-# ### Dataset Characteristics
+# ### 数据集特征
 #
-# - **Survivorship-bias free**: Includes delisted companies
-# - **Coverage**: 1962-01-02 to 2018-03-27 (frozen)
-# - **Adjusted prices**: Split and dividend adjusted
-# - **Data quality**: Some gaps for illiquid stocks
+# - **无生存者偏差**：包含已退市公司；
+# - **覆盖区间**：1962-01-02 至 2018-03-27，数据已冻结；
+# - **复权价格**：已对拆股和分红调整；
+# - **数据质量**：部分低流动性股票存在日期缺口。
 
 # %%
 print("=== US Equities Configuration ===")
@@ -51,26 +51,26 @@ print("Frequency: Daily OHLCV")
 print("\nThis dataset is not updateable - frozen at March 2018.")
 
 # %% [markdown]
-# ## 2. API Key Setup
+# ## 2. API Key 配置
 #
-# NASDAQ Data Link requires a free API key.
+# NASDAQ Data Link 需要免费 API key。
 #
-# ### Getting an API Key
+# ### 获取 API Key
 #
-# 1. Go to [NASDAQ Data Link](https://data.nasdaq.com/sign-up)
-# 2. Create a free account
-# 3. Navigate to **Account Settings** → **API Key**
-# 4. Add to your `.env` file in the repository root:
+# 1. 打开 [NASDAQ Data Link](https://data.nasdaq.com/sign-up)；
+# 2. 创建免费账户；
+# 3. 进入 **Account Settings** -> **API Key**；
+# 4. 将 key 写入仓库根目录的 `.env` 文件：
 #
 # ```bash
 # QUANDL_API_KEY=your-api-key-here
 # ```
 #
-# **Note**: The environment variable is `QUANDL_API_KEY` (legacy name) or
-# `NASDAQ_DATA_LINK_API_KEY` (new name). Both are supported.
+# **说明**：环境变量可使用旧名称 `QUANDL_API_KEY` 或新名称
+# `NASDAQ_DATA_LINK_API_KEY`，两者均受支持。
 
 # %%
-# Verify API key is configured
+# 检查 API key 是否已配置
 api_key = os.getenv("QUANDL_API_KEY") or os.getenv("NASDAQ_DATA_LINK_API_KEY")
 if api_key:
     print(f"API Key: {api_key[:8]}... (configured)")
@@ -80,18 +80,18 @@ else:
     print("Add to .env file: QUANDL_API_KEY=your-key-here")
 
 # %% [markdown]
-# ## 3. Download Data
+# ## 3. 下载数据
 #
-# This is a one-time download. The dataset is frozen and won't be updated.
+# 该数据只需下载一次；数据集已冻结，不会继续更新。
 
 
 # %%
 def download_us_equities(dry_run: bool = False, force: bool = False):
-    """Download US Equities dataset from NASDAQ Data Link.
+    """从 NASDAQ Data Link 下载美国股票数据集。
 
-    Args:
-        dry_run: If True, show what would be downloaded without doing it
-        force: If True, re-download even if data exists
+    参数：
+        dry_run: 为 True 时只显示待下载内容，不执行下载。
+        force: 为 True 时即使数据已存在也重新下载。
     """
     from ml4t.data.providers.wiki_prices import WikiPricesProvider
 
@@ -120,7 +120,7 @@ def download_us_equities(dry_run: bool = False, force: bool = False):
         print("  - One-time download (frozen dataset)")
         return
 
-    # Check existing
+    # 检查已有数据
     if output_path.exists() and not force:
         import polars as pl
 
@@ -138,13 +138,13 @@ def download_us_equities(dry_run: bool = False, force: bool = False):
         api_key=api_key,
     )
 
-    # Rename to canonical name if needed
+    # 按需重命名为标准文件名
     if downloaded_path.name != "us_equities.parquet":
         final_path = output_dir / "us_equities.parquet"
         downloaded_path.rename(final_path)
         downloaded_path = final_path
 
-    # Print stats
+    # 输出统计信息
     provider = WikiPricesProvider(parquet_path=downloaded_path)
     stats = provider.get_dataset_stats()
 
@@ -157,27 +157,27 @@ def download_us_equities(dry_run: bool = False, force: bool = False):
 
 
 # %% [markdown]
-# ### Download (One-Time)
+# ### 下载（仅一次）
 
 # %%
-# Uncomment to download
+# 取消下一行注释即可下载
 # download_us_equities()
 
 # %% [markdown]
-# ### Dry Run (Preview)
+# ### Dry Run（预览）
 
 # %%
 download_us_equities(dry_run=True)
 
 # %% [markdown]
-# ## 4. Load and Explore
+# ## 4. 加载与探索
 #
-# Once downloaded, use the loader throughout the book:
+# 下载完成后，全书统一使用以下 loader：
 
 # %%
 from data import load_us_equities
 
-# Load all US equities data
+# 加载全部美国股票数据
 df = load_us_equities()
 
 print(f"Shape: {df.shape}")
@@ -186,18 +186,18 @@ print(f"Date range: {df['timestamp'].min()} to {df['timestamp'].max()}")
 print(f"Memory: {df.estimated_size('mb'):.1f} MB")
 
 # %%
-# Schema
+# 数据结构（Schema）
 df.schema
 
 # %%
-# Preview
+# 预览
 df.head(10)
 
 # %% [markdown]
-# ### Coverage by Year
+# ### 逐年覆盖范围
 
 # %%
-# Active symbols per year
+# 逐年活跃标的数量
 yearly = (
     df.with_columns(pl.col("timestamp").dt.year().alias("year"))
     .group_by("year")
@@ -211,10 +211,10 @@ print("Coverage by year (last 20):")
 yearly.tail(20)
 
 # %% [markdown]
-# ### Top Symbols by Volume
+# ### 按成交量排序的主要标的
 
 # %%
-# Top symbols by average daily volume
+# 按日均成交量筛选主要标的
 top_volume = (
     df.group_by("symbol")
     .agg(
@@ -228,12 +228,12 @@ top_volume = (
 top_volume.head(20)
 
 # %% [markdown]
-# ## 5. Data Profile
+# ## 5. 数据 Profile
 
 # %%
 from utils import ML4T_DATA_PATH
 
-# Check for existing profile
+# 检查已有 profile
 profile_path = ML4T_DATA_PATH / "equities" / "market" / "us_equities" / "us_equities_profile.json"
 
 if profile_path.exists():
@@ -253,92 +253,92 @@ else:
     print("Generate with: python generate_profiles.py --dataset us_equities")
 
 # %% [markdown]
-# ## 6. Loader Options
+# ## 6. Loader 选项
 #
-# The loader supports filtering by symbols and date range:
+# loader 支持按标的和日期区间筛选：
 
 # %%
-# Specific symbols
+# 指定标的
 tech_stocks = load_us_equities(symbols=["AAPL", "MSFT", "GOOGL"])
 print(f"Tech stocks: {tech_stocks.shape}")
 
 # %%
-# Date range
+# 日期区间
 recent = load_us_equities(start_date="2015-01-01")
 print(f"2015 onwards: {recent.shape}")
 
 # %%
-# Combined filters
+# 组合筛选
 filtered = load_us_equities(
     symbols=["AAPL", "MSFT", "AMZN", "GOOGL", "FB"], start_date="2010-01-01", end_date="2018-12-31"
 )
 print(f"5 tech stocks, 2010-2018: {filtered.shape}")
 
 # %% [markdown]
-# ## 7. Documentation
+# ## 7. 参考资料
 #
 # ### NASDAQ Data Link
 # - [NASDAQ Data Link](https://data.nasdaq.com/)
 # - [Wiki Prices Documentation](https://data.nasdaq.com/databases/WIKIP)
 # - [API Documentation](https://docs.data.nasdaq.com/)
 #
-# ### Dataset Columns
+# ### 数据字段
 #
-# | Column | Description |
+# | 字段 | 说明 |
 # |--------|-------------|
-# | `date` | Trading date |
-# | `symbol` | Ticker symbol |
-# | `open` | Opening price (adjusted) |
-# | `high` | High price (adjusted) |
-# | `low` | Low price (adjusted) |
-# | `close` | Closing price (adjusted) |
-# | `volume` | Trading volume |
-# | `adj_open` | Split/dividend adjusted open |
-# | `adj_high` | Split/dividend adjusted high |
-# | `adj_low` | Split/dividend adjusted low |
-# | `adj_close` | Split/dividend adjusted close |
-# | `adj_volume` | Adjusted volume |
-# | `ex_dividend` | Ex-dividend amount |
-# | `split_ratio` | Stock split ratio |
+# | `date` | 交易日期 |
+# | `symbol` | 股票代码 |
+# | `open` | 复权开盘价 |
+# | `high` | 复权最高价 |
+# | `low` | 复权最低价 |
+# | `close` | 复权收盘价 |
+# | `volume` | 成交量 |
+# | `adj_open` | 经拆股/分红调整的开盘价 |
+# | `adj_high` | 经拆股/分红调整的最高价 |
+# | `adj_low` | 经拆股/分红调整的最低价 |
+# | `adj_close` | 经拆股/分红调整的收盘价 |
+# | `adj_volume` | 复权成交量 |
+# | `ex_dividend` | 除息金额 |
+# | `split_ratio` | 股票拆分比例 |
 #
-# ### Data Quality Notes
+# ### 数据质量说明
 #
-# - **Survivorship-bias free**: Includes delisted companies
-# - **Adjusted prices**: Split and dividend adjusted
-# - **Coverage gaps**: Some illiquid stocks have missing days
-# - **End date**: March 27, 2018 (dataset frozen)
+# - **无生存者偏差**：包含已退市公司；
+# - **复权价格**：已对拆股和分红调整；
+# - **覆盖缺口**：部分低流动性股票缺少若干交易日；
+# - **结束日期**：2018 年 3 月 27 日，数据集已冻结。
 
 # %% [markdown]
-# ## 8. Updating Data
+# ## 8. 更新数据
 #
-# **This dataset is NOT updateable.**
+# **该数据集无法更新。**
 #
-# The Wiki Prices dataset was frozen in March 2018 when Quandl discontinued
-# free maintenance. The data cannot be extended beyond 2018-03-27.
+# Quandl 停止免费维护后，Wiki Prices 数据集于 2018 年 3 月冻结，无法延伸到
+# 2018-03-27 之后。
 #
-# ### Alternatives for Recent Data
+# ### 近期数据替代来源
 #
-# For US equity data after 2018, consider:
+# 如需 2018 年后的美国股票数据，可考虑：
 #
-# | Provider | Coverage | Cost |
+# | 数据提供方 | 覆盖区间 | 费用 |
 # |----------|----------|------|
-# | AlgoSeek | 2017-2021 | Licensed |
-# | Yahoo Finance | Current | Free |
-# | Polygon.io | Current | Paid |
-# | Tiingo | Current | Freemium |
+# | AlgoSeek | 2017-2021 | 需许可 |
+# | Yahoo Finance | 更新至今 | 免费 |
+# | Polygon.io | 更新至今 | 付费 |
+# | Tiingo | 更新至今 | Freemium |
 #
-# See `09_algoseek_licensed.py` for AlgoSeek S&P 500 daily data.
+# AlgoSeek S&P 500 日频数据参见 `09_algoseek_licensed.py`。
 
 # %% [markdown]
-# ## Summary
+# ## 小结
 #
-# | Item | Value |
+# | 项目 | 取值 |
 # |------|-------|
-# | Symbols | 3,199 US companies |
-# | Frequency | Daily OHLCV |
-# | Coverage | 1962-2018 (frozen) |
-# | Provider | NASDAQ Data Link (free API key) |
-# | Loader | `load_us_equities(symbols, start_date, end_date)` |
+# | 标的 | 3,199 家美国公司 |
+# | 频率 | 日频 OHLCV |
+# | 覆盖区间 | 1962-2018，已冻结 |
+# | 数据提供方 | NASDAQ Data Link，免费 API key |
+# | 加载器 | `load_us_equities(symbols, start_date, end_date)` |
 #
-# **Primary use**: Historical backtests, ML training on pre-2019 data.
-# **Limitation**: Frozen dataset - ends March 2018.
+# **主要用途**：历史回测，以及使用 2019 年前数据训练 ML 模型。
+# **限制**：数据集已冻结，截至 2018 年 3 月。

@@ -1,35 +1,35 @@
 #!/usr/bin/env python3
 """
-Download Futures Data from Databento
+从 Databento 下载期货数据
 
-Config-driven, idempotent download of CME futures continuous contracts.
+基于配置、可重复执行的 CME 连续期货合约下载流程。
 
-Features:
-- Reads configuration from config/cme_futures.yaml
-- Hive-partitioned storage by product/year for easy incremental updates
-- Automatic detection of existing data to avoid re-downloading
-- Support for extending data (readers can add years later)
+功能：
+- 从 ``config/cme_futures.yaml`` 读取配置；
+- 按 product/year 使用 Hive 分区存储，便于后续扩展；
+- 自动识别已有数据，避免重复下载；
+- 支持追加年份以延长覆盖区间。
 
-Usage:
-    # Estimate cost only (no download)
+用法：
+    # 仅估算费用，不下载
     python cme_futures.py --estimate
 
-    # Download all products from config (idempotent)
+    # 下载配置中的全部品种，可重复执行
     python cme_futures.py
 
-    # Download specific products
+    # 下载指定品种
     python cme_futures.py --product ES --product NQ
 
-    # Download extension products (crypto, etc.)
+    # 下载扩展品种，例如 crypto
     python cme_futures.py --extension
 
-    # Dry run (show what would be downloaded)
+    # Dry run，只显示待下载内容
     python cme_futures.py --dry-run
 
-    # Force re-download specific years
+    # 强制重新下载指定年份
     python cme_futures.py --product ES --year 2024 --force
 
-Author: ML4T Third Edition
+作者：ML4T 第三版
 """
 
 from __future__ import annotations
@@ -52,13 +52,13 @@ from utils.downloading import (
 )
 
 # ============================================================================
-# Configuration
+# 配置
 # ============================================================================
 
 
 @dataclass
 class FuturesConfig:
-    """Futures download configuration from YAML."""
+    """从 YAML 加载的期货下载配置。"""
 
     dataset: str
     schema: str
@@ -71,7 +71,7 @@ class FuturesConfig:
 
     @classmethod
     def load(cls, config_path: Path) -> FuturesConfig:
-        """Load configuration from YAML file."""
+        """从 YAML 文件加载配置。"""
         with open(config_path) as f:
             data = yaml.safe_load(f)
 
@@ -87,7 +87,7 @@ class FuturesConfig:
         )
 
     def get_product_start(self, product: str) -> str:
-        """Get start date for a product (from config or default)."""
+        """返回品种起始日期，优先使用配置，否则使用默认值。"""
         if product in self.products:
             return self.products[product].get("start", self.default_start)
         if product in self.extension_products:
@@ -95,7 +95,7 @@ class FuturesConfig:
         return self.default_start
 
     def get_all_products(self, include_extension: bool = False) -> list[str]:
-        """Get list of products to download."""
+        """返回待下载品种列表。"""
         products = list(self.products.keys())
         if include_extension:
             products.extend(self.extension_products.keys())
@@ -103,27 +103,27 @@ class FuturesConfig:
 
 
 def get_config_path() -> Path:
-    """Get path to config file."""
+    """返回配置文件路径。"""
     return Path(__file__).parent / "config.yaml"
 
 
 # ============================================================================
-# Hive Partition Helpers
+# Hive 分区辅助函数
 # ============================================================================
 
 
 def get_hive_base_path(data_dir: Path) -> Path:
-    """Get base path for Hive-partitioned futures data."""
+    """返回 Hive 分区期货数据的基础路径。"""
     return data_dir / "futures" / "market" / "continuous" / "hourly"
 
 
 def get_partition_path(data_dir: Path, product: str, year: int) -> Path:
-    """Get path to a specific partition."""
+    """返回指定分区路径。"""
     return get_hive_base_path(data_dir) / f"product={product}" / f"year={year}" / "data.parquet"
 
 
 def list_existing_years(data_dir: Path, product: str) -> list[int]:
-    """List years with existing data for a product."""
+    """列出指定品种已有数据的年份。"""
     product_dir = get_hive_base_path(data_dir) / f"product={product}"
     if not product_dir.exists():
         return []
@@ -133,7 +133,7 @@ def list_existing_years(data_dir: Path, product: str) -> list[int]:
         if year_dir.is_dir() and year_dir.name.startswith("year="):
             try:
                 year = int(year_dir.name.split("=")[1])
-                # Verify data file exists
+                # 检查数据文件是否存在
                 if (year_dir / "data.parquet").exists():
                     years.append(year)
             except ValueError:
@@ -146,10 +146,10 @@ def get_year_coverage(
     data_dir: Path, product: str, year: int
 ) -> tuple[datetime | None, datetime | None, int]:
     """
-    Get date range and row count for a specific year partition.
+    返回指定年份分区的日期区间与记录数。
 
-    Returns:
-        (min_date, max_date, row_count) or (None, None, 0) if not exists
+    返回：
+        ``(min_date, max_date, row_count)``；分区不存在时返回 ``(None, None, 0)``。
     """
     partition_path = get_partition_path(data_dir, product, year)
     if not partition_path.exists():
@@ -175,25 +175,25 @@ def get_year_coverage(
 
 
 # ============================================================================
-# Coverage Analysis
+# 覆盖范围分析
 # ============================================================================
 
 
 @dataclass
 class YearStatus:
-    """Status of a single year partition."""
+    """单个年份分区的状态。"""
 
     year: int
     exists: bool
     rows: int
     min_date: datetime | None
     max_date: datetime | None
-    complete: bool  # Has data through end of year (or end_date if current year)
+    complete: bool  # 数据已覆盖至年末；当年则覆盖至 end_date
 
 
 @dataclass
 class ProductCoverage:
-    """Coverage status for a product."""
+    """单个品种的覆盖状态。"""
 
     product: str
     config_start: str
@@ -208,7 +208,7 @@ def analyze_product_coverage(
     config: FuturesConfig,
     end_date: str,
 ) -> ProductCoverage:
-    """Analyze coverage for a single product."""
+    """分析单个品种的数据覆盖范围。"""
     start_date = config.get_product_start(product)
     start_year = int(start_date[:4])
     end_year = int(end_date[:4])
@@ -220,7 +220,7 @@ def analyze_product_coverage(
         min_date, max_date, rows = get_year_coverage(data_dir, product, year)
 
         if rows == 0:
-            # No data for this year
+            # 该年份无数据
             years[year] = YearStatus(
                 year=year,
                 exists=False,
@@ -231,16 +231,15 @@ def analyze_product_coverage(
             )
             years_to_download.append(year)
         else:
-            # Check if year is complete
-            # For past years: data within 5 days of Dec 31 is considered complete
-            # (accounts for holidays, weekends, and exchange closures)
-            # For current/end year: check against end_date with same tolerance
+            # 检查年份是否完整。历史年份若数据结束日在 12 月 31 日前后 5 天内，
+            # 即视为完整，以容纳节假日、周末与交易所休市；当前或结束年份相对于
+            # end_date 使用相同容差。
             if year == end_year:
                 year_end = datetime.strptime(end_date, "%Y-%m-%d")
             else:
                 year_end = datetime(year, 12, 31)
 
-            # Allow 5 day tolerance for completeness (handles Dec 31 holidays, etc.)
+            # 完整性判断允许 5 天容差，以处理 12 月 31 日节假日等情况
             complete = (
                 max_date is not None and max_date.date() >= (year_end - timedelta(days=5)).date()
             )
@@ -267,7 +266,7 @@ def analyze_product_coverage(
 
 
 # ============================================================================
-# Cost Estimation
+# 费用估算
 # ============================================================================
 
 
@@ -277,10 +276,10 @@ def estimate_cost(
     years_by_product: dict[str, list[int]],
 ) -> float:
     """
-    Estimate download cost using Databento API.
+    使用 Databento API 估算下载费用。
 
-    Returns:
-        Estimated cost in USD
+    返回：
+        以 USD 计的费用估算。
     """
     try:
         import databento as db
@@ -290,21 +289,21 @@ def estimate_cost(
         print(f"Warning: Could not initialize Databento client: {e}")
         return 0.0
 
-    # Build symbols and date ranges
+    # 构建 symbol 与日期区间
     total_cost = 0.0
 
     for product, years in years_by_product.items():
         if not years:
             continue
 
-        # Build symbols for this product
+        # 为当前品种构建 symbol
         symbols = [f"{product}.{config.roll_type}.{pos}" for pos in config.tenors]
 
         for year in years:
             start = f"{year}-01-01"
             end = f"{year}-12-31"
 
-            # Adjust start for products with later availability
+            # 对较晚上线的品种调整起始日期
             product_start = config.get_product_start(product)
             if product_start > start:
                 start = product_start
@@ -326,7 +325,7 @@ def estimate_cost(
 
 
 # ============================================================================
-# Download Functions
+# 下载函数
 # ============================================================================
 
 
@@ -337,12 +336,12 @@ def download_full_product(
     dry_run: bool = False,
 ) -> tuple[int, str]:
     """
-    Download FULL date range for a product in ONE API call, then partition to Hive format.
+    通过一次 API 调用下载单个品种的完整日期区间，再转换为 Hive 分区格式。
 
-    This is ~15x more efficient than year-by-year downloads due to reduced API overhead.
+    由于减少 API 开销，该方式的效率约为逐年下载的 15 倍。
 
-    Returns:
-        (rows_downloaded, status_message)
+    返回：
+        ``(rows_downloaded, status_message)``。
     """
     import databento as db
 
@@ -352,7 +351,7 @@ def download_full_product(
     if dry_run:
         return 0, f"[DRY RUN] Would download {product}: {start_date} to {end_date}"
 
-    # Build symbols for continuous contracts
+    # 构建连续合约 symbol
     symbols = [f"{product}.{config.roll_type}.{pos}" for pos in config.tenors]
 
     try:
@@ -368,7 +367,7 @@ def download_full_product(
             stype_in="continuous",
         )
 
-        # Fix databento 0.72.0 symbology bug, then convert via parquet
+        # 修补 databento 0.72.0 symbology 问题，再通过 parquet 转换
         patch_databento_symbology()
         import tempfile
 
@@ -381,19 +380,19 @@ def download_full_product(
         if df_pl.height == 0:
             return 0, f"No data returned for {product}"
 
-        # Databento returns ts_event — rename to canonical timestamp
+        # Databento 返回 ts_event，将其重命名为标准 timestamp
         if "ts_event" in df_pl.columns:
             df_pl = df_pl.rename({"ts_event": "timestamp"})
 
-        # Resolve the symbol column (databento uses 'asset' or 'symbol' depending on path)
+        # 解析 symbol 字段；databento 会因调用路径不同使用 asset 或 symbol
         sym_col = (
             "asset" if "asset" in df_pl.columns else "symbol" if "symbol" in df_pl.columns else None
         )
 
-        # Add product column (clean name, e.g., "GF")
+        # 添加清洁的 product 字段，例如 "GF"
         df_pl = df_pl.with_columns(pl.lit(product).alias("product"))
 
-        # Extract tenor from continuous symbol (e.g., GF.v.0 -> 0)
+        # 从连续合约 symbol 提取 tenor，例如 GF.v.0 转为 0
         if sym_col:
             df_pl = df_pl.with_columns(
                 pl.col(sym_col)
@@ -402,7 +401,7 @@ def download_full_product(
                 .alias("tenor")
             )
 
-        # Select output columns (canonical schema)
+        # 选择标准 schema 输出字段
         keep_cols = [
             "timestamp",
             "open",
@@ -418,19 +417,19 @@ def download_full_product(
         ]
         df_pl = df_pl.select([c for c in keep_cols if c in df_pl.columns])
 
-        # Extract year from timestamp and partition to Hive format
+        # 从 timestamp 提取年份，并转换为 Hive 分区格式
         df_pl = df_pl.with_columns(pl.col("timestamp").dt.year().alias("year"))
 
         total_rows = df_pl.height
         years_written = 0
 
-        # Write to Hive partitions
+        # 写入 Hive 分区
         for year in df_pl["year"].unique().sort().to_list():
             year_data = df_pl.filter(pl.col("year") == year)
             output_path = get_partition_path(data_dir, product, year)
             output_path.parent.mkdir(parents=True, exist_ok=True)
 
-            # Merge with existing if present
+            # 若已有数据存在，则合并
             if output_path.exists():
                 existing = pl.read_parquet(output_path)
                 common_cols = [c for c in year_data.columns if c in existing.columns]
@@ -462,10 +461,10 @@ def download_product_efficient(
     dry_run: bool = False,
 ) -> dict:
     """
-    Download complete product in ONE API call (efficient).
+    通过一次 API 调用高效下载单个品种的完整数据。
 
-    Returns:
-        dict with stats: downloaded, failed, rows, messages
+    返回：
+        包含 downloaded、failed、rows、messages 统计的字典。
     """
     rows, msg = download_full_product(product, config, data_dir, dry_run=dry_run)
 
@@ -488,20 +487,20 @@ def download_parallel(
     dry_run: bool = False,
 ) -> dict:
     """
-    Download multiple products in parallel using efficient full-range downloads.
+    通过完整区间下载方式并行下载多个品种。
 
-    Each product is downloaded in ONE API call (full date range), then partitioned locally.
-    This is ~15x faster than year-by-year downloads.
+    每个品种通过一次 API 调用下载完整日期区间，再在本地分区；速度约为逐年下载的
+    15 倍。
 
-    Args:
-        products_to_download: list of product symbols to download
-        config: FuturesConfig instance
-        data_dir: data directory path
-        workers: number of parallel workers
-        dry_run: if True, don't actually download
+    参数：
+        products_to_download: 待下载品种 symbol 列表。
+        config: FuturesConfig 实例。
+        data_dir: 数据目录路径。
+        workers: 并行 worker 数量。
+        dry_run: 为 True 时不执行实际下载。
 
-    Returns:
-        dict with aggregate stats
+    返回：
+        包含聚合统计的字典。
     """
     total_stats = {"downloaded": 0, "failed": 0, "rows": 0, "products_done": 0}
     total_products = len(products_to_download)
@@ -515,13 +514,13 @@ def download_parallel(
     print()
 
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        # Submit all product downloads using efficient method
+        # 使用高效方法提交全部品种下载任务
         futures = {
             executor.submit(download_product_efficient, product, config, data_dir, dry_run): product
             for product in products_to_download
         }
 
-        # Process results as they complete
+        # 按任务完成顺序处理结果
         for future in as_completed(futures):
             product = futures[future]
             try:
@@ -531,13 +530,13 @@ def download_parallel(
                 total_stats["rows"] += result["rows"]
                 total_stats["products_done"] += 1
 
-                # Print progress
+                # 输出进度
                 print(
                     f"[{total_stats['products_done']}/{total_products}] {product}: "
                     f"{result['rows']:,} rows"
                 )
 
-                # Print individual messages
+                # 输出逐项消息
                 for msg in result["messages"]:
                     print(f"  {msg}")
 
@@ -550,7 +549,7 @@ def download_parallel(
 
 
 # ============================================================================
-# Main
+# 主程序
 # ============================================================================
 
 
@@ -580,7 +579,7 @@ Examples:
         """,
     )
 
-    # Product selection
+    # 品种选择
     parser.add_argument(
         "--product",
         "-p",
@@ -595,7 +594,7 @@ Examples:
         help="Include extension products (crypto, SOFR, etc.)",
     )
 
-    # Year selection
+    # 年份选择
     parser.add_argument(
         "--year",
         "-y",
@@ -605,14 +604,14 @@ Examples:
         help="Specific year(s) to download (can repeat). Default: all needed",
     )
 
-    # Date override
+    # 日期覆盖
     parser.add_argument(
         "--end-date",
         default=None,
         help="Override end date from config (YYYY-MM-DD)",
     )
 
-    # Options
+    # 选项
     parser.add_argument(
         "--estimate",
         "--estimate-only",
@@ -649,7 +648,7 @@ Examples:
 
     args = parser.parse_args()
 
-    # Load configuration
+    # 加载配置
     config_path = args.config or get_config_path()
     if not config_path.exists():
         print(f"ERROR: Config file not found: {config_path}")
@@ -657,16 +656,16 @@ Examples:
 
     config = FuturesConfig.load(config_path)
 
-    # Get data directory
+    # 获取数据目录
     data_dir = resolve_data_dir(None)
 
-    # Determine products to process
+    # 确定待处理品种
     if args.products:
         products = args.products
     else:
         products = config.get_all_products(include_extension=args.extension)
 
-    # Get end date
+    # 获取结束日期
     end_date = args.end_date or config.default_end
 
     print("=" * 70)
@@ -682,7 +681,7 @@ Examples:
     print(f"Date range: (per-product start) to {end_date}")
     print()
 
-    # Analyze coverage for each product
+    # 分析各品种覆盖范围
     print("=" * 70)
     print("COVERAGE ANALYSIS")
     print("=" * 70)
@@ -694,11 +693,11 @@ Examples:
         cov = analyze_product_coverage(data_dir, product, config, end_date)
         coverage_by_product[product] = cov
 
-        # Apply year filter if specified
+        # 按需应用年份筛选
         if args.years:
             years_needed = [y for y in args.years if y in cov.years_to_download or args.force]
         elif args.force:
-            # Force all years in range
+            # 强制处理区间内全部年份
             start_year = int(config.get_product_start(product)[:4])
             end_year = int(end_date[:4])
             years_needed = list(range(start_year, end_year + 1))
@@ -707,7 +706,7 @@ Examples:
 
         years_to_download[product] = years_needed
 
-    # Summary of coverage
+    # 覆盖范围汇总
     total_years_needed = sum(len(years) for years in years_to_download.values())
     products_needing_update = [p for p, years in years_to_download.items() if years]
 
@@ -730,35 +729,35 @@ Examples:
             print("Use --force to re-download anyway.")
             return 0
 
-    # Cost estimation - ALWAYS estimate before any download
+    # 费用估算：任何下载前都必须执行
     print()
     print("Estimating download cost...")
     cost = estimate_cost(config, products, years_to_download)
 
-    # If --estimate flag, show cost and exit
+    # 使用 --estimate 时显示费用并退出
     if args.estimate:
         databento_estimate_only_notice(cost)
         return 0
 
-    # If dry run, just show what would be done
+    # dry run 只显示将执行的操作
     if args.dry_run:
         print(f"\n[DRY RUN] Estimated cost: ${cost:.2f}")
         print("[DRY RUN] Would download the products listed above.")
         return 0
 
-    # Require explicit acknowledgment before paid download
+    # 付费下载前要求显式确认
     if not databento_acknowledge(cost, force=args.force):
         print("Download cancelled.")
         return 0
 
-    # Download
+    # 下载
     print()
     print("=" * 70)
     print("DOWNLOADING")
     print("=" * 70)
 
     if args.parallel > 1:
-        # Efficient parallel download mode (1 API call per product)
+        # 高效并行下载模式，每个品种调用一次 API
         stats = download_parallel(
             products_needing_update,
             config,
@@ -767,7 +766,7 @@ Examples:
             dry_run=args.dry_run,
         )
     else:
-        # Efficient sequential download mode (1 API call per product)
+        # 高效串行下载模式，每个品种调用一次 API
         stats = {"downloaded": 0, "skipped": 0, "failed": 0, "rows": 0}
 
         for product in products_needing_update:
@@ -784,7 +783,7 @@ Examples:
             for msg in result["messages"]:
                 print(f"  {msg}")
 
-    # Summary
+    # 汇总
     print()
     print("=" * 70)
     print("SUMMARY")

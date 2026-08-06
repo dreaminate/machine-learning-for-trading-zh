@@ -1,12 +1,12 @@
-"""ML4T utilities - configuration, paths, styling, and data quality.
+"""ML4T 公共工具：配置、路径、可视化样式与数据质量。
 
-This package provides:
-- Configuration management (utils.config)
-- Path utilities (utils.paths)
-- Visualization styling (utils.style)
-- Data quality checks (utils.data_quality)
+本包提供：
+- 配置管理（utils.config）；
+- 路径工具（utils.paths）；
+- 可视化样式（utils.style）；
+- 数据质量检查（utils.data_quality）。
 
-Usage:
+用法：
     >>> from utils import ML4T_PATH, ML4T_DATA_PATH, DATA_DIR
     >>> from utils.paths import CHAPTERS, get_output_dir
     >>> from utils.style import COLORS
@@ -24,11 +24,11 @@ from utils.config import (
     REPO_ROOT,
 )
 
-# Backward compatibility alias
+# 向后兼容别名
 DATA_DIR = ML4T_DATA_PATH
 
-# Plotly: include PNG in cell output so GitHub can render .ipynb figures.
-# Override with PLOTLY_RENDERER env var (e.g. "json" for headless CI).
+# Plotly：在 cell output 中同时写入 PNG，使 GitHub 能渲染 .ipynb 图形。
+# 可用 PLOTLY_RENDERER 环境变量覆盖，例如 headless CI 使用 "json"。
 try:
     import os as _os
 
@@ -40,13 +40,13 @@ except ImportError:
     pass
 
 __all__ = [
-    # Core configuration
+    # 核心配置
     "ML4T_PATH",
     "ML4T_DATA_PATH",
-    "DATA_DIR",  # Backward compatibility
+    "DATA_DIR",  # 向后兼容
     "CASE_STUDIES_DIR",
     "REPO_ROOT",
-    # API keys
+    # API key
     "DATABENTO_API_KEY",
     "OANDA_API_KEY",
     "ALPACA_API_KEY",

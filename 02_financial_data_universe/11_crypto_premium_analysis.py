@@ -15,34 +15,33 @@
 # ---
 
 # %% [markdown]
-# # Crypto Premium Index: Funding Rate Arbitrage Data
+# # 加密资产 Premium Index：资金费率套利数据
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
-# Explore the Binance perpetual-futures premium index — the per-period deviation between
-# perpetual and spot prices that determines the funding rate paid every 8 hours. The
-# notebook profiles 19 USDT-margined perpetuals from 2020-01 to 2025-12 and turns the
-# raw premium series into estimated funding APY for the funding-arbitrage case study.
+# ## 研究目的
+# 分析 Binance 永续合约 Premium Index，即决定每 8 小时资金费率的永续合约与现货价格偏离。
+# 本 notebook 分析 2020 年 1 月至 2025 年 12 月的 19 个 USDT 保证金永续合约，并将原始
+# Premium 序列转换为估算资金费率 APY，供资金费率套利案例使用。
 #
-# ## Learning Objectives
-# - Load the 8-hour premium-index panel and read its schema.
-# - Characterize the distribution and time-series behavior of BTC premium.
-# - Compare premium volatility across majors and altcoins.
-# - Translate premium into Binance's clamped funding rate and an annualized return.
+# ## 学习目标
+# - 读取 8 小时 Premium Index 面板并理解其 schema。
+# - 刻画 BTC Premium 的分布与时间序列特征。
+# - 比较主流币与 altcoin 的 Premium 波动率。
+# - 将 Premium 转换为 Binance 带上下限的资金费率及其年化收益率。
 #
-# ## Book reference
-# Chapter 2, §2.2 (asset-class market data — crypto datasets). The funding-arbitrage
-# case study built on this dataset lives in `case_studies/crypto_perps_funding/`.
+# ## 对应章节
+# 第 2 章 §2.2“各资产类别的市场数据版图”中的加密资产数据。基于该数据的资金费率套利
+# 案例位于 `case_studies/crypto_perps_funding/`。
 #
-# ## Prerequisites
-# - Crypto perpetual + premium parquet files materialized under `ML4T_DATA_PATH`.
-# - Loader `data.load_crypto_premium`.
+# ## 前置条件
+# - `ML4T_DATA_PATH` 下已有加密永续合约与 Premium Parquet 文件。
+# - 可使用 loader `data.load_crypto_premium`。
 #
 # ---
 
 # %%
-"""Crypto Premium Index — Funding rate arbitrage data exploration."""
+"""加密资产 Premium Index：资金费率套利数据分析。"""
 
 import numpy as np
 import plotly.express as px
@@ -53,36 +52,36 @@ from plotly.subplots import make_subplots
 from data import load_crypto_premium
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产环境默认值；CI 中由 Papermill 注入覆盖值
 
 # %% [markdown]
 # ---
 #
-# ## Section 1: Understanding the Premium Index
+# ## 第 1 节：理解 Premium Index
 #
-# ### What is the Premium Index?
+# ### Premium Index 的定义
 #
-# The **Premium Index** measures the deviation between perpetual futures prices and spot prices:
+# **Premium Index** 衡量永续合约价格相对现货价格的偏离：
 #
 # $$\text{Premium Index} = \frac{\text{Perpetual Price} - \text{Spot Price}}{\text{Spot Price}}$$
 #
-# ### Key Properties:
+# ### 主要性质
 #
-# 1. **Positive Premium**: Perpetual > Spot → Longs pay Shorts (bullish sentiment)
-# 2. **Negative Premium**: Perpetual < Spot → Shorts pay Longs (bearish sentiment)
-# 3. **Funding Rate**: Derived from premium index, paid every 8 hours on Binance
+# 1. **Premium 为正**：永续合约 > 现货，多头向空头支付资金费率，通常反映偏多情绪；
+# 2. **Premium 为负**：永续合约 < 现货，空头向多头支付资金费率，通常反映偏空情绪；
+# 3. **资金费率**：根据 Premium Index 推导，Binance 每 8 小时结算一次。
 #
-# ### Arbitrage Opportunity
+# ### 套利机会
 #
-# When premium is significantly positive:
-# - **Long Spot** + **Short Perpetual** = Collect funding payments
-# - Market-neutral position captures the funding rate
+# Premium 显著为正时：
+# - **做多现货** + **做空永续合约** = 收取资金费；
+# - 使用市场中性头寸获取资金费率收益。
 #
-# When premium is significantly negative:
-# - **Short Spot** + **Long Perpetual** = Collect funding payments
+# Premium 显著为负时：
+# - **做空现货** + **做多永续合约** = 收取资金费。
 
 # %%
-# Load the combined premium index data
+# 读取合并后的 Premium Index 数据
 premium_df = load_crypto_premium(frequency="8h")
 
 print(f"Total rows: {len(premium_df):,}")
@@ -92,7 +91,7 @@ for col, dtype in premium_df.schema.items():
     print(f"  {col}: {dtype}")
 
 # %%
-# Overview by asset
+# 按资产汇总概览
 symbol_stats = (
     premium_df.group_by("symbol")
     .agg(
@@ -110,7 +109,7 @@ symbol_stats = (
 symbol_stats
 
 # %%
-# Sample data - BTC premium index
+# BTC Premium Index 样本
 btc_premium = premium_df.filter(pl.col("symbol") == "BTCUSDT").sort("timestamp")
 
 print(f"BTC Premium Index: {len(btc_premium):,} 8h observations")
@@ -121,18 +120,18 @@ btc_premium.head(10)
 # %% [markdown]
 # ---
 #
-# ## Section 2: Premium Index Distribution
+# ## 第 2 节：Premium Index 分布
 #
-# Understanding the distribution of premium values is crucial for:
-# 1. Setting entry/exit thresholds for arbitrage
-# 2. Risk management (tail events)
-# 3. Comparing opportunities across assets
+# 理解 Premium 分布是以下工作的基础：
+# 1. 设定套利入场与退出阈值；
+# 2. 管理尾部事件风险；
+# 3. 比较不同资产的机会。
 
 # %%
-# BTC Premium distribution
+# BTC Premium 分布
 btc_close = btc_premium["premium_index_close"].to_numpy()
 
-# Convert to basis points for readability
+# 转换为基点，便于阅读
 btc_close_bps = btc_close * 10000
 
 fig = go.Figure()
@@ -145,7 +144,7 @@ fig.add_trace(
     )
 )
 
-# Add vertical lines for mean and +-2 std
+# 添加均值和正负两个标准差的垂直线
 mean_val = np.mean(btc_close_bps)
 std_val = np.std(btc_close_bps)
 
@@ -183,7 +182,7 @@ print(f"  Max:  {np.max(btc_close_bps):.2f} bps")
 print(f"  Skew: {((btc_close_bps - mean_val) ** 3).mean() / std_val**3:.2f}")
 
 # %%
-# Compare premium distributions across major assets
+# 比较主要资产的 Premium 分布
 major_symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"]
 
 fig = make_subplots(rows=2, cols=2, subplot_titles=major_symbols)
@@ -211,17 +210,16 @@ fig.show()
 # %% [markdown]
 # ---
 #
-# ## Section 3: Time Series Analysis
+# ## 第 3 节：时间序列分析
 #
-# Premium index varies over time based on market sentiment. Let's analyze:
-# 1. Long-term trends
-# 2. Regime changes (bull vs bear markets)
-# 3. Correlation with price movements
+# Premium Index 会随市场情绪变化。重点分析：
+# 1. 长期趋势；
+# 2. 牛市与熊市之间的状态切换；
+# 3. 与价格变动的相关性。
 
 # %%
-# BTC premium time series.
-# Data is on an 8h cadence (3 obs per day), so 30 days = 90 windows.
-PERIODS_PER_DAY = 3  # Binance funding interval is 8h
+# BTC Premium 时间序列。数据间隔为 8 小时，每天 3 个观测，因此 30 天对应 90 个窗口。
+PERIODS_PER_DAY = 3  # Binance 资金费率间隔为 8 小时
 ROLLING_WINDOW_DAYS = 30
 
 btc_bps = btc_premium.with_columns(
@@ -233,7 +231,7 @@ btc_bps = btc_premium.with_columns(
 )
 
 # %%
-# Plot raw 8h premium and 30-day rolling mean
+# 绘制原始 8 小时 Premium 与 30 日滚动均值
 fig = make_subplots(
     rows=2,
     cols=1,
@@ -276,27 +274,27 @@ fig.update_yaxes(title_text="Premium (bps)", row=2, col=1)
 fig.show()
 
 # %%
-# Report the observed BTC range so the reader can size the y-axis.
+# 报告 BTC Premium 的观测范围，为纵轴尺度提供参考
 btc_bps_series = btc_bps["premium_bps"]
 print(f"BTC premium range: {btc_bps_series.min():.1f} to {btc_bps_series.max():.1f} bps")
 
 # %%
-# Identify premium regimes
+# 识别 Premium 状态
 btc_regimes = btc_premium.with_columns(
     [
-        # Define regimes based on premium level
+        # 根据 Premium 水平定义状态
         pl.when(pl.col("premium_index_close") > 0.001)
         .then(pl.lit("High Premium (Bullish)"))
         .when(pl.col("premium_index_close") < -0.001)
         .then(pl.lit("Low Premium (Bearish)"))
         .otherwise(pl.lit("Neutral"))
         .alias("regime"),
-        # Year for grouping
+        # 提取年份用于分组
         pl.col("timestamp").dt.year().alias("year"),
     ]
 )
 
-# Regime distribution by year (counts of 8h periods, ~1095 per full year)
+# 按年份统计状态分布；完整年度约有 1,095 个 8 小时时段
 regime_dist = (
     btc_regimes.group_by(["year", "regime"])
     .agg(pl.len().alias("periods_8h"))
@@ -308,16 +306,16 @@ regime_dist.pivot(on="regime", index="year", values="periods_8h").fill_null(0)
 # %% [markdown]
 # ---
 #
-# ## Section 4: Cross-Asset Premium Comparison
+# ## 第 4 节：跨资产 Premium 比较
 #
-# Different cryptocurrencies have different premium dynamics:
-# - **BTC/ETH**: Lower volatility, tighter premiums
-# - **Altcoins**: Higher volatility, wider premium swings
+# 不同加密资产的 Premium 动态存在差异：
+# - **BTC/ETH**：波动率较低，Premium 较窄；
+# - **Altcoin**：波动率较高，Premium 摆动幅度较大。
 #
-# This affects arbitrage opportunity selection.
+# 这些差异会影响套利标的选择。
 
 # %%
-# Calculate premium statistics for all assets
+# 计算全部资产的 Premium 统计量
 premium_stats = (
     premium_df.group_by("symbol")
     .agg(
@@ -326,14 +324,14 @@ premium_stats = (
             pl.col("premium_index_close").std().alias("std_premium"),
             pl.col("premium_index_close").min().alias("min_premium"),
             pl.col("premium_index_close").max().alias("max_premium"),
-            # Percentage of time premium > 10 bps (profitable arbitrage threshold)
+            # |Premium| > 10 bps 的时段占比，作为套利机会阈值
             (pl.col("premium_index_close").abs() > 0.001).mean().alias("pct_above_10bps"),
         ]
     )
     .sort("std_premium", descending=True)
 )
 
-# Convert to basis points for display
+# 转换为基点显示
 premium_stats_bps = premium_stats.with_columns(
     [
         (pl.col("mean_premium") * 10000).round(2).alias("mean_bps"),
@@ -347,7 +345,7 @@ premium_stats_bps = premium_stats.with_columns(
 premium_stats_bps
 
 # %%
-# Scatter: Premium volatility vs mean premium
+# 散点图：Premium 波动率与平均 Premium
 fig = px.scatter(
     premium_stats_bps.to_pandas(),
     x="std_bps",
@@ -382,9 +380,8 @@ print("- Top-right quadrant: High volatility, positive bias (bullish altcoins)")
 print("- Larger bubbles: More arbitrage opportunities (premium often > 10bps)")
 
 # %%
-# Monthly premium heatmap
-# Note: Some months have extreme values (e.g., SOL during FTX collapse at -72 bps)
-# We clip the color scale at ±20 bps for better visualization of typical patterns
+# 月度 Premium 热力图。部分月份存在极端值，例如 FTX 崩溃期间 SOL 为 −72 bps。
+# 为了更清楚地展示典型模式，将颜色范围截断在 ±20 bps。
 
 monthly_premium = (
     premium_df.with_columns([pl.col("timestamp").dt.strftime("%Y-%m").alias("month")])
@@ -392,19 +389,19 @@ monthly_premium = (
     .agg(pl.col("premium_index_close").mean().alias("avg_premium"))
 )
 
-# Pivot for heatmap
+# 构造热力图透视表
 heatmap_data = monthly_premium.pivot(on="month", index="symbol", values="avg_premium").sort(
     "symbol"
 )
 
-# Get month columns in order
+# 按顺序取得月份列
 month_cols = sorted([c for c in heatmap_data.columns if c != "symbol"])
 assets = heatmap_data["symbol"].to_list()
 
-# Extract values for heatmap
-z_values = heatmap_data.select(month_cols).to_numpy() * 10000  # Convert to bps
+# 提取热力图数值
+z_values = heatmap_data.select(month_cols).to_numpy() * 10000  # 转换为 bps
 
-# Clip color scale at ±20 bps for better visualization
+# 将颜色范围截断在 ±20 bps，以改善典型区间的可读性
 COLOR_CLIP_BPS = 20
 
 # %%
@@ -430,7 +427,7 @@ fig.update_layout(
 )
 fig.show()
 
-# Report extremes that exceed color scale (shown as saturated colors)
+# 列出超出颜色范围的极端值；图中以饱和颜色显示
 extremes = (
     monthly_premium.filter(pl.col("avg_premium").abs() * 10000 > COLOR_CLIP_BPS)
     .with_columns((pl.col("avg_premium") * 10000).round(1).alias("avg_bps"))
@@ -442,29 +439,29 @@ extremes
 # %% [markdown]
 # ---
 #
-# ## Section 5: Funding Rate Estimation
+# ## 第 5 节：资金费率估算
 #
-# Binance calculates funding rates from premium index every 8 hours:
+# Binance 每 8 小时根据 Premium Index 计算一次资金费率：
 #
 # $$\text{Funding Rate} = \text{clamp}(\text{Premium Index}, -0.05\%, 0.05\%) + \text{Interest Rate}$$
 #
-# Where Interest Rate ≈ 0.01% (0.03%/day).
+# 其中 Interest Rate 约为 0.01%，即每日 0.03%。
 #
-# **Annualized Return** from funding collection:
+# 收取资金费的**年化收益率**为：
 # $$\text{APY} = \text{Funding Rate} \times 3 \times 365$$
 
 
 # %%
-# Calculate estimated funding rates using native Polars expressions
-# Formula: funding_rate = clamp(premium, -0.05%, 0.05%) + interest_rate
-# Interest rate ≈ 0.01% per 8h (0.0001)
+# 使用 Polars 原生表达式估算资金费率。
+# 公式：funding_rate = clamp(premium, -0.05%, 0.05%) + interest_rate。
+# 每 8 小时利率约为 0.01%，即 0.0001。
 INTEREST_RATE = 0.0001
 
 btc_funding = btc_premium.with_columns(
-    # Clamp premium to [-0.05%, 0.05%] and add interest rate
+    # 将 Premium 限制在 [-0.05%, 0.05%]，再加利率项
     (pl.col("premium_index_close").clip(-0.0005, 0.0005) + INTEREST_RATE).alias("est_funding_rate"),
 ).with_columns(
-    # Annualized return: 3 funding periods/day * 365 days * 100 for percentage
+    # 年化收益：每天 3 个资金费时段 × 365 天 × 100 转换为百分比
     (pl.col("est_funding_rate") * 3 * 365 * 100).alias("annualized_pct"),
 )
 
@@ -479,9 +476,8 @@ print(f"  Annualized return (max): {ann_max:.1f}%")
 print(f"  Annualized return (min): {ann_min:.1f}%")
 
 # %%
-# Visualize annualized funding returns over time
-# Note: Funding rate is clamped to ±0.05% per period, so annualized range is bounded
-# to approximately ±55% (3 periods/day × 365 days × 0.05%)
+# 可视化年化资金费收益。单期资金费率限制在 ±0.05%，因此年化范围约受限于 ±55%，
+# 即每天 3 个时段 × 365 天 × 0.05%。
 
 fig = go.Figure()
 
@@ -495,7 +491,7 @@ fig.add_trace(
     )
 )
 
-# Add horizontal lines for reference
+# 添加水平参考线
 fig.add_hline(y=0, line_dash="dash", line_color="gray")
 fig.add_hline(y=20, line_dash="dot", line_color="green", annotation_text="20% APY")
 fig.add_hline(y=-20, line_dash="dot", line_color="red", annotation_text="-20% APY")
@@ -514,10 +510,9 @@ fig.show()
 print(f"Annualized funding return range: {ann_min:.1f}% to {ann_max:.1f}%")
 
 # %%
-# 8h periods where the estimated funding APY exceeds ±20%.
-# Note: the funding-rate clamp pins per-period funding at ±0.0005 + 0.0001 interest,
-# so the APY ceiling is 3 × 365 × 0.0006 × 100 ≈ 65.7% (and floor ≈ −43.8%);
-# the top rows therefore all sit at the clamp.
+# 筛选估算资金费 APY 绝对值超过 20% 的 8 小时时段。资金费率上下限使单期费率受限于
+# ±0.0005，再加 0.0001 利率项，因此 APY 上限约为 3 × 365 × 0.0006 × 100 = 65.7%，
+# 下限约为 −43.8%；排名最前的记录都会落在上限处。
 high_conviction = btc_funding.filter(pl.col("annualized_pct").abs() > 20)
 
 print(
@@ -534,61 +529,47 @@ print(f"Share of total: {len(high_conviction) / len(btc_funding) * 100:.1f}%")
 # %% [markdown]
 # ---
 #
-# ## Section 6: Using the CryptoDataManager
+# ## 第 6 节：使用 CryptoDataManager
 #
-# The ml4t-data library provides a `CryptoDataManager` for convenient access to the premium index data.
+# `ml4t-data` 提供 `CryptoDataManager`，用于便捷读取 Premium Index 数据。
 
 # %%
-# Using the CryptoDataManager (requires ml4t-data library)
-# This demonstrates the programmatic API for loading crypto data
+# 使用 `CryptoDataManager`，需要安装 `ml4t-data`；以下代码展示加密数据的程序化 API
 from ml4t.data.crypto import CryptoDataManager  # noqa: F401
 
-# CryptoDataManager provides a clean API for loading crypto data
-# For this notebook, we use direct parquet loading as shown above
+# `CryptoDataManager` 提供统一的加密数据读取 API。本 notebook 为简化流程，仍直接读取 Parquet。
 print("CryptoDataManager API available from ml4t-data library.")
 print("For this analysis, we use direct parquet loading for simplicity.")
 
 # %% [markdown]
 # ---
 #
-# ## Key Takeaways
+# ## 要点
 #
-# Profile of the Binance premium-index panel underpinning the funding-arbitrage
-# case study.
+# 以下结果概括了资金费率套利案例使用的 Binance Premium Index 面板。
 #
-# ### Quantitative Findings
-# - **Panel scale**: 107,839 8h observations across 19 USDT-margined perpetuals,
-#   2020-01-01 → 2025-12-31. Coverage ranges from BTC/ETH (6,555 obs) down to
-#   SUIUSDT (2,920 obs from May 2023).
-# - **Slight short bias**: All 19 symbols have a *negative* mean premium
-#   (between −0.03 and −2.6 bps; MKR is essentially flat), so on average
-#   perpetuals trade *below* spot — the raw funding flow is from shorts to
-#   longs before adding the interest-rate baseline.
-# - **Volatility spectrum**: BTC has the tightest premium (std 5.6 bps).
-#   ETH/ADA/DOT cluster at 6–7 bps (~1.2× BTC). The wide-tail altcoins are
-#   SOL (std 36.7 bps, min −1,915 bps during the FTX collapse), XRP/UNI/COMP
-#   (10–11 bps), reflecting episodic dislocation rather than steady-state
-#   volatility.
-# - **Arbitrage frequency**: |premium| > 10 bps in 5–14 % of 8h periods
-#   depending on the symbol (BTC 5.0 %, COMP/ATOM 13–14 %).
-# - **Funding APY**: Binance's clamped funding rate (±0.05 % + 0.01 % interest)
-#   bounds the BTC annualized return at +65.7 % / −43.8 %. Realised mean is
-#   −5.7 % over 2020-25; the clamp is hit in 82.9 % of 8h periods (driven by
-#   the interest-rate baseline pushing |APY| above 20 % whenever premium is
-#   small).
+# ### 定量结果
+# - **面板规模**：19 个 USDT 保证金永续合约共 107,839 条 8 小时观测，覆盖 2020-01-01
+#   至 2025-12-31。BTC/ETH 各有 6,555 条观测；SUIUSDT 自 2023 年 5 月起有 2,920 条。
+# - **轻微偏空**：19 个合约的平均 Premium 均为负，范围约 −0.03 至 −2.6 bps，MKR
+#   基本持平。因此，永续合约平均低于现货；在加入利率基准前，原始资金流通常由空头支付给多头。
+# - **波动率差异**：BTC Premium 最窄，标准差为 5.6 bps。ETH、ADA、DOT 约为 6 至 7 bps，
+#   是 BTC 的约 1.2 倍。尾部较宽的 altcoin 包括 SOL，标准差 36.7 bps，FTX 崩溃期间
+#   最低 −1,915 bps，以及 XRP、UNI、COMP，标准差 10 至 11 bps。这反映的是阶段性脱锚，
+#   而不是稳态波动率。
+# - **套利频率**：视合约而定，5% 至 14% 的 8 小时时段满足 |Premium| > 10 bps；
+#   BTC 为 5.0%，COMP/ATOM 为 13% 至 14%。
+# - **资金费 APY**：Binance 的费率限制为 ±0.05%，另加 0.01% 利率，使 BTC 年化收益
+#   上下限分别为 +65.7% 和 −43.8%。2020—2025 年已实现均值为 −5.7%；82.9% 的 8 小时
+#   时段达到限制边界。Premium 较小时，利率基准会把 |APY| 推至 20% 以上。
 #
-# ### Implications for the Funding-Arbitrage Case Study
-# - **Direction matters**: The negative mean premium means a *delta-neutral
-#   short-spot / long-perpetual* leg captures the structural funding flow on
-#   average for these symbols; the mirror trade only profits during transient
-#   bullish dislocations.
-# - **Asset selection**: Wide-tail altcoins (SOL, XRP, COMP) offer the largest
-#   per-event funding but expose the strategy to extreme premium tails.
-#   BTC/ETH provide a tighter, more reliable funding stream.
-# - **Regime awareness**: The 30-day rolling premium swings between bull (2021)
-#   and bear (2022) regimes; static thresholds will mis-fire — see the
-#   `case_studies/crypto_perps_funding/` pipeline for the regime-aware signal
-#   used downstream.
+# ### 对资金费率套利案例的含义
+# - **方向很重要**：平均 Premium 为负，意味着这些合约采用 delta-neutral 的做空现货、
+#   做多永续合约组合，平均能够获取结构性资金流；反向组合只在短暂的偏多脱锚期间获利。
+# - **标的选择**：SOL、XRP、COMP 等宽尾 altcoin 的单次资金费机会最大，但策略也会暴露于
+#   极端 Premium 尾部；BTC/ETH 的资金费流更窄、更稳定。
+# - **必须识别状态**：30 日滚动 Premium 在 2021 年牛市和 2022 年熊市之间明显摆动，
+#   静态阈值容易误触发。下游使用的状态感知信号见 `case_studies/crypto_perps_funding/`。
 #
-# **Next**: `12_fx_pairs_eda` profiles the third 24/7-adjacent dataset —
-# G10 FX pairs at 4h cadence — completing the global market-data tour.
+# **下一步**：`12_fx_pairs_eda` 将分析第三类接近全天候交易的数据，即 4 小时频 G10 外汇
+# 货币对，以完成全球市场数据概览。

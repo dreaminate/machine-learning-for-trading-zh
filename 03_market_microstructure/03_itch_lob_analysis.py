@@ -5,7 +5,7 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
-#       jupytext_version: 1.19.1
+#       jupytext_version: 1.19.3
 #   kernelspec:
 #     display_name: Python 3 (ipykernel)
 #     language: python
@@ -13,58 +13,57 @@
 # ---
 
 # %% [markdown]
-# # LOB Analysis: Stylized Facts and Predictive Patterns
+# # LOB 分析：典型事实与预测模式
 #
-# **Chapter 3: Market Microstructure**
+# **第 3 章：市场微观结构**
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# **Section Reference**: See Section 3.3 (Limit Order Book Analysis)
+# **对应章节**：§3.3（限价订单簿分析）
 #
-# ## Purpose
+# ## 目的
 #
-# This notebook analyzes reconstructed order book data to demonstrate empirically-grounded
-# patterns with predictive power. These patterns motivate feature engineering in **Chapter 8**
-# and execution cost modeling in **Chapter 19**.
+# 本 Notebook 分析重建后的订单簿数据，验证具有经验依据的市场微观结构模式及其预测
+# 能力。这些模式是**第 8 章**特征工程和**第 19 章**执行成本建模的出发点。
 #
-# ## Pipeline Position
+# ## 在数据管线中的位置
 #
 # ```
-# nasdaq_itch_parser (01)
+# nasdaq_itch_parser（01）
 #        ↓
-# order_book_reconstruction (02) → LOB snapshots → THIS NOTEBOOK (03)
+# order_book_reconstruction（02）→ LOB 快照 → 本 Notebook（03）
 #        ↓                                              ↓
-# order_lifecycle_analysis (04)               Ch8: Feature Engineering
+# order_lifecycle_analysis（04）               第 8 章：特征工程
 # ```
 #
-# **Upstream**: LOB snapshots from `02_itch_lob_reconstruction` in
+# **上游数据**：`02_itch_lob_reconstruction` 生成的 LOB 快照，位于
 # `output/ch03/nasdaq_itch/order_book/{SYMBOL}/`
 #
-# See the **README.md** for the full notebook inventory and learning paths.
+# 完整 Notebook 清单与学习路径见 **README.md**。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# After completing this notebook, you will be able to:
+# 完成本 Notebook 后，你将能够：
 #
-# | Pattern | What You'll Learn | Chapter Connection |
-# |---------|-------------------|-------------------|
-# | **LOB reconstruction** | Verify spread validity as quality check | Section 3.3 |
-# | **Spread dynamics** | Intraday U-shape in spreads and volatility | Ch8: Time features |
-# | **Order flow imbalance** | Buying/selling pressure predicts returns | Ch8: OFI features |
-# | **Liquidity spectrum** | 100x+ variation across stocks | Ch19: Price impact |
+# | 模式 | 学习内容 | 对应章节 |
+# |------|----------|----------|
+# | **LOB 重建** | 使用价差有效性检验数据质量 | §3.3 |
+# | **价差动态** | 价差和波动率的日内 U 形模式 | 第 8 章：时间特征 |
+# | **订单流不平衡** | 买卖压力与后续收益的关系 | 第 8 章：OFI 特征 |
+# | **流动性谱** | 不同股票间超过 100 倍的差异 | 第 19 章：价格冲击 |
 #
-# ## Key Insight
+# ## 核心认识
 #
-# The patterns demonstrated here are well-documented "stylized facts" of market
-# microstructure. See Bouchaud et al. (2018) for a comprehensive treatment.
+# 本节展示的模式是市场微观结构研究中已有充分文献记录的“典型事实”。系统论述可参见
+# Bouchaud 等（2018）。
 #
 # ---
 
 # %% [markdown]
-# ## Setup
+# ## 环境准备
 
 # %%
-"""LOB Analysis: Stylized Facts and Predictive Patterns — empirical patterns in reconstructed order book data."""
+"""分析重建后的 LOB 数据，检验典型事实与预测模式。"""
 
 import warnings
 from pathlib import Path
@@ -73,11 +72,11 @@ warnings.filterwarnings("ignore")
 
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产规模默认值；CI 通过 Papermill 注入覆盖参数。
 
 # %%
-# Visualization style - centralized in utils/style.py
-import matplotlib.dates as mdates  # noqa: F401 - used in depth evolution
+# 可视化样式集中定义在 `utils/style.py`。
+import matplotlib.dates as mdates  # noqa: F401 - 用于盘口深度演变图
 import matplotlib.pyplot as plt
 import numpy as np
 import polars as pl
@@ -85,43 +84,43 @@ from matplotlib.ticker import FuncFormatter  # noqa: F401
 
 from utils.style import COLORS
 
-# LOB-specific colors extending the ML4T palette
+# 在 ML4T 配色基础上增加 LOB 专用颜色。
 COLORS = {
     **COLORS,
-    "bid": "#2E7D32",  # Green for bids
-    "ask": "#C62828",  # Red for asks
+    "bid": "#2E7D32",  # 买盘使用绿色。
+    "ask": "#C62828",  # 卖盘使用红色。
 }
 
 # %%
-# Configuration - Unified output directory structure
+# 配置统一的输出目录结构。
 from data.equities.loader import load_nasdaq_itch
 from utils.paths import get_output_dir
 
-# All ITCH-related outputs under a single chapter directory
+# 所有 ITCH 相关输出放在同一个章节目录下。
 NASDAQ_ITCH_OUTPUT = get_output_dir(3, "nasdaq_itch")
 OUTPUT_DIR = get_output_dir(3, "lob_analysis")
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-# Input: LOB snapshots from notebook 02 (order book reconstruction)
+# 输入：Notebook 02 重建的 LOB 快照。
 ORDER_BOOK_DIR = NASDAQ_ITCH_OUTPUT / "order_book"
 
-# Input: Pre-parsed ITCH messages from canonical data location
+# 输入：标准数据目录中的预解析 ITCH 消息。
 MESSAGES_DIR = load_nasdaq_itch(get_base_path=True)
 
-# Output: Figures go with their source data in ORDER_BOOK_DIR/{symbol}/
-# (no separate lob_analysis directory - keep outputs with their data)
+# 输出：图表与源数据一同保存在 `ORDER_BOOK_DIR/{symbol}/`，不另建
+# `lob_analysis` 目录。
 
 # %% [markdown]
-# ### Discover Available Symbols
+# ### 查找可用标的
 #
-# Scan the order book directory for symbols with reconstructed LOB data.
+# 扫描订单簿目录，查找已经生成 LOB 数据的标的。
 
 # %%
 TRADING_DATE = "2020-01-30"
 
 
 def discover_available_symbols(base_dir: Path) -> list[str]:
-    """Find all symbols with reconstructed LOB data."""
+    """查找所有已经生成 LOB 数据的标的。"""
     symbols = []
     if not base_dir.exists():
         return symbols
@@ -141,18 +140,18 @@ print("(Figures saved to each symbol's directory)")
 
 
 # %% [markdown]
-# ## 1. Load Reconstructed LOB Data
+# ## 1. 加载重建后的 LOB 数据
 #
-# LOB snapshots were generated by `02_itch_lob_reconstruction.py` and saved to
-# `output/ch03/nasdaq_itch/order_book/{SYMBOL}/`. Each symbol has its own directory
-# containing snapshots and order-level data.
+# LOB 快照由 `02_itch_lob_reconstruction.py` 生成，并保存到
+# `output/ch03/nasdaq_itch/order_book/{SYMBOL}/`。每个标的使用独立目录，存放快照
+# 与订单层数据。
 #
-# If data is missing, run notebook 02 first.
+# 若数据不存在，请先运行 Notebook 02。
 
 
 # %%
 def load_lob_snapshots(symbol: str, base_dir: Path) -> pl.DataFrame | None:
-    """Load LOB snapshots for a symbol from the order book directory."""
+    """从订单簿目录加载指定标的的 LOB 快照。"""
     symbol_dir = base_dir / symbol
     snapshot_file = symbol_dir / "lob_snapshots.parquet"
 
@@ -166,7 +165,7 @@ def load_lob_snapshots(symbol: str, base_dir: Path) -> pl.DataFrame | None:
 
 
 # %%
-# Load available LOB data (dynamically discovered)
+# 加载动态发现的可用 LOB 数据。
 print("Loading LOB snapshots from order_book_reconstruction output:")
 lob_data = {}
 
@@ -186,33 +185,33 @@ assert lob_data, (
 print(f"\nLoaded {len(lob_data)} symbols for analysis.")
 
 # %% [markdown]
-# ## 2. Spread Dynamics: Intraday Patterns
+# ## 2. 价差动态：日内模式
 #
-# The bid-ask spread exhibits a well-documented **U-shape** throughout the trading day:
-# - **Wide at open**: Uncertainty, overnight news digestion
-# - **Narrow midday**: Lower volatility, stable information flow
-# - **Wide at close**: Position squaring, end-of-day volatility
+# 买卖价差在交易日内通常呈有充分文献记录的 **U 形**：
+# - **开盘较宽**：不确定性较高，市场需要消化隔夜信息；
+# - **午间较窄**：波动率下降，信息流相对稳定；
+# - **收盘前扩大**：投资者调整头寸，尾盘波动上升。
 #
-# See Section 3.3 for discussion; Chapter 8 shows how to engineer time-of-day features.
+# 理论讨论见 §3.3；第 8 章将据此构造日内时段特征。
 
 
 # %%
 def compute_spread_metrics(lob_df: pl.DataFrame) -> pl.DataFrame:
-    """Compute spread-related metrics from LOB snapshots."""
+    """根据 LOB 快照计算价差相关指标。"""
     result = lob_df.clone()
 
-    # Ensure spread exists
+    # 确保存在 `spread` 列。
     if "spread" not in result.columns:
         if "best_ask" in result.columns and "best_bid" in result.columns:
             result = result.with_columns((pl.col("best_ask") - pl.col("best_bid")).alias("spread"))
 
-    # Mid price if not present
+    # 缺少中间价时现场计算。
     if "mid_price" not in result.columns and "best_ask" in result.columns:
         result = result.with_columns(
             ((pl.col("best_ask") + pl.col("best_bid")) / 2).alias("mid_price")
         )
 
-    # Spread in basis points (only meaningful for positive spreads)
+    # 将价差换算为基点；只对正价差具有解释意义。
     if "spread" in result.columns and "mid_price" in result.columns:
         result = result.with_columns(
             (pl.col("spread") / pl.col("mid_price") * 10000).alias("spread_bps")
@@ -222,7 +221,7 @@ def compute_spread_metrics(lob_df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %%
-# Select first available stock for spread dynamics analysis
+# 选择第一个可用标的分析价差动态。
 SPREAD_SYMBOL = list(lob_data.keys())[0] if lob_data else None
 
 spread_1m = None
@@ -231,18 +230,18 @@ mid_1m = None
 if lob_data and SPREAD_SYMBOL:
     spread_df = compute_spread_metrics(lob_data[SPREAD_SYMBOL])
 
-    # Filter to valid spreads only
+    # 只保留有效的正价差。
     spread_df = spread_df.filter(pl.col("spread") > 0)
 
     if len(spread_df) > 10:
-        # Convert timestamp to pandas for time-series operations
+        # 转为 pandas，以使用时序操作。
         spread_pd = spread_df.to_pandas()
         if "timestamp" in spread_pd.columns:
-            # CRITICAL: Force datetime64[ns] - pandas .plot() fails with [us]
+            # 强制使用 `datetime64[ns]`；pandas `.plot()` 无法处理此处的微秒精度输入。
             spread_pd["timestamp"] = spread_pd["timestamp"].astype("datetime64[ns]")
             spread_pd = spread_pd.set_index("timestamp")
 
-        # Resample to 1-minute for cleaner visualization
+        # 重采样为 1 分钟频率，降低图形噪声。
         if "spread_bps" in spread_pd.columns:
             spread_1m = spread_pd["spread_bps"].resample("1min").mean()
             mid_1m = spread_pd["mid_price"].resample("1min").last()
@@ -250,18 +249,18 @@ if lob_data and SPREAD_SYMBOL:
         print(f"Not enough valid spread data for {SPREAD_SYMBOL}")
 
 # %%
-# Visualize spread dynamics — build panels
+# 构建价差动态图的两个面板。
 if spread_1m is not None and mid_1m is not None:
     fig, axes = plt.subplots(2, 1, figsize=(14, 8), sharex=True)
 
-    # Panel 1: Mid price (use matplotlib directly for reliable datetime handling)
+    # 面板 1：中间价。直接使用 matplotlib，保证时间轴处理稳定。
     mid_clean = mid_1m.dropna()
     axes[0].plot(mid_clean.index, mid_clean.values, color=COLORS["blue"], linewidth=1)
     axes[0].set_title(f"{SPREAD_SYMBOL} Mid Price Evolution")
     axes[0].set_ylabel("Price ($)")
     axes[0].grid(True, alpha=0.3)
 
-    # Panel 2: Spread with rolling mean
+    # 面板 2：价差及其 rolling mean。
     spread_clean = spread_1m.dropna()
     axes[1].plot(
         spread_clean.index,
@@ -272,7 +271,7 @@ if spread_1m is not None and mid_1m is not None:
         label="Spread",
     )
 
-    # Rolling mean (5-minute window) shows trend without noise
+    # 5 分钟 rolling mean 用于显示趋势并抑制短期噪声。
     if len(spread_clean) > 5:
         rolling_mean = spread_clean.rolling(window=5, min_periods=1).mean()
         axes[1].plot(
@@ -290,7 +289,7 @@ if spread_1m is not None and mid_1m is not None:
     axes[1].grid(True, alpha=0.3)
 
 # %%
-# Format and display spread dynamics figure
+# 设置格式并显示价差动态图。
 if spread_1m is not None and mid_1m is not None:
     import matplotlib.dates as mdates
 
@@ -309,27 +308,25 @@ if spread_1m is not None and mid_1m is not None:
     print(f"  Median: {spread_clean.median():.2f} bps")
 
 # %% [markdown]
-# ## 3. Top-of-Book Evolution
+# ## 3. Top-of-Book 演变
 #
-# This visualization tracks the evolution of best bid, best ask, and mid price
-# across the trading session, with bid/ask point intensity encoding the
-# resting depth at the inside quote.
+# 本图追踪整个交易时段内最优买价、最优卖价与中间价的变化，并以买卖盘散点的颜色强度
+# 表示最优报价处的挂单深度。
 #
-# - **X-axis**: Time
-# - **Y-axis**: Price (\$)
-# - **Blue points**: Best bid, intensity = log(bid_size_0)
-# - **Red points**: Best ask, intensity = log(ask_size_0)
-# - **Black line**: Mid price evolution
+# - **横轴**：时间；
+# - **纵轴**：价格（美元）；
+# - **蓝色散点**：最优买价，颜色强度为 `log(bid_size_0)`；
+# - **红色散点**：最优卖价，颜色强度为 `log(ask_size_0)`；
+# - **黑色曲线**：中间价变化。
 #
-# The reconstruction from `02_itch_lob_reconstruction` emits inside-quote
-# snapshots (`best_bid`, `best_ask`, `bid_size_0`, `ask_size_0`); deeper
-# levels are out of scope for the Numba LOB path. For multi-level book
-# visualizations see `08_databento_lob_reconstruction` (Databento MBO).
+# `02_itch_lob_reconstruction` 输出 inside quote 快照，即 `best_bid`、`best_ask`、
+# `bid_size_0` 和 `ask_size_0`。Numba LOB 路径不处理更深价位；多档订单簿可视化见
+# `08_databento_lob_reconstruction`（Databento MBO）。
 
 
 # %%
 def _resample_side_depth(pdf, price_col: str, size_col: str, freq: str) -> list[dict]:
-    """Resample one side's depth at a single level into scatter records."""
+    """将单侧单档深度重采样为散点记录。"""
     if price_col not in pdf.columns or size_col not in pdf.columns:
         return []
     resampled = (
@@ -343,53 +340,50 @@ def _resample_side_depth(pdf, price_col: str, size_col: str, freq: str) -> list[
 
 
 # %% [markdown]
-# ### Build Depth Scatter Data
-# Resample order book levels to a fixed frequency for scatter visualization.
+# ### 构建深度散点数据
+# 将订单簿价位重采样到固定频率，供散点图使用。
 
 
 # %%
 def build_depth_scatter_data(
     lob_df: pl.DataFrame, n_levels: int = 1, resample_freq: str = "1min"
 ) -> tuple:
-    """Build scatter plot data for top-of-book / inside-quote visualization.
+    """构建 top-of-book / inside quote 可视化所需的散点数据。
 
-    Resamples to the specified frequency and extracts bid/ask prices and depths
-    at each requested level. ``n_levels>1`` only returns rows where per-level
-    price columns (``bid_price_{i}``, ``ask_price_{i}``) are present in
-    ``lob_df``; on ITCH inside-quote frames levels >0 degrade silently to
-    empty.
+    按指定频率重采样，并提取各目标档位的买卖价格与深度。仅当 `lob_df` 中存在逐档
+    价格列（`bid_price_{i}`、`ask_price_{i}`）时，`n_levels > 1` 才会返回对应记录；
+    对只含 inside quote 的 ITCH 快照，0 档以上会得到空结果。
 
-    Args:
-        lob_df: LOB snapshot DataFrame with bid/ask price and size columns
-        n_levels: Number of price levels to include (1 = top-of-book only)
-        resample_freq: Resample frequency (e.g., "1min", "5min")
+    参数：
+        lob_df：包含买卖价格与数量列的 LOB 快照 DataFrame。
+        n_levels：纳入的价位档数；1 表示只使用 top-of-book。
+        resample_freq：重采样频率，例如 `"1min"`、`"5min"`。
 
-    Returns:
-        Tuple of (mid_prices_df, bid_scatter_df, ask_scatter_df)
-        Each scatter df has columns: [timestamp, price, depth, log_depth]
+    返回：
+        `(mid_prices_df, bid_scatter_df, ask_scatter_df)` 元组。两个散点 DataFrame
+        均包含 `[timestamp, price, depth, log_depth]` 列。
     """
     import pandas as pd
 
-    # Convert to pandas for resampling
+    # 转为 pandas 后执行重采样。
     pdf = lob_df.to_pandas()
     pdf["timestamp"] = pd.to_datetime(pdf["timestamp"])
     pdf = pdf.set_index("timestamp")
 
-    # Schema compatibility: the ITCH Numba LOB path emits top-of-book
-    # (best_bid/best_ask) rather than per-level price columns; alias them
-    # to the level-0 names that the resampler expects.
+    # schema 兼容：ITCH Numba LOB 路径输出 top-of-book（best_bid/best_ask），而不是
+    # 逐档价格列；将其映射为重采样器所需的 0 档列名。
     if "bid_price_0" not in pdf.columns and "best_bid" in pdf.columns:
         pdf["bid_price_0"] = pdf["best_bid"]
     if "ask_price_0" not in pdf.columns and "best_ask" in pdf.columns:
         pdf["ask_price_0"] = pdf["best_ask"]
 
-    # Resample mid prices
+    # 重采样中间价。
     if "mid_price" not in pdf.columns:
         pdf["mid_price"] = (pdf["best_bid"] + pdf["best_ask"]) / 2
 
     mid_prices = pdf["mid_price"].resample(resample_freq).last().dropna()
 
-    # Build bid/ask scatter data across all levels
+    # 汇总各档买卖盘散点数据。
     bid_records, ask_records = [], []
     for level in range(n_levels):
         bid_records.extend(
@@ -402,7 +396,7 @@ def build_depth_scatter_data(
     bid_df = pd.DataFrame(bid_records)
     ask_df = pd.DataFrame(ask_records)
 
-    # Add log depth for color scaling
+    # 增加对数深度，用于颜色映射。
     if not bid_df.empty:
         bid_df["log_depth"] = np.log1p(bid_df["depth"])
     if not ask_df.empty:
@@ -412,7 +406,7 @@ def build_depth_scatter_data(
 
 
 # %%
-# Build depth evolution scatter data
+# 构建深度演变散点数据。
 import matplotlib.patches as mpatches
 
 DEPTH_SYMBOL = list(lob_data.keys())[0] if lob_data else None
@@ -423,17 +417,15 @@ ask_scatter = None
 if lob_data and DEPTH_SYMBOL:
     depth_lob = lob_data[DEPTH_SYMBOL]
 
-    # Build scatter data — the ITCH LOB path tracks the inside quote only,
-    # so a single level is what's available. Resample to 1-minute for
-    # cleaner visualization.
+    # ITCH LOB 路径只追踪 inside quote，因此只有一档可用。重采样为 1 分钟频率，
+    # 使图形更易读取。
     mid_prices, bid_scatter, ask_scatter = build_depth_scatter_data(
         depth_lob, n_levels=1, resample_freq="1min"
     )
 
 # %%
-# Visualize depth evolution (scatter plot style) - SINGLE cell so the inline
-# backend cannot flush an intermediate render with raw-nanosecond x-ticks
-# (feedback_split_cell_figure_bug).
+# 使用散点图显示深度演变。代码保留在单个 cell 中，避免 inline backend 提前渲染
+# 带原始纳秒刻度的中间图形（`feedback_split_cell_figure_bug`）。
 if (
     mid_prices is not None
     and len(mid_prices) > 10
@@ -442,16 +434,14 @@ if (
 ):
     fig, ax = plt.subplots(figsize=(14, 7))
 
-    # Convert timestamps to numeric for matplotlib
-    # CRITICAL: Ensure consistent nanosecond precision. The mid_prices index from
-    # resampling retains the original Polars microsecond unit (datetime64[us]),
-    # while DataFrames built from dicts default to nanoseconds (datetime64[ns]).
-    # Without explicit conversion, these differ by 1000x causing axis misalignment.
+    # 转换为 matplotlib 使用的数值时间戳，并统一为纳秒精度。重采样后的 `mid_prices`
+    # 保留 Polars 原始微秒单位（datetime64[us]），字典构造的 DataFrame 则默认使用
+    # 纳秒（datetime64[ns]）。若不显式转换，两者会相差 1000 倍并导致坐标轴错位。
     mid_ts_numeric = mid_prices.index.astype("datetime64[ns]").astype(np.int64)
     bid_ts_numeric = bid_scatter["timestamp"].astype("datetime64[ns]").astype(np.int64)
     ask_ts_numeric = ask_scatter["timestamp"].astype("datetime64[ns]").astype(np.int64)
 
-    # Plot bid depth (blue) - below mid price
+    # 绘制位于中间价下方的蓝色买盘深度。
     ax.scatter(
         bid_ts_numeric,
         bid_scatter["price"],
@@ -462,7 +452,7 @@ if (
         label="Bid",
     )
 
-    # Plot ask depth (red) - above mid price
+    # 绘制位于中间价上方的红色卖盘深度。
     ax.scatter(
         ask_ts_numeric,
         ask_scatter["price"],
@@ -473,10 +463,10 @@ if (
         label="Ask",
     )
 
-    # Plot mid price as black line
+    # 使用黑色曲线绘制中间价。
     ax.plot(mid_ts_numeric, mid_prices.values, color="black", linewidth=1.5, label="Mid Price")
 
-    # Format x-axis with clock-time labels (avoid raw nanosecond ticks)
+    # 横轴使用时钟时间标签，避免显示原始纳秒刻度。
     n_ticks = 8
     tick_indices = np.linspace(0, len(mid_prices) - 1, n_ticks, dtype=int)
     tick_positions = mid_ts_numeric[tick_indices]
@@ -487,7 +477,7 @@ if (
     ax.set_ylabel("Price ($)", fontsize=12)
     ax.set_xlabel("Time (ET)", fontsize=12)
 
-    # Add legend with colored patches
+    # 使用色块添加图例。
     blue_patch = mpatches.Patch(color="royalblue", alpha=0.6, label="Bid Depth")
     red_patch = mpatches.Patch(color="indianred", alpha=0.6, label="Ask Depth")
     black_line = plt.Line2D([0], [0], color="black", linewidth=1.5, label="Mid Price")
@@ -505,7 +495,7 @@ else:
     print("WARNING: Insufficient LOB data for top-of-book evolution visualization")
 
 # %%
-# Summary statistics
+# 汇总统计。
 if (
     mid_prices is not None
     and len(mid_prices) > 10
@@ -523,30 +513,28 @@ if (
         print(f"  Avg ask depth: {ask_scatter['depth'].mean():,.0f} shares")
 
 # %% [markdown]
-# ## 4. Order Flow Imbalance (OFI)
+# ## 4. 订单流不平衡（OFI）
 #
-# **Order Flow Imbalance** measures the net pressure from incoming orders, cancellations,
-# and executions. Unlike static depth (a snapshot), OFI captures *dynamics*—who is
-# actively adding vs removing liquidity.
+# **订单流不平衡**衡量新增订单、撤单与成交形成的净压力。静态深度只反映某一时点的
+# 快照，OFI 则刻画流动性的*动态*变化，即哪一方正在主动增加或移除流动性。
 #
-# **Formula** (per time bucket):
+# **公式**（按时间桶计算）：
 # ```
-# OFI = (Bid Additions - Bid Removals) - (Ask Additions - Ask Removals)
+# OFI =（买盘新增量 − 买盘移除量）−（卖盘新增量 − 卖盘移除量）
 # ```
 #
-# - OFI > 0: Net buying pressure
-# - OFI < 0: Net selling pressure
+# - OFI > 0：净买入压力；
+# - OFI < 0：净卖出压力。
 
 # %% [markdown]
-# ### 4.1 Build Order Registry
+# ### 4.1 建立订单登记表
 #
-# First, we build a registry of all orders from Add messages (A/F) to track
-# which orders belong to which side.
+# 首先根据 Add 消息（A/F）建立订单登记表，记录各订单所属买卖方向。
 
 
 # %%
 def load_order_registry(messages_dir: Path, symbol: str) -> pl.DataFrame:
-    """Build order registry: order_reference_number → (side, shares, price, timestamp)."""
+    """建立订单登记表：order_reference_number →（方向、数量、价格、时间戳）。"""
     orders = []
     for msg_type in ["A", "F"]:
         path = messages_dir / msg_type
@@ -567,17 +555,17 @@ def load_order_registry(messages_dir: Path, symbol: str) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### 4.2 Load Order Removals
+# ### 4.2 加载订单移除事件
 #
-# Track when orders are removed: deletions (D), cancellations (X), and executions (E).
+# 追踪订单何时因删除（D）、撤单（X）或成交（E）而从订单簿中移除。
 
 
 # %% — single function body, cannot split
 def load_order_removals(messages_dir: Path, order_refs: set) -> pl.DataFrame:
-    """Load cancel/delete/execute messages for orders in our registry."""
+    """加载登记表中订单对应的撤单、删除与成交消息。"""
     removals = []
 
-    # Delete messages (D) - full order deletion
+    # Delete 消息（D）：整笔订单删除。
     d_path = messages_dir / "D"
     if d_path.exists():
         d_df = (
@@ -590,7 +578,7 @@ def load_order_removals(messages_dir: Path, order_refs: set) -> pl.DataFrame:
             d_df = d_df.with_columns(pl.lit("delete").alias("event_type"))
             removals.append(d_df)
 
-    # Cancel messages (X) - partial cancellation
+    # Cancel 消息（X）：部分撤单。
     x_path = messages_dir / "X"
     if x_path.exists():
         x_df = (
@@ -604,7 +592,7 @@ def load_order_removals(messages_dir: Path, order_refs: set) -> pl.DataFrame:
             x_df = x_df.with_columns(pl.lit("cancel").alias("event_type"))
             removals.append(x_df)
 
-    # Execute messages (E) - shares executed
+    # Execute 消息（E）：订单成交。
     e_path = messages_dir / "E"
     if e_path.exists():
         e_df = (
@@ -624,16 +612,16 @@ def load_order_removals(messages_dir: Path, order_refs: set) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### 4.3 Compute OFI
+# ### 4.3 计算 OFI
 #
-# Aggregate additions and removals by time bucket, then compute the imbalance.
+# 按时间桶聚合新增量与移除量，再计算不平衡指标。
 
 
 # %%
 def _pivot_by_side(
     df: pl.DataFrame, freq: str, value_col: str, bid_name: str, ask_name: str
 ) -> pl.DataFrame:
-    """Aggregate a DataFrame by time bucket and side, then pivot to wide format."""
+    """按时间桶和买卖方向聚合 DataFrame，再 pivot 为宽表。"""
     agg = (
         df.with_columns(pl.col("timestamp").dt.truncate(freq).alias("bucket"))
         .group_by(["bucket", "side"])
@@ -648,19 +636,19 @@ def _pivot_by_side(
 
 
 # %% [markdown]
-# ### Enrich Removals with Registry Data
-# Join order removals with the registry to recover side and share count for each removal event.
+# ### 使用登记表补全移除事件
+# 将订单移除事件与登记表 Join，恢复每次移除事件的买卖方向和数量。
 
 
 # %%
 def _enrich_removals(removals: pl.DataFrame, registry: pl.DataFrame) -> pl.DataFrame:
-    """Join removals with registry to get side and shares; fill missing shares_removed."""
+    """将移除事件与登记表 Join，补全方向、数量及缺失的 `shares_removed`。"""
     removals = removals.join(
         registry.select(["order_reference_number", "side", "shares"]),
         on="order_reference_number",
         how="left",
     )
-    # Use shares from registry for deletes (full removal)
+    # 对整笔删除事件，使用登记表中的订单数量。
     if "shares_removed" not in removals.columns:
         removals = removals.with_columns(pl.col("shares").alias("shares_removed"))
     else:
@@ -671,28 +659,28 @@ def _enrich_removals(removals: pl.DataFrame, registry: pl.DataFrame) -> pl.DataF
 
 
 # %% [markdown]
-# ### Compute Order Flow Imbalance
-# Aggregate order book changes into a directional imbalance measure at a given frequency.
+# ### 计算订单流不平衡
+# 按指定频率聚合订单簿变化，得到方向性不平衡指标。
 
 
 # %%
 def compute_ofi(messages_dir: Path, symbol: str, freq: str = "1m") -> pl.DataFrame:
-    """Compute Order Flow Imbalance from raw ITCH messages."""
-    # Build order registry
+    """根据原始 ITCH 消息计算订单流不平衡。"""
+    # 建立订单登记表。
     registry = load_order_registry(messages_dir, symbol)
     if registry.is_empty():
         return pl.DataFrame()
 
     print(f"  {symbol}: {len(registry):,} orders")
 
-    # Load removals and join with registry to get sides
+    # 加载移除事件，并与登记表 Join 取得买卖方向。
     removals = load_order_removals(messages_dir, set(registry["order_reference_number"].to_list()))
 
     if not removals.is_empty():
         removals = _enrich_removals(removals, registry)
         print(f"  {symbol}: {len(removals):,} removals")
 
-    # Aggregate additions and removals by time bucket
+    # 按时间桶聚合新增量与移除量。
     add_pivot = _pivot_by_side(registry, freq, "shares", "bid_adds", "ask_adds")
     rem_pivot = (
         _pivot_by_side(removals, freq, "shares_removed", "bid_removes", "ask_removes")
@@ -700,15 +688,15 @@ def compute_ofi(messages_dir: Path, symbol: str, freq: str = "1m") -> pl.DataFra
         else pl.DataFrame({"bucket": []})
     )
 
-    # Join and compute OFI
+    # Join 两类聚合结果并计算 OFI。
     ofi_df = add_pivot.join(rem_pivot, on="bucket", how="outer").fill_null(0)
 
     for col in ["bid_adds", "ask_adds", "bid_removes", "ask_removes"]:
         if col not in ofi_df.columns:
             ofi_df = ofi_df.with_columns(pl.lit(0).alias(col))
 
-    # CRITICAL: Cast to Int64 before subtraction to avoid UInt32 underflow
-    # (e.g., 100 - 200 as UInt32 = 4,294,967,196 instead of -100)
+    # 相减前必须转换为 Int64，避免 UInt32 下溢。例如 UInt32 中 100 − 200 会得到
+    # 4,294,967,196，而不是 −100。
     ofi_df = ofi_df.with_columns(
         (
             (pl.col("bid_adds").cast(pl.Int64) - pl.col("bid_removes").cast(pl.Int64))
@@ -720,13 +708,13 @@ def compute_ofi(messages_dir: Path, symbol: str, freq: str = "1m") -> pl.DataFra
 
 
 # %% [markdown]
-# ### 4.4 OFI vs Returns Analysis
+# ### 4.4 OFI 与收益率分析
 #
-# Join OFI with price data to measure predictive power.
+# 将 OFI 与价格数据 Join，衡量其预测能力。
 
 
 # %%
-# Initialize OFI analysis variables
+# 初始化 OFI 分析变量。
 OFI_SYMBOL = list(lob_data.keys())[0] if lob_data else None
 ofi_arr = None
 ret_arr = None
@@ -734,7 +722,7 @@ corr_raw = None
 corr_log = None
 
 # %%
-# Compute OFI and align with price data
+# 计算 OFI，并与价格数据对齐。
 if MESSAGES_DIR.exists() and OFI_SYMBOL:
     print(f"Computing OFI for {OFI_SYMBOL}...")
     ofi_df = compute_ofi(MESSAGES_DIR, OFI_SYMBOL, freq="1m")
@@ -743,24 +731,24 @@ if MESSAGES_DIR.exists() and OFI_SYMBOL:
         lob_df = lob_data[OFI_SYMBOL]
 
         if "mid_price" in lob_df.columns:
-            # Get price buckets
+            # 构建价格时间桶。
             prices = (
                 lob_df.with_columns(pl.col("timestamp").dt.truncate("1m").alias("bucket"))
                 .group_by("bucket")
                 .agg(pl.col("mid_price").last())
             )
 
-            # Align datetime units and join
+            # 统一 datetime 单位后执行 Join。
             ofi_df = ofi_df.with_columns(pl.col("bucket").dt.cast_time_unit("us"))
             prices = prices.with_columns(pl.col("bucket").dt.cast_time_unit("us"))
             ofi_prices = ofi_df.join(prices, on="bucket", how="inner")
 
-            # Compute next-period returns
+            # 计算下一期收益率。
             ofi_prices = ofi_prices.sort("bucket").with_columns(
                 (pl.col("mid_price").pct_change().shift(-1) * 10000).alias("next_return_bps")
             )
 
-            # Filter valid observations
+            # 筛选有效观测。
             valid = ofi_prices.filter(
                 pl.col("ofi").is_not_null() & pl.col("next_return_bps").is_finite()
             )
@@ -769,7 +757,7 @@ if MESSAGES_DIR.exists() and OFI_SYMBOL:
                 ofi_arr = valid["ofi"].to_numpy()
                 ret_arr = valid["next_return_bps"].to_numpy()
 
-                # Signed log transform: sign(x) * log(1 + |x|)
+                # 有符号对数变换：sign(x) × log(1 + |x|)。
                 ofi_log = np.sign(ofi_arr) * np.log1p(np.abs(ofi_arr))
 
                 corr_raw = np.corrcoef(ofi_arr, ret_arr)[0, 1]
@@ -780,26 +768,26 @@ else:
     print("WARNING: No ITCH messages found. Run notebook 01 first.")
 
 # %%
-# Visualize OFI vs returns
+# 可视化 OFI 与收益率的关系。
 if ofi_arr is not None and ret_arr is not None:
     ofi_log = np.sign(ofi_arr) * np.log1p(np.abs(ofi_arr))
 
     fig, axes = plt.subplots(1, 2, figsize=(14, 5))
 
-    # Panel 1: OFI time series (raw values, symlog scale)
-    ofi_scaled = ofi_arr / 1000  # Scale to thousands for display
+    # 面板 1：OFI 时序，原始值采用 symlog 坐标。
+    ofi_scaled = ofi_arr / 1000  # 以千股为显示单位。
     axes[0].bar(range(len(ofi_arr)), ofi_scaled, color=COLORS["slate"], alpha=0.7)
     axes[0].axhline(0, color="black", lw=0.5)
     axes[0].set_xlabel("Time bucket (1-min)")
     axes[0].set_ylabel("OFI (thousands of shares)")
     axes[0].set_title("Order Flow Imbalance Over Time")
-    axes[0].set_yscale("symlog", linthresh=1)  # Log scale for signed data
+    axes[0].set_yscale("symlog", linthresh=1)  # 有符号数据使用对称对数坐标。
     axes[0].grid(True, alpha=0.3)
 
-    # Panel 2: Scatter plot using log-transformed OFI
+    # 面板 2：使用对数变换后 OFI 的散点图。
     axes[1].scatter(ofi_log, ret_arr, alpha=0.7, s=80, color=COLORS["slate"])
 
-    # Trend line on log-transformed data
+    # 对数变换数据上的趋势线。
     z = np.polyfit(ofi_log, ret_arr, 1)
     x_line = np.linspace(ofi_log.min(), ofi_log.max(), 100)
     axes[1].plot(x_line, np.polyval(z, x_line), color=COLORS["amber"], lw=2, label="Trend")
@@ -827,21 +815,21 @@ if ofi_arr is not None and ret_arr is not None:
 
 
 # %% [markdown]
-# ### Compute Book Imbalance
+# ### 计算订单簿不平衡
 #
-# Measure the ratio of bid-to-ask depth at the best level for predictability analysis.
+# 计算最优价位的买卖盘深度比例，供预测能力分析使用。
 
 
 # %%
 def compute_book_imbalance(lob_df: pl.DataFrame) -> pl.DataFrame:
     """
-    Compute order book imbalance from LOB snapshots.
+    根据 LOB 快照计算订单簿不平衡。
 
-    Imbalance at best level: (bid_size_0 - ask_size_0) / (bid_size_0 + ask_size_0)
+    最优价位不平衡：
+    `(bid_size_0 - ask_size_0) / (bid_size_0 + ask_size_0)`。
 
-    Note: We add +1 to the denominator to avoid division by zero when both
-    sides are empty. This creates a slight bias toward zero for small values,
-    which is acceptable for analysis purposes.
+    当买卖两侧均为空时，分母加 1 以避免除零。该处理会使较小数值略微向零偏移，
+    但在本分析中可以接受。
     """
     bid_col = "bid_size_0" if "bid_size_0" in lob_df.columns else None
     ask_col = "ask_size_0" if "ask_size_0" in lob_df.columns else None
@@ -851,26 +839,26 @@ def compute_book_imbalance(lob_df: pl.DataFrame) -> pl.DataFrame:
 
     result = lob_df.clone()
 
-    # Ensure spread column exists for downstream filtering
+    # 确保下游筛选所需的 `spread` 列存在。
     if "spread" not in result.columns:
         if "best_ask" in result.columns and "best_bid" in result.columns:
             result = result.with_columns((pl.col("best_ask") - pl.col("best_bid")).alias("spread"))
 
-    # Ensure mid_price exists
+    # 确保 `mid_price` 列存在。
     if "mid_price" not in result.columns:
         if "best_ask" in result.columns and "best_bid" in result.columns:
             result = result.with_columns(
                 ((pl.col("best_ask") + pl.col("best_bid")) / 2).alias("mid_price")
             )
 
-    # Compute imbalance (add 1 to denominator to avoid div-by-zero)
+    # 计算不平衡；分母加 1 以避免除零。
     result = result.with_columns(
         ((pl.col(bid_col) - pl.col(ask_col)) / (pl.col(bid_col) + pl.col(ask_col) + 1)).alias(
             "book_imbalance"
         )
     )
 
-    # Compute future returns for predictability analysis
+    # 计算未来收益率，用于预测能力分析。
     if "mid_price" in result.columns:
         result = result.with_columns(
             (pl.col("mid_price").pct_change().shift(-1) * 10000).alias("future_return_bps")
@@ -880,54 +868,54 @@ def compute_book_imbalance(lob_df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ## 5. Multi-Stock OFI Analysis: Correlation with Returns
+# ## 5. 多股票 OFI 分析：与收益率的相关性
 #
-# Order Flow Imbalance (OFI) measures buying vs selling pressure over time:
-# OFI = (Bid Adds - Bid Removes) - (Ask Adds - Ask Removes)
+# 订单流不平衡（OFI）衡量买卖压力随时间的变化：
+# OFI =（买盘新增量 − 买盘移除量）−（卖盘新增量 − 卖盘移除量）。
 #
-# Positive OFI → net buying pressure (more bids added/asks removed)
-# Negative OFI → net selling pressure (more asks added/bids removed)
+# 正 OFI 表示净买入压力，即新增买盘或移除卖盘更多；负 OFI 表示净卖出压力，即新增
+# 卖盘或移除买盘更多。
 #
-# This section examines OFI's predictive power across 50 stocks stratified by activity.
+# 本节按交易活跃度分层，检验 OFI 在 50 只股票上的预测能力。
 #
-# **Key finding**: OFI shows **weak, noisy correlation** with subsequent returns when
-# used naively. Correlations range from -0.3 to +0.5 with high variance.
+# **主要发现**：直接使用 OFI 时，它与后续收益率只呈现**较弱且噪声较大的相关性**，
+# 相关系数约在 −0.3 至 +0.5 之间，横截面方差很高。
 #
-# **Implication**: Raw OFI isn't directly tradeable. Chapter 6 shows how **conditional
-# signals**—extreme OFI events plus spread dynamics—extract the actual edge.
+# **含义**：原始 OFI 不能直接作为可交易信号。第 6 章将极端 OFI 事件与价差动态结合，
+# 构造有条件信号以提取可用信息。
 #
-# To regenerate with different stocks:
+# 使用其他股票重新生成结果：
 # ```bash
 # ITCH_SYMBOL=XYZ uv run python 02_itch_lob_reconstruction.py
 # ```
 
 
 # %% [markdown]
-# ### Compute Per-Stock OFI Correlation
+# ### 计算单只股票的 OFI 相关性
 #
-# Measure OFI-to-return correlation for a single stock using 1-minute buckets.
+# 使用 1 分钟时间桶，计算单只股票的 OFI 与收益率相关性。
 
 
 # %% — single function body, cannot split
 def compute_ofi_correlation(lob_df: pl.DataFrame, symbol: str) -> dict | None:
-    """Compute OFI → return correlation for a single stock.
+    """计算单只股票的 OFI 与后续收益率相关性。
 
-    Uses pre-computed OFI from LOB snapshots (generated in notebook 02).
-    Aggregates to 1-minute buckets for correlation with next-minute returns.
+    使用 Notebook 02 写入 LOB 快照的预计算 OFI，按 1 分钟聚合后与下一分钟收益率
+    计算相关性。
 
-    Args:
-        lob_df: LOB snapshot DataFrame with ofi, mid_price columns
-        symbol: Stock symbol (for reporting)
+    参数：
+        lob_df：包含 `ofi` 与 `mid_price` 列的 LOB 快照 DataFrame。
+        symbol：用于结果报告的股票代码。
 
-    Returns:
-        Dictionary with symbol, bucket_count, correlation, or None if insufficient data
+    返回：
+        包含股票代码、时间桶数量和相关系数的字典；数据不足时返回 `None`。
     """
-    # Check if OFI column exists (generated by reconstruct_lob_with_ofi)
+    # 检查 `reconstruct_lob_with_ofi` 生成的 OFI 列是否存在。
     if "ofi" not in lob_df.columns:
         print(f"  {symbol}: No OFI column - rerun notebook 02 for this symbol")
         return None
 
-    # Aggregate to 1-minute buckets
+    # 聚合为 1 分钟时间桶。
     df = (
         lob_df.with_columns(pl.col("timestamp").dt.truncate("1m").alias("bucket"))
         .group_by("bucket")
@@ -938,12 +926,12 @@ def compute_ofi_correlation(lob_df: pl.DataFrame, symbol: str) -> dict | None:
         .sort("bucket")
     )
 
-    # Compute next-minute returns
+    # 计算下一分钟收益率。
     df = df.with_columns(
         (pl.col("mid_price").pct_change().shift(-1) * 10000).alias("next_return_bps")
     )
 
-    # Filter to valid observations
+    # 筛选有效观测。
     valid = df.filter(pl.col("ofi_1m").is_not_null() & pl.col("next_return_bps").is_finite())
 
     if len(valid) < 50:
@@ -952,7 +940,7 @@ def compute_ofi_correlation(lob_df: pl.DataFrame, symbol: str) -> dict | None:
     ofi_arr = valid["ofi_1m"].to_numpy()
     returns = valid["next_return_bps"].to_numpy()
 
-    # Use signed log transform for correlation (reduces outlier domination)
+    # 使用有符号对数变换计算相关性，降低极端值的主导作用。
     ofi_log = np.sign(ofi_arr) * np.log1p(np.abs(ofi_arr))
     correlation = np.corrcoef(ofi_log, returns)[0, 1]
 
@@ -965,14 +953,14 @@ def compute_ofi_correlation(lob_df: pl.DataFrame, symbol: str) -> dict | None:
 
 
 # %% [markdown]
-# ### Load Order Counts
+# ### 加载订单数量
 #
-# Count daily orders per stock from Add Order (A) messages for activity stratification.
+# 根据 Add Order（A）消息统计各股票的每日订单数，用于活跃度分层。
 
 
 # %%
 def load_order_counts() -> dict[str, int]:
-    """Load daily order counts per stock from A (add order) messages."""
+    """根据 A 类 Add Order 消息统计各股票的每日订单数。"""
     a_path = MESSAGES_DIR / "A"
     if not a_path.exists():
         return {}
@@ -984,16 +972,16 @@ def load_order_counts() -> dict[str, int]:
 
 
 # %% [markdown]
-# ### Run Multi-Stock OFI Analysis
+# ### 执行多股票 OFI 分析
 #
-# Compute OFI-return correlation across all available stocks.
+# 计算所有可用股票的 OFI 与收益率相关性。
 
 
 # %%
 def analyze_all_stocks_ofi(
     lob_data: dict, order_counts: dict[str, int] | None = None
 ) -> list[dict]:
-    """Compute OFI → return correlation for all available stocks."""
+    """计算所有可用股票的 OFI 与后续收益率相关性。"""
     if order_counts is None:
         order_counts = load_order_counts()
 
@@ -1001,31 +989,31 @@ def analyze_all_stocks_ofi(
     for symbol, df in lob_data.items():
         result = compute_ofi_correlation(df, symbol)
         if result is not None:
-            # Add order count (more intuitive measure of activity)
+            # 加入订单数量，作为更直观的活跃度指标。
             result["order_count"] = order_counts.get(symbol, 0)
             results.append(result)
     return sorted(results, key=lambda x: x["corr"], reverse=True)
 
 
 # %% [markdown]
-# ### Plot OFI vs Returns
+# ### 绘制 OFI 与收益率关系
 #
-# Scatter plot showing activity level versus OFI-return correlation across stocks.
+# 使用散点图展示不同股票的活跃度与 OFI–收益率相关性。
 
 
 # %% — single function body, cannot split
 def plot_ofi_vs_returns(results: list[dict], ax=None):
-    """Plot scatter of order count (activity) vs OFI → return correlation.
+    """绘制订单数量（活跃度）与 OFI–收益率相关性的散点图。
 
-    This figure demonstrates that **Order Flow Imbalance (OFI)** has weak, noisy
-    correlation with subsequent returns when used naively across stocks.
+    该图说明：在股票横截面上直接使用**订单流不平衡（OFI）**时，它与后续收益率的
+    相关性较弱且噪声较大。
 
-    The message: raw microstructure features aren't directly tradeable. Chapter 6
-    shows how conditional signals (extreme OFI events, spread dynamics) extract the edge.
+    原始微观结构特征不能直接交易。第 6 章说明如何结合极端 OFI 事件和价差动态，
+    构造条件信号。
 
-    Args:
-        results: List of dicts with 'symbol', 'order_count', 'corr'
-        ax: Optional matplotlib axis (creates new figure if None)
+    参数：
+        results：包含 `symbol`、`order_count`、`corr` 的字典列表。
+        ax：可选的 matplotlib axis；未提供时创建新图。
     """
     if not results:
         print("No results to plot")
@@ -1036,13 +1024,12 @@ def plot_ofi_vs_returns(results: list[dict], ax=None):
     else:
         fig = ax.get_figure()
 
-    # Use order_count as x-axis (more intuitive than buckets)
+    # 横轴使用订单数量，比时间桶数量更直观。
     order_counts = np.array([r.get("order_count", r.get("buckets", 0)) for r in results])
     corrs = np.array([r["corr"] for r in results])
     symbols = [r["symbol"] for r in results]
 
-    # Use coolwarm colormap - publication-friendly, works in grayscale
-    # Blue = negative correlation, Red = positive correlation
+    # 使用适合出版且在灰度下仍可辨识的 coolwarm 配色：蓝色表示负相关，红色表示正相关。
     scatter = ax.scatter(
         order_counts,
         corrs,
@@ -1055,15 +1042,14 @@ def plot_ofi_vs_returns(results: list[dict], ax=None):
         linewidth=1.5,
     )
 
-    # Labels for each symbol
+    # 标注各股票代码。
     for sym, oc, c in zip(symbols, order_counts, corrs, strict=False):
         ax.annotate(
             sym, (oc, c), textcoords="offset points", xytext=(8, 5), fontsize=9, fontweight="bold"
         )
 
-    # No trend line - the point is that naive correlation shows no clear pattern
-    # This sets up Chapter 6's insight: you need conditional signals (extreme events,
-    # spread dynamics) to extract a tradeable edge from order flow data.
+    # 不绘制趋势线，因为此图需要呈现直接相关性没有清晰模式。第 6 章进一步说明，只有
+    # 将极端事件与价差动态等条件结合，才能从订单流中提取可交易信息。
 
     ax.set_xscale("log")
     ax.set_xlabel("Daily Order Count (log scale)", fontsize=12)
@@ -1077,23 +1063,23 @@ def plot_ofi_vs_returns(results: list[dict], ax=None):
     ax.grid(True, alpha=0.3)
 
     cbar = plt.colorbar(scatter, ax=ax, label="ρ (correlation)")
-    cbar.ax.axhline(0, color="gray", linewidth=1)  # Mark zero on colorbar
+    cbar.ax.axhline(0, color="gray", linewidth=1)  # 在色条上标出零点。
 
 
 # %% [markdown]
-# ### Grayscale Version for Print
+# ### 用于印刷的灰度版本
 #
-# Create a grayscale version of the OFI vs returns scatter plot for print publication.
+# 生成 OFI 与收益率散点图的灰度版本，供印刷出版使用。
 
 
 # %%
 def plot_ofi_vs_returns_grayscale(results: list[dict]):
-    """Create grayscale version for print publication.
+    """创建用于印刷出版的灰度版本。
 
-    Uses marker shapes and sizes to distinguish stocks instead of color.
+    使用标记形状和大小区分股票，不依赖颜色。
 
-    Args:
-        results: List of dicts with 'symbol', 'order_count', 'corr'
+    参数：
+        results：包含 `symbol`、`order_count`、`corr` 的字典列表。
     """
     if not results:
         print("No results to plot")
@@ -1105,17 +1091,17 @@ def plot_ofi_vs_returns_grayscale(results: list[dict]):
     corrs = np.array([r["corr"] for r in results])
     symbols = [r["symbol"] for r in results]
 
-    # Uniform gray for all dots - correlation is already shown on Y-axis
+    # 所有散点统一使用灰色；相关系数已由纵轴表示。
     scatter = ax.scatter(
         order_counts,
         corrs,
         s=150,
-        c="0.5",  # Medium gray
+        c="0.5",  # 中灰色。
         edgecolor="black",
         linewidth=1.5,
     )
 
-    # Labels for each symbol
+    # 标注各股票代码。
     for sym, oc, c in zip(symbols, order_counts, corrs, strict=False):
         ax.annotate(
             sym, (oc, c), textcoords="offset points", xytext=(8, 5), fontsize=9, fontweight="bold"
@@ -1134,11 +1120,10 @@ def plot_ofi_vs_returns_grayscale(results: list[dict]):
 
 
 # %%
-# Fixed set of 50 symbols for reproducible Figure 3.3
-# Stratified by activity level (5 strata x 10 symbols each)
-# Generated from symbols with verified LOB reconstruction and OFI data
+# 图 3.3 固定使用 50 只股票，以保证结果可复现。按活跃度分为 5 层，每层 10 只，
+# 均来自已验证 LOB 重建和 OFI 数据的标的。
 _HIGH_AND_MID_ACTIVITY = [
-    # Stratum 1: high activity
+    # 第 1 层：高活跃度。
     "QQQ",
     "SPY",
     "TQQQ",
@@ -1149,7 +1134,7 @@ _HIGH_AND_MID_ACTIVITY = [
     "XLK",
     "SH",
     "MSFT",
-    # Stratum 2: medium-high activity
+    # 第 2 层：中高活跃度。
     "DBO",
     "NWS",
     "AAWW",
@@ -1160,7 +1145,7 @@ _HIGH_AND_MID_ACTIVITY = [
     "FPX",
     "FUT",
     "PRTY",
-    # Stratum 3: medium activity
+    # 第 3 层：中等活跃度。
     "CDMO",
     "DWX",
     "RYF",
@@ -1174,9 +1159,9 @@ _HIGH_AND_MID_ACTIVITY = [
 ]
 
 # %%
-# Lower-activity strata for Figure 3.3
+# 图 3.3 的低活跃度分层。
 _LOW_ACTIVITY = [
-    # Stratum 4: medium-low activity
+    # 第 4 层：中低活跃度。
     "AUG",
     "ISR",
     "ELAT",
@@ -1187,7 +1172,7 @@ _LOW_ACTIVITY = [
     "UBP-K",
     "CIK",
     "AIRI",
-    # Stratum 5: low activity
+    # 第 5 层：低活跃度。
     "VGI",
     "PMM",
     "WINS",
@@ -1203,18 +1188,18 @@ _LOW_ACTIVITY = [
 FIGURE_3_3_SYMBOLS = _HIGH_AND_MID_ACTIVITY + _LOW_ACTIVITY
 
 # %%
-# Filter to symbols with OFI data for Figure 3.3
+# 为图 3.3 筛选具有 OFI 数据的标的。
 figure_lob_data = {
     s: lob_data[s] for s in FIGURE_3_3_SYMBOLS if s in lob_data and "ofi" in lob_data[s].columns
 }
 print(f"\nFigure 3.3: Using {len(figure_lob_data)}/{len(FIGURE_3_3_SYMBOLS)} symbols")
 
-# Run multi-stock OFI analysis on fixed symbol set
+# 在固定标的集合上执行多股票 OFI 分析。
 multi_stock_results = analyze_all_stocks_ofi(figure_lob_data)
 
 if len(multi_stock_results) >= 3:
-    # Persist the 50-stock cross-section so book figure scripts can rebuild
-    # Figure 3.3 without re-executing the notebook (Hard Rule 15).
+    # 保存 50 只股票的截面结果，使书稿绘图脚本无需重新执行 Notebook 即可重建
+    # 图 3.3，满足 Hard Rule 15。
     results_df = pl.DataFrame(
         [
             {
@@ -1231,11 +1216,11 @@ if len(multi_stock_results) >= 3:
     results_df.write_parquet(results_path)
     print(f"Persisted Fig 3.3 cross-section: {results_path} ({len(results_df)} symbols)")
 
-    # Generate Figure 3.3 from actual data (color version)
+    # 根据实际数据生成图 3.3 彩色版本。
     plot_ofi_vs_returns(multi_stock_results)
     plt.show()
 
-    # Generate grayscale version for print publication
+    # 生成用于印刷出版的灰度版本。
     plot_ofi_vs_returns_grayscale(multi_stock_results)
     plt.show()
 else:
@@ -1247,7 +1232,7 @@ else:
     print("   Run notebook 02 with multiple symbols (AAPL, MSFT, UGA, JMST) to see spectrum.")
 
 # %%
-# Print summary
+# 输出汇总结果。
 print("\nFigure 3.3: OFI → Return Correlation Across Stocks")
 print("=" * 55)
 print(f"{'Symbol':<8} {'Orders':>12} {'Correlation':>12}")
@@ -1270,28 +1255,28 @@ if len(multi_stock_results) >= 3:
     print("  Chapter 6 shows how conditional signals extract the edge.")
 
 # %% [markdown]
-# ## 6. Summary Statistics
+# ## 6. 汇总统计
 #
-# Compute summary metrics for the LOB data we analyzed.
+# 计算本节所用 LOB 数据的汇总指标。
 
 
 # %%
 def compute_liquidity_summary(lob_df: pl.DataFrame) -> dict:
-    """Compute liquidity summary metrics from LOB data."""
+    """根据 LOB 数据计算流动性汇总指标。"""
     metrics = {}
 
-    # Spread metrics
+    # 价差指标。
     if "spread" in lob_df.columns:
         valid = lob_df.filter(pl.col("spread") > 0)["spread"]
         if len(valid) > 0:
             metrics["mean_spread"] = valid.mean()
             metrics["median_spread"] = valid.median()
 
-    # Price
+    # 价格。
     if "mid_price" in lob_df.columns:
         metrics["mean_price"] = lob_df["mid_price"].mean()
 
-    # Depth at best level
+    # 最优价位深度。
     if "bid_size_0" in lob_df.columns:
         metrics["mean_bid_depth"] = lob_df["bid_size_0"].mean()
     if "ask_size_0" in lob_df.columns:
@@ -1301,7 +1286,7 @@ def compute_liquidity_summary(lob_df: pl.DataFrame) -> dict:
 
 
 # %%
-# Print summary for available stocks
+# 输出可用股票的汇总结果。
 if lob_data:
     print("\n" + "=" * 60)
     print("LOB Analysis Summary")
@@ -1323,43 +1308,40 @@ if lob_data:
 
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# ### Empirical Patterns Demonstrated
+# ### 实证模式
 #
-# | Pattern | Finding | Implication |
-# |---------|---------|-------------|
-# | **Spread dynamics** | Intraday U-shape in spreads | Time-of-day conditioning matters |
-# | **Naive imbalance** | Weak, noisy correlation with returns | Raw features aren't tradeable |
-# | **Liquidity spectrum** | 100x+ depth variation across stocks | Normalization required |
-# | **Book reconstruction** | Valid spreads confirm correct parsing | Quality check |
+# | 模式 | 发现 | 含义 |
+# |------|------|------|
+# | **价差动态** | 价差呈日内 U 形 | 信号需要控制日内时段效应 |
+# | **直接使用不平衡指标** | 与收益率的相关性弱且噪声大 | 原始特征不能直接交易 |
+# | **流动性谱** | 不同股票的深度相差 100 倍以上 | 必须标准化 |
+# | **订单簿重建** | 有效正价差可以确认解析质量 | 可作为质量检查 |
 #
-# ### The Signal Extraction Problem
+# ### 信号提取问题
 #
-# Figure 3.3 demonstrates a key lesson: **naive order flow metrics don't work**.
-# Across the 50 NASDAQ stocks, the bucketed OFI→return correlation has a
-# cross-stock mean of ρ ≈ 0.01 with a standard deviation of ≈ 0.10 and a
-# range from −0.35 to 0.16 — i.e. centred on noise with high cross-stock
-# dispersion.
+# 图 3.3 说明一个关键问题：**直接使用订单流指标通常无效**。在 50 只 NASDAQ 股票中，
+# 分桶 OFI 与收益率相关系数的横截面均值约为 ρ = 0.01，标准差约为 0.10，范围为
+# −0.35 至 0.16。结果以零为中心，且股票间离散程度很高。
 #
-# **What's missing?** Chapter 6's order flow reversal strategy shows that tradeable
-# signals emerge only when you condition on:
-# - **Extreme events**: One-sided flow above threshold percentiles
-# - **Spread dynamics**: Transient spread dislocation (expansion ratio)
-# - **Time-of-day**: Open and close behave differently than midday
+# **缺少哪些条件？** 第 6 章的订单流反转策略表明，可交易信号需要同时控制：
+# - **极端事件**：单侧订单流超过指定分位数阈值；
+# - **价差动态**：价差短时偏离正常水平，例如扩张比率异常；
+# - **日内时段**：开盘、午间和收盘前的市场行为不同。
 #
-# ### Bridge to Later Chapters
+# ### 与后续章节的联系
 #
-# | Chapter | How These Patterns Connect |
-# |---------|---------------------------|
-# | **Chapter 6** | Order flow reversal strategy with conditional signals |
-# | **Chapter 8** | Feature engineering: spread, imbalance, time-of-day |
-# | **Chapter 9** | Evaluating microstructure signal decay |
-# | **Chapter 19** | Price impact modeling using liquidity |
+# | 章节 | 关联内容 |
+# |------|----------|
+# | **第 6 章** | 使用条件信号构建订单流反转策略 |
+# | **第 8 章** | 价差、不平衡和日内时段特征工程 |
+# | **第 9 章** | 评估微观结构信号衰减 |
+# | **第 19 章** | 使用流动性指标建立价格冲击模型 |
 #
 # ---
 #
-# ## Reference
+# ## 参考文献
 #
 # Bouchaud, J.-P., Bonart, J., Donier, J., & Gould, M. (2018).
 # *Trades, Quotes and Prices: Financial Markets Under the Microscope*.

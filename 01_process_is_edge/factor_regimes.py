@@ -14,62 +14,58 @@
 # ---
 
 # %% [markdown]
-# # Factor-Based Regime Detection
+# # 基于因子的市场状态识别
 #
-# **Chapter 1 · §1.4 Market Regimes: Change Is the Constant**
+# **第 1 章 · §1.4 市场状态：变化才是常态**
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
+# ## 研究目的
 #
-# Demonstrates unsupervised learning for market regime detection using Gaussian Mixture Models (GMM)
-# on factor returns from the AQR Century of Factor Premia dataset.
+# 使用 AQR Century of Factor Premia 数据集的因子收益率，通过高斯混合模型（GMM）
+# 进行无监督市场状态识别。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# - Apply GMM clustering to factor return time series.
-# - Evaluate cluster count with BIC, AIC, and silhouette scores.
-# - Visualize regime timelines with historical event annotations.
-# - Compare factor performance across regimes.
+# - 对因子收益率时间序列应用 GMM 聚类。
+# - 使用 BIC、AIC 与轮廓系数评估聚类数量。
+# - 绘制市场状态时间轴，并标注重要历史事件。
+# - 比较不同市场状态下的因子表现。
 #
-# ## Book Reference
+# ## 对应章节
 #
-# Section 1.4 of Chapter 1, "Market Regimes: Change Is the Constant" — style-regime view that
-# precedes the macro-regime view in `macro_regimes.py`.
+# 第 1 章 §1.4“市场状态：变化才是常态”。本 notebook 先从风格因子识别市场状态，
+# `macro_regimes.py` 随后改用宏观变量进行分析。
 #
-# ## Prerequisites
+# ## 前置知识与数据
 #
-# - Familiarity with monthly return series and StandardScaler-style preprocessing.
-# - Conceptual exposure to mixture models and information criteria.
-# - AQR Century of Factor Premia parquet at `data/aqr_factors/` (download via
-#   `uv run python data/factors/aqr_download.py` if missing).
+# - 熟悉月度收益率序列以及 `StandardScaler` 一类的标准化预处理。
+# - 了解混合模型与信息准则的基本概念。
+# - `data/aqr_factors/` 中已存在 AQR Century of Factor Premia 的 Parquet 数据；若缺失，
+#   执行 `uv run python data/factors/aqr_download.py` 下载。
 #
-# ## Background
+# ## 背景
 #
-# Inspired by [Two Sigma's 2021 paper](https://www.twosigma.com/articles/a-machine-learning-approach-to-regime-modeling/)
-# which uses GMM on an 18-factor "Factor Lens" to identify four market regimes. We work with
-# AQR's longer history (1927+) over Value, Momentum, Carry, and Defensive across multiple asset
-# classes. There is no objectively "correct" number of regimes; we sweep 2–6 clusters to show
-# how granularity shapes the regime map.
+# [Two Sigma 2021 年的研究](https://www.twosigma.com/articles/a-machine-learning-approach-to-regime-modeling/)
+# 使用 GMM 对 18 因子的“Factor Lens”进行建模，并识别出四种市场状态。本例改用 AQR
+# 自 1927 年起的长历史数据，覆盖多个资产类别中的 Value、Momentum、Carry 和 Defensive
+# 因子。市场状态数量没有唯一的客观答案，因此这里遍历 2 至 6 个聚类，观察划分粒度如何
+# 改变状态图谱。
 #
-# ### Scope: descriptive, not predictive
+# ### 分析边界：只作描述，不作预测
 #
-# This notebook fits the GMM and the StandardScaler on the **entire factor-return history**
-# and then assigns regime labels back over that same history. The result is an *ex-post*
-# characterization of how the factor space partitions, useful for narrative and for
-# visualizing where macro events fall within the partitioning. It is **not** a regime
-# classifier that can be used for prediction: using these labels as features in a trading
-# strategy would constitute look-ahead because the partition itself was estimated with
-# future data. Lookahead-safe label construction (walk-forward fitting, point-in-time
-# information sets, embargoed cross-validation) is introduced from Chapter 6 onward, and
-# the case-study chapters (Ch16-20) demonstrate how predictive regime features are
-# constructed and evaluated.
+# 本 notebook 使用**完整的因子收益率历史**拟合 GMM 与 `StandardScaler`，随后再把状态标签
+# 回填到同一段历史。因此，结果只是对因子空间划分的*事后描述*，适合解释市场阶段，并观察
+# 宏观事件落在哪些状态中。它**不是**可直接用于预测的状态分类器。若把这些标签直接作为交易
+# 策略特征，就会产生前视偏差，因为聚类边界在估计时已经使用了未来数据。第 6 章起将介绍
+# 避免前视的标签构造方法，包括 walk-forward 拟合、point-in-time 信息集和带 embargo 的
+# 交叉验证；第 16 至 20 章的案例研究会进一步说明如何构造并评估可用于预测的状态特征。
 
 # %% [markdown]
-# ## Imports
+# ## 导入依赖
 
 # %%
-"""Factor-Based Regime Detection — unsupervised regime detection using GMM on AQR factor returns."""
+"""基于因子的市场状态识别：对 AQR 因子收益率使用 GMM 进行无监督状态划分。"""
 
 from __future__ import annotations
 
@@ -95,11 +91,11 @@ from utils.paths import get_output_dir
 from utils.reproducibility import set_global_seeds
 
 # %% tags=["parameters"]
-# Production defaults (Papermill overrides for testing)
+# 生产环境默认值；测试时由 Papermill 覆盖
 SEED = 42
 
 # %% [markdown]
-# ## Configuration
+# ## 参数配置
 
 # %%
 OUTPUT_DIR = get_output_dir(1, "factor_regimes")
@@ -109,16 +105,16 @@ set_global_seeds(SEED)
 
 
 # %% [markdown]
-# ## Helper Functions
+# ## 辅助函数
 #
-# A small container for GMM fit diagnostics, and a grid-search function
-# that fits multiple cluster counts and reports BIC, AIC, and silhouette.
+# 定义 GMM 拟合诊断结果的数据容器，以及遍历多个聚类数量并报告 BIC、AIC
+# 与轮廓系数的网格搜索函数。
 
 
 # %%
 @dataclass(frozen=True)
 class GmmFitResult:
-    """Results from fitting a Gaussian Mixture Model."""
+    """高斯混合模型的拟合结果。"""
 
     model: GaussianMixture
     labels: np.ndarray
@@ -129,8 +125,8 @@ class GmmFitResult:
 
 
 # %% [markdown]
-# ### Grid Search for Optimal Cluster Count
-# Fit GMM across multiple cluster counts and evaluate with BIC, AIC, and silhouette.
+# ### 搜索合适的聚类数量
+# 对多个聚类数量拟合 GMM，并使用 BIC、AIC 与轮廓系数进行评估。
 
 
 # %%
@@ -140,10 +136,10 @@ def fit_gmm_grid(
     random_state: int = SEED,
 ) -> dict[int, GmmFitResult]:
     """
-    Fit a grid of GaussianMixture models and report diagnostics.
+    对一组聚类数量拟合 GaussianMixture，并返回诊断指标。
 
-    BIC and AIC are more appropriate for mixture models than silhouette,
-    but silhouette can still be helpful as a coarse separation check.
+    对混合模型而言，BIC 和 AIC 比轮廓系数更合适；轮廓系数仍可用于粗略检查
+    各聚类之间的分离程度。
     """
     results: dict[int, GmmFitResult] = {}
     for n in n_components_list:
@@ -172,7 +168,7 @@ def fit_gmm_grid(
 
 
 # %% [markdown]
-# ## Load Factor Data
+# ## 读取因子数据
 
 # %%
 aqr_raw_pl = AQRFactorProvider().fetch("century_premia")
@@ -184,24 +180,24 @@ date_range = aqr_raw_pl.select(
 print(f"Date range: {date_range['min'][0]} to {date_range['max'][0]}")
 
 # %% [markdown]
-# ## Understanding the Data
+# ## 数据说明
 #
-# The AQR "Century of Factor Premia" dataset contains monthly returns for various factor
-# strategies across asset classes. Key columns we use:
+# AQR “Century of Factor Premia”数据集收录了多个资产类别中不同因子策略的月度收益率。
+# 本例使用的主要字段如下：
 #
-# | Factor | Description |
+# | 因子 | 含义 |
 # |--------|-------------|
-# | **Equity indices Market** | Global developed equity market return (value-weighted) |
-# | **All asset classes Value** | Cross-asset value factor (long cheap, short expensive) |
-# | **All asset classes Momentum** | Cross-asset momentum (long top-quantile past returns, short bottom-quantile) |
-# | **All asset classes Carry** | Cross-asset carry (long high yield, short low yield) |
-# | **All asset classes Defensive** | Cross-asset low-risk anomaly |
+# | **Equity indices Market** | 全球发达市场股票收益率（市值加权） |
+# | **All asset classes Value** | 跨资产 Value 因子（做多低估资产、做空高估资产） |
+# | **All asset classes Momentum** | 跨资产 Momentum 因子（做多历史收益率最高分位、做空最低分位） |
+# | **All asset classes Carry** | 跨资产 Carry 因子（做多高收益资产、做空低收益资产） |
+# | **All asset classes Defensive** | 跨资产低风险异象 |
 #
-# The "Equity indices Market" is what you'd earn investing in a global equity index -
-# essentially the aggregate return from holding developed market stocks.
+# `Equity indices Market` 可理解为投资全球股票指数获得的收益，本质上是持有发达市场
+# 股票组合的总体回报。
 
 # %% [markdown]
-# ## Select Factors
+# ## 选择因子
 
 # %%
 factor_cols = [
@@ -224,7 +220,7 @@ for col in available_cols:
     print(f"  {col}: {na_pct:.1f}% missing")
 
 # %% [markdown]
-# ## Prepare Data for Clustering
+# ## 准备聚类数据
 
 # %%
 factors_pl = (
@@ -245,22 +241,22 @@ print(
 )
 
 # %% [markdown]
-# ## Regime Detection with GMM
+# ## 使用 GMM 识别市场状态
 
 # %%
 n_regimes_list = [2, 3, 4, 5, 6]
 
-# Fit GMM grid
+# 遍历聚类数量并拟合 GMM
 gmm_grid = fit_gmm_grid(factors_scaled, n_regimes_list)
 
-# Also fit K-Means for comparison
+# 同时拟合 K-Means，作为对照
 kmeans_results = {}
 for n in n_regimes_list:
     kmeans = KMeans(n_clusters=n, random_state=SEED, n_init=10)
     labels = kmeans.fit_predict(factors_scaled)
     kmeans_results[n] = (kmeans, labels)
 
-# Report model selection criteria as a DataFrame (lower BIC/AIC is better; higher silhouette is better).
+# 用 DataFrame 汇总模型选择指标：BIC/AIC 越低越好，轮廓系数越高越好。
 selection_df = pd.DataFrame(
     {
         "n": n_regimes_list,
@@ -282,20 +278,18 @@ selection_df.style.format(
 )
 
 # %% [markdown]
-# **Interpretation**: BIC is minimised at K=2 (26,170) and silhouette is maximised
-# at K=2 (0.27); AIC keeps falling out to K=6 (24,930). BIC penalises model complexity
-# more heavily than AIC, making it the standard choice when the goal is interpretability
-# rather than maximum likelihood. We proceed with K=2 — a Risk-On / Risk-Off split that
-# both BIC and silhouette select on this 1927-2024 panel.
+# **结果解读**：K=2 时 BIC 最低（26,170），轮廓系数最高（0.27）；AIC 则持续下降，
+# 到 K=6 时为 24,930。BIC 对模型复杂度的惩罚强于 AIC，因此当目标是可解释性而非单纯
+# 最大化似然时，通常优先参考 BIC。后续采用 K=2，将样本划分为 Risk-On 与 Risk-Off；
+# 对 1927—2024 年的面板数据，BIC 和轮廓系数均支持这一选择。
 #
-# The silhouette scores turn negative for K≥4 (−0.02 at K=4, near-zero for K=5 and K=6),
-# indicating that higher cluster counts produce overlapping, poorly separated regimes.
+# 当 K≥4 时，轮廓系数转为负值（K=4 时为 −0.02，K=5 和 K=6 时接近 0），说明增加
+# 聚类数量后，各状态重叠较多，分离度较差。
 
 # %% [markdown]
-# ## Model Selection Visualization
+# ## 模型选择可视化
 #
-# The charts below show BIC, AIC, and silhouette scores for different cluster counts.
-# Note the y-axis is scaled to highlight differences between models.
+# 下图比较不同聚类数量对应的 BIC、AIC 与轮廓系数。纵轴经过缩放，以便观察模型之间的差异。
 
 # %%
 metrics = {
@@ -307,7 +301,7 @@ metrics = {
 # %%
 fig, axes = plt.subplots(1, 3, figsize=(14, 4))
 
-# BIC (lower is better) - zoomed y-axis
+# BIC 越低越好；缩放纵轴以突出差异
 ax = axes[0]
 bars = ax.bar(n_regimes_list, metrics["BIC"], color="steelblue", edgecolor="black")
 best_idx = np.argmin(metrics["BIC"])
@@ -316,12 +310,12 @@ ax.set_xlabel("Number of Clusters", fontsize=11)
 ax.set_ylabel("BIC (lower is better)", fontsize=11)
 ax.set_title("Bayesian Information Criterion", fontsize=12)
 ax.set_xticks(n_regimes_list)
-# Zoom y-axis to show differences more clearly
+# 缩放纵轴，使差异更清晰
 bic_min, bic_max = min(metrics["BIC"]), max(metrics["BIC"])
 bic_range = bic_max - bic_min
 ax.set_ylim(bic_min - 0.1 * bic_range, bic_max + 0.1 * bic_range)
 
-# AIC (lower is better) - zoomed y-axis
+# AIC 越低越好；缩放纵轴以突出差异
 ax = axes[1]
 bars = ax.bar(n_regimes_list, metrics["AIC"], color="steelblue", edgecolor="black")
 best_idx = np.argmin(metrics["AIC"])
@@ -330,12 +324,12 @@ ax.set_xlabel("Number of Clusters", fontsize=11)
 ax.set_ylabel("AIC (lower is better)", fontsize=11)
 ax.set_title("Akaike Information Criterion", fontsize=12)
 ax.set_xticks(n_regimes_list)
-# Zoom y-axis to show differences more clearly
+# 缩放纵轴，使差异更清晰
 aic_min, aic_max = min(metrics["AIC"]), max(metrics["AIC"])
 aic_range = aic_max - aic_min
 ax.set_ylim(aic_min - 0.1 * aic_range, aic_max + 0.1 * aic_range)
 
-# Silhouette (higher is better)
+# 轮廓系数越高越好
 ax = axes[2]
 bars = ax.bar(n_regimes_list, metrics["Silhouette"], color="steelblue", edgecolor="black")
 best_idx = np.argmax(metrics["Silhouette"])
@@ -354,7 +348,7 @@ plt.show()
 
 
 # %% [markdown]
-# ## Regime Timeline Visualization
+# ## 市场状态时间轴
 # %%
 def plot_regime_timeline(
     labels: np.ndarray,
@@ -363,19 +357,19 @@ def plot_regime_timeline(
     title: str,
     ax: Axes | None = None,
 ) -> Axes:
-    """Plot regime assignments as a timeline heatmap (one row per regime)."""
+    """将市场状态绘制为时间轴热力图，每种状态占一行。"""
     if ax is None:
         fig, ax = plt.subplots(figsize=(16, 0.8 * n_regimes + 1))
 
     years = [pd.Timestamp(ts).year for ts in dates]
 
-    # Create binary matrix: (n_regimes x n_months)
+    # 构造形状为 n_regimes × n_months 的二元矩阵
     regime_matrix = np.zeros((n_regimes, len(labels)))
     for i, label in enumerate(labels):
         regime_matrix[label, i] = 1
 
-    # Plot each regime as a swim lane. origin='lower' so data row k anchors
-    # at y=k (matching the "Regime k+1" yticklabel below).
+    # 将每种状态绘制为一条泳道。origin='lower' 使第 k 行数据锚定在 y=k，
+    # 与下方的“Regime k+1”纵轴标签一致。
     ax.imshow(
         regime_matrix,
         aspect="auto",
@@ -387,11 +381,11 @@ def plot_regime_timeline(
         origin="lower",
     )
 
-    # Y-axis: regime labels
+    # 纵轴：市场状态标签
     ax.set_yticks(range(n_regimes))
     ax.set_yticklabels([f"Regime {i + 1}" for i in range(n_regimes)], fontsize=10)
 
-    # X-axis: decade markers
+    # 横轴：每十年一个刻度
     year_ticks = []
     year_labels_list = []
     for j, year in enumerate(years):
@@ -405,7 +399,7 @@ def plot_regime_timeline(
     ax.set_xlabel("Year", fontsize=11)
     ax.set_title(title, fontsize=12)
 
-    # Add horizontal grid lines between regimes
+    # 在不同状态之间添加水平分隔线
     for i in range(1, n_regimes):
         ax.axhline(y=i - 0.5, color="white", linewidth=2)
 
@@ -413,7 +407,7 @@ def plot_regime_timeline(
 
 
 # %%
-# Create swim lane figures for each cluster count
+# 为每一种聚类数量绘制泳道图
 start_year = factors_df.index.min().year
 end_year = factors_df.index.max().year
 
@@ -429,7 +423,7 @@ for n in n_regimes_list:
         ax=ax,
     )
 
-    # Add metrics annotation
+    # 标注模型诊断指标
     bic = gmm_grid[n].bic
     aic = gmm_grid[n].aic
     sil = gmm_grid[n].silhouette
@@ -446,14 +440,13 @@ for n in n_regimes_list:
     plt.show()
 
 # %% [markdown]
-# ## Two-Regime View: Risk-On vs Risk-Off
+# ## 两状态视角：Risk-On 与 Risk-Off
 #
-# The two-regime split separates periods of broad factor outperformance from
-# periods of broad underperformance. It is the model that BIC and silhouette
-# select above; the analysis below characterises the two regimes empirically.
+# 两状态模型把多数因子整体表现较强和整体表现较弱的时期分开。上文的 BIC 与轮廓系数
+# 均选择了该模型；下文从数据出发刻画这两种状态。
 
 # %%
-# Historical events for annotation
+# 用于图中标注的历史事件
 historical_events = {
     1929: ("Great Crash", "top"),
     1937: ("Recession", "bottom"),
@@ -464,41 +457,40 @@ historical_events = {
     2020: ("COVID", "top"),
 }
 
-# Use n=2 for cleaner, more stable regime identification
+# 使用 n=2，以获得更清晰、稳定的状态划分
 n_regimes_book = 2
 labels_2 = gmm_grid[n_regimes_book].labels
 
-# Ex-post labeling for interpretability (NOT predictive)
+# 为便于解释进行事后命名；这些标签不能用于预测
 regime_equity_returns = factors_df["Equity indices Market"].groupby(labels_2).mean()
 good_regime = regime_equity_returns.idxmax()
 bad_regime = 1 - good_regime
 
 
 # %% [markdown]
-# ### Risk-On vs Risk-Off Regime Timeline
-# Swim lane panel showing regime assignment alongside cumulative equity returns.
+# ### Risk-On 与 Risk-Off 状态时间轴
+# 使用泳道图展示状态归属，并与股票累计收益率对照。
 
 
 # %%
 def plot_two_regime_view():
-    """Create swim lane + cumulative return figure for the two-regime model."""
-    # Create figure with swim lane panel + cumulative returns
+    """为两状态模型绘制泳道图和累计收益率图。"""
+    # 图中上半部分为状态泳道，下半部分为累计收益率
     fig, axes = plt.subplots(2, 1, figsize=(14, 5.5), height_ratios=[1, 2], sharex=True)
 
-    # Panel 1: Regime swim lanes
+    # 面板 1：市场状态泳道
     ax1 = axes[0]
 
-    # Create binary matrix: row 0 = Risk-Off, row 1 = Risk-On
+    # 构造二元矩阵：第 0 行为 Risk-Off，第 1 行为 Risk-On
     regime_matrix = np.zeros((2, len(labels_2)))
     for i, label in enumerate(labels_2):
         if label == good_regime:
-            regime_matrix[1, i] = 1  # Risk-On row
+            regime_matrix[1, i] = 1  # Risk-On 行
         else:
-            regime_matrix[0, i] = 1  # Risk-Off row
+            regime_matrix[0, i] = 1  # Risk-Off 行
 
-    # Use grayscale-friendly colors for swim lanes. origin='lower' so data
-    # row 0 (Risk-Off) anchors at the bottom of the axis and row 1 (Risk-On)
-    # at the top, matching the yticklabels below.
+    # 泳道图使用适合灰度显示的配色。origin='lower' 使第 0 行（Risk-Off）位于纵轴底部，
+    # 第 1 行（Risk-On）位于顶部，与下方纵轴标签的顺序一致。
     cmap_swim = ListedColormap(["white", "#2d2d2d"])
     ax1.imshow(
         regime_matrix,
@@ -511,12 +503,12 @@ def plot_two_regime_view():
         origin="lower",
     )
 
-    # Y-axis: regime labels
+    # 纵轴：市场状态标签
     ax1.set_yticks([0, 1])
     ax1.set_yticklabels(["Risk-Off", "Risk-On"], fontsize=10)
     ax1.axhline(y=0.5, color="gray", linewidth=1.5)
 
-    # X-axis setup
+    # 设置横轴
     years = [pd.Timestamp(ts).year for ts in factors_df.index]
     decade_ticks = []
     decade_labels = []
@@ -526,7 +518,7 @@ def plot_two_regime_view():
                 decade_ticks.append(j)
                 decade_labels.append(str(year))
 
-    # Add historical event markers (BLACK labels, not red)
+    # 标注历史事件；标签使用黑色而非红色
     for event_year, (event_label, pos) in historical_events.items():
         try:
             idx = next(j for j, y in enumerate(years) if y == event_year)
@@ -549,12 +541,12 @@ def plot_two_regime_view():
     ax1.set_xlim(0, len(labels_2))
     ax1.set_ylim(-0.5, 1.5)
 
-    # Panel 2: Cumulative equity returns colored by regime
+    # 面板 2：按市场状态着色的股票累计收益率
     ax2 = axes[1]
     equity_returns = factors_df["Equity indices Market"]
     cum_returns = (1 + equity_returns).cumprod()
 
-    # Plot with regime coloring
+    # 根据市场状态分段着色
     for i in range(len(cum_returns) - 1):
         color = "#d0d0d0" if labels_2[i] == good_regime else "#2d2d2d"
         ax2.plot(
@@ -568,7 +560,7 @@ def plot_two_regime_view():
     ax2.set_xticklabels(decade_labels, fontsize=9)
     ax2.grid(True, alpha=0.3)
 
-    # Annotations
+    # 图中注释
     ax2.annotate(
         f"${cum_returns.iloc[-1]:.0f}",
         xy=(len(cum_returns) - 1, cum_returns.iloc[-1]),
@@ -598,21 +590,20 @@ def plot_two_regime_view():
 
 plot_two_regime_view()
 # %% [markdown]
-# ## Volatility by Regime
+# ## 不同市场状态下的波动率
 #
-# A key question: does volatility differ meaningfully between regimes?
-# If Risk-Off periods have higher volatility, this validates using regime
-# detection for risk management.
+# 需要检验的核心问题是：不同状态下的波动率是否存在实质差异？如果 Risk-Off 时期的
+# 波动率显著更高，说明状态识别对风险管理具有参考价值。
 
 # %%
-# Calculate rolling volatility (12-month window, annualized)
+# 计算 12 个月滚动年化波动率
 equity_returns = factors_df["Equity indices Market"]
 rolling_vol = equity_returns.rolling(12).std() * np.sqrt(12)
 
-# Create regime indicator series
+# 构造市场状态指示序列
 regime_indicator = pd.Series(labels_2, index=factors_df.index)
 
-# Calculate volatility statistics by regime
+# 按市场状态计算波动率统计量
 vol_by_regime = []
 for regime, name in [(good_regime, "Risk-On"), (bad_regime, "Risk-Off")]:
     mask = regime_indicator == regime
@@ -630,24 +621,24 @@ vol_df = pd.DataFrame(vol_by_regime).set_index("Regime")
 
 
 # %% [markdown]
-# ### Volatility Regime Chart
-# Regime bands with rolling volatility, showing how risk environments differ.
+# ### 市场状态与波动率图
+# 将状态区间与滚动波动率放在同一张图中，比较不同风险环境。
 
 
 # %%
 def plot_volatility_by_regime():
-    """Plot regime bands and rolling volatility with comparison statistics."""
-    # Create figure with regime bands panel + volatility
+    """绘制市场状态区间、滚动波动率及其对比统计量。"""
+    # 上半部分显示状态区间，下半部分显示波动率
     fig, axes = plt.subplots(2, 1, figsize=(14, 5), height_ratios=[1, 3], sharex=True)
 
-    # Panel 1: Regime bands (same as the cumulative returns chart)
+    # 面板 1：市场状态区间，与累计收益率图保持一致
     ax1 = axes[0]
     regime_matrix = np.zeros((2, len(labels_2)))
     for i, label in enumerate(labels_2):
         if label == good_regime:
-            regime_matrix[1, i] = 1  # Risk-On row
+            regime_matrix[1, i] = 1  # Risk-On 行
         else:
-            regime_matrix[0, i] = 1  # Risk-Off row
+            regime_matrix[0, i] = 1  # Risk-Off 行
 
     cmap_regime = ListedColormap(["white", "#2d2d2d"])
     ax1.imshow(
@@ -665,10 +656,10 @@ def plot_volatility_by_regime():
     ax1.axhline(y=0.5, color="gray", linewidth=1)
     ax1.set_title("Regime Classification", fontsize=10)
 
-    # Panel 2: Volatility time series
+    # 面板 2：波动率时间序列
     ax2 = axes[1]
 
-    # Plot rolling volatility colored by regime
+    # 按市场状态为滚动波动率分段着色
     for i in range(len(rolling_vol) - 1):
         if pd.notna(rolling_vol.iloc[i]):
             color = "#d0d0d0" if labels_2[i] == good_regime else "#2d2d2d"
@@ -679,7 +670,7 @@ def plot_volatility_by_regime():
                 linewidth=1.2,
             )
 
-    # Add horizontal lines for regime means
+    # 添加各状态平均波动率的水平线
     ax2.axhline(
         vol_df.loc["Risk-On", "Mean Vol"] * 100,
         color="#4a7c59",
@@ -695,7 +686,7 @@ def plot_volatility_by_regime():
         label=f"Risk-Off avg: {vol_df.loc['Risk-Off', 'Mean Vol'] * 100:.1f}%",
     )
 
-    # X-axis setup
+    # 设置横轴
     years = [pd.Timestamp(ts).year for ts in factors_df.index]
     decade_ticks = []
     decade_labels = []
@@ -737,12 +728,11 @@ vol_summary = plot_volatility_by_regime()
 vol_summary
 
 # %% [markdown]
-# ### Persist Figure 1.5 inputs
+# ### 保存图 1.5 的输入数据
 #
-# The publication-quality version of Figure 1.5 is rendered by
-# `book/01_process_is_edge/figures/scripts/generate_figure_1_5_factor_regimes_volatility.py`.
-# That script reads the arrays persisted below so the book build does not
-# re-fit the GMM.
+# 图 1.5 的出版版本由
+# `book/01_process_is_edge/figures/scripts/generate_figure_1_5_factor_regimes_volatility.py`
+# 渲染。该脚本直接读取下方保存的数组，因此在构建图书时无需重新拟合 GMM。
 
 # %%
 ARTIFACT_DIR = OUTPUT_DIR / "figure_1_5"
@@ -760,22 +750,22 @@ np.savez(
 )
 
 # %% [markdown]
-# ## Factor Behavior by Regime
+# ## 不同市场状态下的因子表现
 
 
 # %%
 def plot_factor_returns_by_regime():
-    """Compare annualized factor returns between Risk-On and Risk-Off regimes."""
-    # Calculate mean factor returns by regime
+    """比较 Risk-On 与 Risk-Off 状态下的因子年化收益率。"""
+    # 按市场状态计算因子平均收益率
     regime_labels_2 = pd.Series(labels_2, index=factors_df.index, name="regime")
     factor_by_regime = factors_df.copy()
     factor_by_regime["regime"] = regime_labels_2
 
-    # Mean returns by regime (annualized)
+    # 按市场状态计算年化平均收益率
     regime_means = factor_by_regime.groupby("regime").mean() * 12
     regime_means.index = ["Risk-Off" if i == bad_regime else "Risk-On" for i in regime_means.index]
 
-    # Rename columns for readability
+    # 简化列名，便于阅读
     col_renames = {
         "All asset classes Value": "Value",
         "All asset classes Momentum": "Momentum",
@@ -789,7 +779,7 @@ def plot_factor_returns_by_regime():
     }
     regime_means_display = regime_means.rename(columns=col_renames)
 
-    # Create bar chart comparing regimes
+    # 绘制柱状图，比较两种状态
     fig, ax = plt.subplots(figsize=(12, 5))
 
     x = np.arange(len(regime_means_display.columns))
@@ -814,7 +804,7 @@ def plot_factor_returns_by_regime():
         linewidth=0.5,
     )
 
-    # Add value labels
+    # 标注柱体数值
     for bar, val in zip(bars1, regime_means_display.loc["Risk-On"].values, strict=False):
         height = bar.get_height()
         ax.annotate(
@@ -858,7 +848,7 @@ def plot_factor_returns_by_regime():
 
     plt.show()
 
-    # Display per-factor returns as a DataFrame for easy comparison.
+    # 使用 DataFrame 展示各因子收益率，便于横向比较。
     period_label = (
         f"{factors_df.index.min().year}-{factors_df.index.max().year} ({len(factors_df)} months)"
     )
@@ -880,30 +870,30 @@ def plot_factor_returns_by_regime():
 factor_summary = plot_factor_returns_by_regime()
 factor_summary
 # %% [markdown]
-# **Interpretation**: The regime split reveals distinct factor behavior:
+# **结果解读**：两种市场状态下的因子表现存在明显差异：
 #
-# - **Value is countercyclical**: Returns *increase* during Risk-Off (+5.3% vs +1.6%),
-#   consistent with the value premium's tendency to compensate for distress risk.
-# - **Momentum is procyclical**: Much weaker during Risk-Off (+0.4% vs +4.5%),
-#   reflecting momentum's vulnerability to sharp reversals.
-# - **Carry and Defensive turn negative** in Risk-Off (−0.6% and −0.5%) — these
-#   strategies that appear safe in calm markets lose money when conditions deteriorate.
-# - **Bonds outperform in Risk-Off** (+4.2% vs +0.8%), consistent with the classic
-#   flight-to-quality effect.
+# - **Value 具有逆周期特征**：Risk-Off 期间收益率反而上升（+5.3%，Risk-On 为 +1.6%），
+#   与价值溢价补偿困境风险的解释一致。
+# - **Momentum 具有顺周期特征**：Risk-Off 期间明显走弱（+0.4%，Risk-On 为 +4.5%），
+#   反映了动量策略容易受到价格急剧反转的影响。
+# - **Carry 与 Defensive 在 Risk-Off 时转为负收益**（分别为 −0.6% 和 −0.5%）。这两类
+#   在平稳市场中看似稳健的策略，会在市场环境恶化时亏损。
+# - **债券在 Risk-Off 时表现更好**（+4.2%，Risk-On 为 +0.8%），符合典型的
+#   避险资金流动效应。
 #
-# For portfolio construction, this suggests Value and Bonds provide genuine
-# diversification during stress, while Carry and Defensive do not.
+# 对组合构建而言，结果表明 Value 和债券能在压力期提供有效分散，而 Carry 与 Defensive
+# 并没有体现出同样的保护作用。
 
 # %% [markdown]
-# ## Regime Statistics
+# ## 市场状态统计
 #
-# Compare key metrics between Risk-On and Risk-Off periods.
+# 比较 Risk-On 与 Risk-Off 时期的主要指标。
 
 
 # %%
 def compute_regime_statistics():
-    """Calculate and display comprehensive regime statistics."""
-    # Calculate comprehensive regime statistics
+    """计算并展示市场状态的综合统计量。"""
+    # 计算各市场状态的综合统计量
     equity_returns = factors_df["Equity indices Market"]
     regime_series = pd.Series(labels_2, index=factors_df.index)
 
@@ -912,16 +902,16 @@ def compute_regime_statistics():
         mask = regime_series == regime
         returns = equity_returns[mask]
 
-        # Basic counts
+        # 样本数量与时间占比
         n_months = mask.sum()
         pct_time = n_months / len(mask) * 100
 
-        # Return statistics (annualized)
+        # 年化收益风险统计量
         mean_ret = returns.mean() * 12
         vol = returns.std() * np.sqrt(12)
         sharpe = mean_ret / vol if vol > 0 else 0
 
-        # Drawdown
+        # 回撤
         cum_ret = (1 + returns).cumprod()
         peak = cum_ret.cummax()
         drawdown = (cum_ret - peak) / peak
@@ -941,7 +931,7 @@ def compute_regime_statistics():
 
     regime_stats_df = pd.DataFrame(regime_stats_list).set_index("Regime")
 
-    # Volatility ratio (printed; the table itself displays below).
+    # 打印波动率比值；完整统计表在下方显示。
     vol_on = regime_stats_df.loc["Risk-On", "Ann. Volatility"]
     vol_off = regime_stats_df.loc["Risk-Off", "Ann. Volatility"]
     print(f"Volatility ratio (Risk-Off / Risk-On): {vol_off / vol_on:.2f}x")
@@ -958,21 +948,19 @@ def compute_regime_statistics():
 
 compute_regime_statistics()
 # %% [markdown]
-# **Interpretation**: The regime split is stark. Risk-On delivers a Sharpe of 1.11
-# while Risk-Off drops to 0.12 — equity exposure during Risk-Off is essentially
-# uncompensated risk. The −76.9% max drawdown in Risk-Off reflects the Great
-# Depression and underscores that these are not mild corrections.
+# **结果解读**：两种状态的差异很大。Risk-On 的 Sharpe 为 1.11，Risk-Off 则降至 0.12，
+# 说明 Risk-Off 期间承担股票风险几乎得不到补偿。Risk-Off 的最大回撤为 −76.9%，其中包含
+# 大萧条时期，显然不能视为一般幅度的市场调整。
 #
-# The direct volatility ratio here (2.2x) is much larger than the rolling-window
-# average reported earlier (1.3x). The rolling measure smooths over extreme months,
-# while this calculation captures the full variance within each regime. The direct
-# measure better reflects what a portfolio actually experiences during Risk-Off.
+# 此处直接计算得到的波动率比值为 2.2 倍，明显高于前文滚动窗口均值的 1.3 倍。滚动指标
+# 会平滑极端月份，而这里的计算保留了每种状态内部的全部方差，因此更接近组合在 Risk-Off
+# 期间实际承受的波动。
 
 # %% [markdown]
-# ## Regime Duration Analysis
+# ## 市场状态持续时间分析
 
 # %%
-# Calculate average duration
+# 计算每种状态的平均持续时间
 durations = {}
 for regime, name in [(bad_regime, "Risk-Off"), (good_regime, "Risk-On")]:
     regime_mask = labels_2 == regime
@@ -1009,29 +997,24 @@ print(
 duration_df.style.format({"Avg duration (months)": "{:.1f}"})
 
 # %% [markdown]
-# **Interpretation**: With 267 transitions over 98 years, the model switches regime
-# roughly every 4 months on average. Risk-Off episodes are short (avg ~2 months)
-# — they capture acute stress periods rather than prolonged bear markets. This
-# choppiness has practical implications: a strategy that reallocates based on these
-# signals would trade frequently, incurring transaction costs that may erode the
-# regime-timing benefit. Regime models are more useful for *understanding* market
-# dynamics than for high-frequency tactical allocation.
+# **结果解读**：98 年内共发生 267 次状态切换，平均约每 4 个月切换一次。Risk-Off 阶段
+# 通常很短，平均约 2 个月；模型捕捉的是急性压力期，而不是持续很久的熊市。频繁切换会带来
+# 直接的实务问题：若策略据此反复调整配置，交易成本可能抵消择时收益。因此，这类状态模型
+# 更适合*解释*市场动态，而不是用于高频战术配置。
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# - **BIC favors two regimes**: K=2 has the lowest BIC and highest silhouette score,
-#   though AIC prefers more clusters. The two-state model offers the most interpretable
-#   and stable regime split.
-# - **Regimes capture distinct risk environments**: Risk-Off has 2.2x higher volatility,
-#   a Sharpe of 0.12 (vs 1.11), and a max drawdown of −77%.
-# - **Value is countercyclical**: +5.3% annualized during Risk-Off vs +1.6% during Risk-On.
-#   Carry and Defensive, despite their names, turn negative in Risk-Off.
-# - **Momentum is procyclical**: +4.5% during Risk-On vs +0.4% during Risk-Off — weakest
-#   factor during market stress.
-# - **Regime signals are noisy**: With transitions every ~4 months on average, this model
-#   is better suited for understanding factor dynamics than for tactical allocation.
+# - **BIC 支持两状态模型**：K=2 的 BIC 最低、轮廓系数最高，尽管 AIC 更偏好较多聚类。
+#   两状态模型给出了最容易解释、也最稳定的划分。
+# - **两种状态对应不同的风险环境**：Risk-Off 的波动率高 2.2 倍，Sharpe 为 0.12
+#   （Risk-On 为 1.11），最大回撤约为 −77%。
+# - **Value 具有逆周期特征**：Risk-Off 期间年化收益率为 +5.3%，Risk-On 为 +1.6%。
+#   Carry 和 Defensive 虽然名称带有稳健含义，但在 Risk-Off 时均转为负收益。
+# - **Momentum 具有顺周期特征**：Risk-On 期间为 +4.5%，Risk-Off 期间仅 +0.4%，
+#   是市场压力期表现最弱的因子。
+# - **状态信号噪声较大**：模型平均约每 4 个月切换一次，更适合研究因子动态，
+#   不宜直接用于战术配置。
 #
-# **Next**: `macro_regimes.py` switches from style returns to macro indicators (UNRATE,
-# DFF, T10Y2Y, CPIAUCSL) and validates the resulting clusters against S&P 500 volatility
-# and drawdowns. See Chapter 1 §1.4 for the workflow context.
+# **下一步**：`macro_regimes.py` 将输入从风格因子收益率改为宏观指标（UNRATE、DFF、
+# T10Y2Y、CPIAUCSL），并使用 S&P 500 的波动率和回撤验证聚类结果。完整工作流见第 1 章 §1.4。

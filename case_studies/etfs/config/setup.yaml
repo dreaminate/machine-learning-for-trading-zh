@@ -113,22 +113,20 @@ decision:
   snapshot: close
   execution_delay: next_bar_open
 
-# Engine-level execution defaults. Single source of truth — Ch16-19 notebooks
-# read these via get_backtest_config(); never declare a local INITIAL_CASH
-# or share_type constant. Changing values here invalidates every existing
-# backtest_hash for this case study (cash + share_type are spec-hash inputs).
+# 执行引擎的默认配置，也是唯一可信来源。第 16–19 章 notebook 通过
+# get_backtest_config() 读取这些值，不应在本地另行声明 INITIAL_CASH 或 share_type
+# 常量。修改此处会使本案例研究现有的全部 backtest_hash 失效，因为 cash 和 share_type
+# 都属于 spec-hash 输入。
 #
-# ``allocator_lookback`` is the bars-of-underlying-price window applied
-# uniformly to every moment-based allocator (inverse_vol, risk_parity, hrp,
-# mvo_ledoit_wolf). One value per CS keeps allocators comparable — MVO is
-# not granted a longer covariance window than IV by default. Bars are
-# counted on the price DataFrame the allocator consumes, not the rebalance
-# cadence: ETFs has daily Yahoo OHLCV → 63 ≈ 3 months. Conformal-prediction
-# allocators have separate calibration windows handled in ``conformal.py``.
+# ``allocator_lookback`` 是 inverse_vol、risk_parity、hrp、mvo_ledoit_wolf 等矩估计
+# allocator 统一使用的标的价格 bar 窗口。每个案例研究只设一个值，以保证 allocator
+# 之间可比；默认不为 MVO 提供比 IV 更长的协方差窗口。Bar 数量按 allocator 实际读取的
+# price DataFrame 计算，而不是按再平衡频率计算。ETF 使用 Yahoo 日频 OHLCV，63 根约为
+# 3 个月。Conformal prediction allocator 使用独立校准窗口，由 ``conformal.py`` 处理。
 execution:
-  initial_cash: 100_000          # IBKR retail-cohort default; matches per-share fee tier
-  share_type: integer            # ETFs trade in whole shares
-  allocator_lookback: 63         # 3 months of daily Yahoo OHLCV
+  initial_cash: 100_000          # IBKR 零售 cohort 默认值，与按股费率层级一致
+  share_type: integer            # ETF 按整股交易
+  allocator_lookback: 63         # 3 个月 Yahoo 日频 OHLCV
 
 mapping:
   class: long_only_rank_and_rebalance
@@ -138,12 +136,11 @@ mapping:
 
 costs:
   class: material
-  # Per-share commission plus tier-based half-spread slippage. Yahoo daily
-  # OHLCV does not carry bid/ask, so spreads are tier-assigned from industry
-  # knowledge: penny half-spread for the most liquid mega-ETFs and 2c
-  # default for the rest. Integer share sizing.
+  # 按股佣金加上按流动性层级设定的 half-spread 滑点。Yahoo 日频 OHLCV 不含 bid/ask，
+  # 因此根据行业经验分配 spread：流动性最高的大型 ETF 使用 1 美分 half-spread，
+  # 其余默认 2 美分。仓位按整股确定。
   model: per_share_plus_spread
-  per_share: 0.0035   # IBKR Pro Tiered top tier (<=300K shares/mo)
+  per_share: 0.0035   # IBKR Pro Tiered 最高档，每月不超过 300K 股
   minimum: 0.0
   asset_spreads:
     SPY: 0.005
@@ -164,7 +161,7 @@ costs:
     XLB: 0.01
     XLRE: 0.01
     XLC: 0.01
-  default_half_spread_usd: 0.02  # 2c for sector/regional/thematic ETFs
+  default_half_spread_usd: 0.02  # 行业、区域和主题 ETF 使用 2 美分
   spread_convention: half_spread
   source: Industry-knowledge tiers; Yahoo daily OHLCV has no bid/ask.
 
@@ -175,19 +172,17 @@ labels:
     - fwd_ret_5d
   variant_buffers:
     fwd_ret_5d: 5D
-  # Vectorized-backtest thinning step per label: number of schedule slots
-  # to advance per trade so holding periods don't overlap. Authored from
-  # (schedule cadence, label horizon); add an entry here for any new label.
+  # 每个 label 的向量化回测抽稀步长：每笔交易向前推进的 schedule slot 数，避免持有期重叠。
+  # 该值由 schedule cadence 和 label horizon 共同确定；新增 label 时须在此添加对应项。
   rebalance_step:
-    fwd_ret_21d: 1  # monthly_month_end schedule, 21d horizon <= 30d gap
-    fwd_ret_5d: 1   # monthly_month_end schedule, 5d horizon <= 30d gap
+    fwd_ret_21d: 1  # monthly_month_end schedule，21d horizon 不超过 30d 间隔
+    fwd_ret_5d: 1   # monthly_month_end schedule，5d horizon 不超过 30d 间隔
 
 backtest:
   rebalance:
-    # A rebalance is skipped when the per-asset weight change is below
-    # min_weight_change AND the resulting trade notional is below
-    # min_trade_value. The benchmark profile disables thresholds so that
-    # full-universe equal-weight (1/N per asset) rebalances at all.
+    # 当单资产权重变化低于 min_weight_change，且对应交易名义金额低于 min_trade_value
+    # 时，跳过该次再平衡。benchmark profile 关闭这些阈值，使全市场等权组合
+    # 即每只资产权重为 1/N 时仍会执行再平衡。
     default:
       min_weight_change: 0.005
       min_trade_value: 100.0
@@ -195,23 +190,21 @@ backtest:
       min_weight_change: 0.0
       min_trade_value: 0.0
   sweep:
-    # Iteration controls per stage. ``signal: 0`` means "all predictions";
-    # downstream stages take the top-N from the upstream stage's rank-1.
-    # Notebooks read these via get_top_n_predictions(case_study, stage).
+    # 各阶段的迭代控制。``signal: 0`` 表示使用全部预测；下游阶段从上游阶段的 rank-1
+    # 结果中选取 top-N。Notebook 通过 get_top_n_predictions(case_study, stage) 读取。
     top_n_predictions:
-      signal: 0                 # all signal predictions (eq-weight baseline)
-      allocation_cheap: 0       # score_weighted, inverse_vol — all signal preds
-      allocation_expensive: 10  # risk_parity, mvo_ledoit_wolf, hrp — top-10 by signal Sharpe
-      cost_sensitivity: 1       # top-1 of {signal+allocation} per label
-      risk_overlay: 1           # top-1 of {signal+allocation} per label
-    # Skip MVO/HRP when allocator runtime is the bottleneck (intraday CSes).
+      signal: 0                 # 全部信号预测（等权基准）
+      allocation_cheap: 0       # score_weighted、inverse_vol：使用全部信号预测
+      allocation_expensive: 10  # risk_parity、mvo_ledoit_wolf、hrp：按信号 Sharpe 取前 10
+      cost_sensitivity: 1       # 每个标签取 {signal+allocation} 排名第 1 的结果
+      risk_overlay: 1           # 每个标签取 {signal+allocation} 排名第 1 的结果
+    # 当 allocator 运行时间成为瓶颈时跳过 MVO/HRP，主要用于日内案例研究。
     expensive_allocators_skip: false
-    # Allocators routed through ``allocation_expensive`` (top-10 by signal Sharpe).
-    # All others (equal_weight, score_weighted, inverse_vol) take the cheap path.
+    # 通过 ``allocation_expensive`` 路由的 allocator，按 signal Sharpe 选取前 10 名。
+    # 其余 equal_weight、score_weighted 和 inverse_vol 使用低成本路径。
     expensive_allocators: [risk_parity, mvo_ledoit_wolf, hrp, conformal_weighted]
-    # Ch16 signal-stage selection. Long-only equal-weight top-k. Percentile
-    # and quantile axes are commented out; uncomment to add them for any
-    # label and the loader will synthesize the schemes automatically.
+    # 第 16 章 signal 阶段采用多头等权 top-k。Percentile 与 quantile 维度当前被注释；
+    # 对任意 label 取消注释后，loader 会自动生成对应 scheme。
     top_k_grid:
       fwd_ret_21d: [10, 20]
       fwd_ret_5d:  [10, 20]
@@ -219,13 +212,11 @@ backtest:
     #   fwd_ret_21d: [80, 90, 95]
     # quantile_grid:
     #   fwd_ret_21d: [5, 10]
-    # Ch17 portfolio: reuses top_k_grid above and sweeps over allocators.
-    # Moment-based allocators (IV/RP/HRP/MVO_LW) all use the CS-level
-    # ``execution.allocator_lookback`` — no per-allocator vol_window / lookback
-    # fields. No max-weight cap: each allocator expresses its natural
-    # concentration profile so the cross-method comparison is honest. MVO uses
-    # Ledoit-Wolf shrinkage as its covariance regularizer; IV/RP/HRP have
-    # method-inherent diversification; score_weighted is reported unconstrained.
+    # 第 17 章组合复用上方 top_k_grid，并扫描不同 allocator。IV/RP/HRP/MVO_LW 等
+    # 矩估计 allocator 全部使用案例研究级 ``execution.allocator_lookback``，不设置
+    # 单独的 vol_window 或 lookback 字段。也不设置 max-weight 上限，使每种 allocator
+    # 呈现其自然集中度，保证跨方法比较如实反映结果。MVO 使用 Ledoit–Wolf 收缩作为
+    # 协方差正则化；IV/RP/HRP 具有方法内生的分散化；score_weighted 按无约束结果报告。
     allocators:
       - {name: equal_weight,    method: equal_weight}
       - {name: score_weighted,  method: score_weighted}
@@ -234,13 +225,13 @@ backtest:
       - {name: mvo_ledoit_wolf, method: mvo_ledoit_wolf}
       - {name: hrp,             method: hrp}
       - {name: conformal_weighted, method: conformal_weighted}
-    # Ch18 cost sensitivity (bps regime).
+    # 第 18 章成本敏感性分析，采用 bps regime。
     cost_grid_bps: [0, 1, 2, 3, 5, 7, 10, 15, 20, 30, 50]
-    # Companion per-share cost regime: dollars per share half-spread. Swept
-    # alongside cost_grid_bps for CSes whose declared cost model is
-    # per_share_plus_spread. Values: 0¢, 0.5¢, 1¢, 2.5¢, 5¢, 10¢.
+    # 配套的按股成本 regime：以 USD/股计量 half-spread。对声明成本模型为
+    # per_share_plus_spread 的案例研究，与 cost_grid_bps 一并扫描。取值为
+    # 0¢、0.5¢、1¢、2.5¢、5¢、10¢。
     cost_grid_half_spread_usd: [0.0, 0.005, 0.01, 0.025, 0.05, 0.10]
-    # Ch19 risk overlays.
+    # 第 19 章风险 overlay。
     risk_controls:
       position:
         - {name: stop_loss_3pct,  type: stop_loss,     threshold: 0.03}
@@ -265,7 +256,7 @@ evaluation:
   holdout_start: '2024-01-01'
   holdout_end: '2025-12-31'
   calendar: NYSE
-  periods_per_year: 252  # NYSE 5d/wk
+  periods_per_year: 252  # NYSE 每周交易 5 天
 
 modeling:
   gbm:

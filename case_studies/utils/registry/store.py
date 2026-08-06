@@ -1,4 +1,4 @@
-"""Storage, schema, and filesystem helpers for the experiment registry."""
+"""实验 registry 的存储、schema 与文件系统辅助函数。"""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 UTC = UTC
 
 # ---------------------------------------------------------------------------
-# Schema
+# 数据库模式
 # ---------------------------------------------------------------------------
 
 REGISTRY_SCHEMA_SQL = """\
@@ -204,7 +204,7 @@ CREATE INDEX IF NOT EXISTS idx_cohort_leader ON cohort_metrics(leader_hash);
 
 
 # ---------------------------------------------------------------------------
-# Internal helpers
+# 内部辅助函数
 # ---------------------------------------------------------------------------
 
 
@@ -233,9 +233,9 @@ VALID_STAGES = {"signal", "allocation", "cost_sensitivity", "risk_overlay"}
 def _stage_filter_clause(
     stage: str | None, chapter_filter: str | None = None
 ) -> tuple[str, list[str]]:
-    """Build a SQL WHERE clause fragment for stage filtering.
+    """构建用于 stage 过滤的 SQL WHERE 子句片段。
 
-    Returns (clause, params) using parameterized queries.
+    使用参数化查询，返回 (clause, params)。
     """
     if stage:
         if stage not in VALID_STAGES:
@@ -254,14 +254,12 @@ def _infer_stage(
     case_dir: Path | None = None,
     prediction_hash: str | None = None,
 ) -> str:
-    """Infer pipeline stage from strategy_spec content.
+    """根据 strategy_spec 内容推断流水线阶段。
 
-    When ``case_dir`` and ``prediction_hash`` are both provided, this also
-    checks ``prediction_sets.split``: if the prediction is ``split='holdout'``,
-    the stage is forced to ``'holdout'`` regardless of the spec content. This
-    keeps holdout backtests universally identifiable via ``stage='holdout'``
-    even when the rank-1 lineage cascades into an allocation- or
-    risk_overlay-stage strategy.
+    同时提供 ``case_dir`` 和 ``prediction_hash`` 时，还会检查
+    ``prediction_sets.split``。若预测属于 ``split='holdout'``，无论 spec 内容如何，
+    stage 都强制设为 ``'holdout'``。这样即使 rank-1 lineage 继续进入 allocation 或
+    risk_overlay 阶段策略，也能统一通过 ``stage='holdout'`` 识别 holdout 回测。
     """
     if case_dir is not None and prediction_hash is not None:
         try:
@@ -276,13 +274,13 @@ def _infer_stage(
             if row is not None and row[0] == "holdout":
                 return "holdout"
         except sqlite3.DatabaseError:
-            # Registry not initialized yet — fall through to spec inference.
+            # Registry 尚未初始化，继续根据 spec 推断
             pass
     strategy = spec.get("strategy", spec)
     risk = strategy.get("risk", {})
     if risk and risk.get("name") != "baseline":
         return "risk_overlay"
-    # Cost sensitivity: explicit chapter tag of ch18, or caller should set explicitly
+    # 成本敏感性：显式 chapter tag 为 ch18；否则应由调用方明确设置
     chapter = spec.get("chapter", "")
     if chapter == "ch18":
         return "cost_sensitivity"
@@ -294,12 +292,12 @@ def _infer_stage(
 
 
 # ---------------------------------------------------------------------------
-# Path helpers
+# 路径辅助函数
 # ---------------------------------------------------------------------------
 
 
 def _case_dir(case_study: str) -> Path:
-    """Resolve case study directory, respecting ML4T_OUTPUT_DIR."""
+    """解析案例目录，并遵循 ML4T_OUTPUT_DIR 设置。"""
     from utils.paths import get_case_study_dir
 
     return get_case_study_dir(case_study)
@@ -318,22 +316,22 @@ def _training_dir(case_dir: Path, t_hash: str) -> Path:
 
 
 def get_training_dir(case_study: str, spec: dict) -> Path:
-    """Pre-compute the training artifact directory for a spec.
+    """预先计算指定 spec 的训练工件目录。
 
-    Use this to get the save_dir BEFORE training, so model artifacts
-    (boosters, coefficients, learning curves) go directly to the registry.
+    应在训练前使用该函数获取 save_dir，使 booster、系数、学习曲线等模型工件
+    直接写入 registry。
 
-    Usage::
+    用法::
 
         spec = build_training_spec("gbm", "default_mse", "fwd_ret_21d", ...)
         train_dir = get_training_dir("etfs", spec)
         result = train_gbm_config(config, folds, save_dir=train_dir, ...)
-        register_training_run("etfs", spec=spec)  # spec.json written, boosters already in place
+        register_training_run("etfs", spec=spec)  # 写入 spec.json，booster 已就位
 
-    Returns
-    -------
+    返回
+    ----
     Path
-        ``run_log/training/{hash}/`` for this spec.
+        该 spec 对应的 ``run_log/training/{hash}/``。
     """
     spec = _validate_spec(spec)
     t_hash = training_hash_from_spec(spec)
@@ -352,48 +350,47 @@ def _backtest_dir(case_dir: Path, b_hash: str) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# DB connection and migration
+# 数据库连接与迁移
 # ---------------------------------------------------------------------------
 
 
 def _open_registry(case_dir: Path) -> sqlite3.Connection:
     db_path = _registry_db_path(case_dir)
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    # Tolerate concurrent writers (parallel backfills, notebook + script
-    # writing the same registry). 120s SQLite-driver timeout + 60s server-side
-    # busy_timeout. Without these, any momentary writer conflict raises
-    # "database is locked" instantly.
+    # 容许并发写入，例如并行 backfill，或 notebook 与脚本同时写同一 registry
+    # SQLite driver timeout 设为 120 秒，服务端 busy_timeout 设为 60 秒；
+    # 若不设置，短暂写冲突也会立即抛出 "database is locked"
     db = sqlite3.connect(str(db_path), timeout=120.0)
     db.execute("PRAGMA busy_timeout = 60000")
     db.execute("PRAGMA journal_mode=WAL")
     db.execute("PRAGMA foreign_keys=ON")
-    # Migrate existing DBs before running CREATE TABLE IF NOT EXISTS
+    # 执行 CREATE TABLE IF NOT EXISTS 前先迁移现有数据库
     _migrate_registry(db)
     db.executescript(REGISTRY_SCHEMA_SQL)
     return db
 
 
 def _table_has_column(db: sqlite3.Connection, table: str, column: str) -> bool:
-    """Check if a table has a specific column."""
+    """检查数据表是否包含指定列。"""
     return column in {row[1] for row in db.execute(f"PRAGMA table_info({table})").fetchall()}
 
 
 def _migrate_registry(db: sqlite3.Connection) -> None:
-    """Apply incremental schema migrations to an existing registry."""
-    # Check if backtest_runs table exists at all
+    """对现有 registry 应用增量 schema 迁移。"""
+    # 检查 backtest_runs 表是否存在
     tables = {
         row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
     }
     if "backtest_runs" not in tables:
-        return  # Fresh DB — schema script will create everything
+        return  # 新数据库将由 schema 脚本创建全部对象
 
-    # Migration 1: add stage column to backtest_runs
+    # 迁移 1：为 backtest_runs 添加 stage 列
     cols = {row[1] for row in db.execute("PRAGMA table_info(backtest_runs)").fetchall()}
     if "stage" not in cols:
         db.execute("ALTER TABLE backtest_runs ADD COLUMN stage TEXT")
         db.execute("CREATE INDEX IF NOT EXISTS idx_backtest_stage ON backtest_runs(stage)")
 
-    # Migration 2: add runtime columns to training_runs
+    # 迁移 2：为 training_runs 添加 runtime 列
     if "training_runs" in tables:
         tr_cols = {row[1] for row in db.execute("PRAGMA table_info(training_runs)").fetchall()}
         if "started_at" not in tr_cols:
@@ -401,22 +398,21 @@ def _migrate_registry(db: sqlite3.Connection) -> None:
         if "elapsed_s" not in tr_cols:
             db.execute("ALTER TABLE training_runs ADD COLUMN elapsed_s REAL")
 
-    # Migration 2b: add runtime columns to backtest_runs
+    # 迁移 2b：为 backtest_runs 添加 runtime 列
     if "started_at" not in cols:
         db.execute("ALTER TABLE backtest_runs ADD COLUMN started_at TEXT")
     if "elapsed_s" not in cols:
         db.execute("ALTER TABLE backtest_runs ADD COLUMN elapsed_s REAL")
 
-    # Migration 3: tall → wide metric tables
+    # 迁移 3：指标表由长格式转为宽格式
     if "prediction_metrics" in tables:
         pm_cols = {row[1] for row in db.execute("PRAGMA table_info(prediction_metrics)").fetchall()}
         if "metric" in pm_cols:
             _migrate_tall_to_wide(db)
 
-    # Migration 4: task_type from numeric (1.0 / 0.0) to string
-    # ("classification" / "regression"). The schema is now TEXT but legacy
-    # rows still carry the float encoding; consumers that filter
-    # ``task_type = 'classification'`` would otherwise miss them.
+    # 迁移 4：task_type 从数值（1.0 / 0.0）改为字符串
+    # （"classification" / "regression"）。当前 schema 已为 TEXT，但旧行仍保留
+    # float 编码；若不迁移，按 ``task_type = 'classification'`` 过滤会遗漏这些行
     if "prediction_metrics" in tables:
         pm_cols = {row[1] for row in db.execute("PRAGMA table_info(prediction_metrics)").fetchall()}
         if "task_type" in pm_cols:
@@ -444,7 +440,7 @@ def _migrate_registry(db: sqlite3.Connection) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Migration 3: tall (metric-per-row) → wide (metric-as-column) pivot
+# 迁移 3：从长格式（每行一个指标）pivot 为宽格式（每列一个指标）
 # ---------------------------------------------------------------------------
 
 _TALL_TO_WIDE_TABLES = {
@@ -546,10 +542,9 @@ _TALL_TO_WIDE_TABLES = {
 
 
 def _migrate_tall_to_wide(db: sqlite3.Connection) -> None:
-    """Pivot all 4 metric tables from tall (metric-per-row) to wide (metric-as-column).
+    """将 4 张指标表由长格式（每行一个指标）pivot 为宽格式（每列一个指标）。
 
-    Detects any metric names in the data that aren't in the predefined list
-    and adds them as columns automatically.
+    检测数据中不在预定义列表内的指标名称，并自动将其添加为列。
     """
     logger.info("Migrating metric tables from tall to wide format...")
 
@@ -558,21 +553,21 @@ def _migrate_tall_to_wide(db: sqlite3.Connection) -> None:
         key_cols = spec["key_cols"]
         known_metrics = spec["metrics"]
 
-        # Check if this table still has tall format
+        # 检查数据表是否仍为长格式
         if not _table_has_column(db, table, "metric"):
             continue
 
-        # Discover any metric names in the data not in our predefined list
+        # 查找数据中不在预定义列表内的指标名称
         existing_metrics = {
             row[0] for row in db.execute(f"SELECT DISTINCT metric FROM {table}").fetchall()
         }
         extra_metrics = sorted(existing_metrics - set(known_metrics))
         all_metrics = known_metrics + extra_metrics
 
-        # Rename old table
+        # 重命名旧表
         db.execute(f"ALTER TABLE {table} RENAME TO {tall_table}")
 
-        # Drop old user-created indexes (skip autoindexes which can't be dropped)
+        # 删除旧的用户创建索引，跳过不可删除的自动索引
         for idx_row in db.execute(
             "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name=?",
             (tall_table,),
@@ -580,7 +575,7 @@ def _migrate_tall_to_wide(db: sqlite3.Connection) -> None:
             if not idx_row[0].startswith("sqlite_autoindex_"):
                 db.execute(f"DROP INDEX IF EXISTS {idx_row[0]}")
 
-        # Build the pivot SELECT
+        # 构建 pivot SELECT
         group_cols = ", ".join(key_cols)
         case_expressions = []
         for m in all_metrics:
@@ -597,20 +592,19 @@ def _migrate_tall_to_wide(db: sqlite3.Connection) -> None:
             GROUP BY {group_cols}
         """
 
-        # Now create the new wide table via the schema script (already in REGISTRY_SCHEMA_SQL),
-        # but we need to add any extra metric columns first
-        # The REGISTRY_SCHEMA_SQL will be run AFTER migration by _open_registry,
-        # so we create the table here manually with the known columns
+        # 新宽表最终由 REGISTRY_SCHEMA_SQL 中的 schema 脚本创建，但需先添加附加指标列
+        # _open_registry 会在迁移后执行 REGISTRY_SCHEMA_SQL，因此此处先使用已知列
+        # 手动创建数据表
         _create_wide_table(db, table, key_cols, all_metrics)
 
-        # Pivot the data
+        # Pivot 数据
         row_count_before = db.execute(f"SELECT COUNT(*) FROM {tall_table}").fetchone()[0]
         db.execute(pivot_sql)
         row_count_after = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
 
         logger.info(f"  {table}: {row_count_before:,} tall rows → {row_count_after:,} wide rows")
 
-        # Drop the old tall table
+        # 删除旧的长格式表
         db.execute(f"DROP TABLE {tall_table}")
 
     logger.info("Migration complete. Run VACUUM to reclaim space.")
@@ -622,8 +616,8 @@ def _create_wide_table(
     key_cols: list[str],
     metric_cols: list[str],
 ) -> None:
-    """Create a wide-format metric table with the given columns."""
-    # Build column definitions
+    """使用给定列创建宽格式指标表。"""
+    # 构建列定义
     col_defs = []
     for kc in key_cols:
         if kc.endswith("_id"):
@@ -643,14 +637,14 @@ def _create_wide_table(
 )"""
     db.execute(sql)
 
-    # Add index on the first key column for fold tables
+    # 为 fold 表的第一个键列添加索引
     if len(key_cols) > 1:
         idx_name = f"idx_{table}_{key_cols[0].replace('_hash', '')}"
         db.execute(f"CREATE INDEX IF NOT EXISTS {idx_name} ON {table}({key_cols[0]})")
 
 
 # ---------------------------------------------------------------------------
-# File I/O helpers
+# 文件 I/O 辅助函数
 # ---------------------------------------------------------------------------
 
 
@@ -660,18 +654,16 @@ def _save_json(path: Path, data: dict) -> None:
 
 
 def _save_parquet(path: Path, frame) -> None:
-    """Write a DataFrame to parquet, handling pl.Object columns safely.
+    """将 DataFrame 写入 parquet，并安全处理 pl.Object 列。
 
-    Polars cannot write ``pl.Object``-typed columns to parquet directly
-    (the Object dtype is an opaque Python object that parquet has no
-    schema for). Any Object columns are converted to ``pl.String`` via
-    per-element ``str()`` before writing. This makes the writer
-    idempotent for DL learning curves and training logs that sometimes
-    contain Object-typed diagnostic columns.
+    Polars 无法将 ``pl.Object`` 类型列直接写入 parquet，因为 Object 是不透明的
+    Python 对象，parquet 没有对应 schema。写入前，通过逐元素 ``str()`` 将所有
+    Object 列转换为 ``pl.String``。这样，即使深度学习的学习曲线或训练日志中
+    偶尔包含 Object 类型诊断列，写入操作仍保持幂等。
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     if hasattr(frame, "write_parquet"):
-        # Polars path
+        # Polars 路径
         try:
             import polars as _pl
 
@@ -688,7 +680,7 @@ def _save_parquet(path: Path, frame) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Incremental fold-level persistence (crash safety)
+# fold 级增量持久化（防止异常中断丢失结果）
 # ---------------------------------------------------------------------------
 
 
@@ -703,10 +695,10 @@ def flush_fold_predictions(
     date_col: str,
     entity_col: str,
 ) -> None:
-    """Write one fold's checkpoint predictions to parquet for crash safety.
+    """将单个 fold 的检查点预测写入 parquet，防止异常中断时丢失结果。
 
-    Shared by deep_learning, tabular_dl, and darts_forecasting runners.
-    Handles Object-typed date columns from pandas datetime arrays.
+    供 deep_learning、tabular_dl、darts_forecasting 运行器共用，并处理来自 pandas
+    datetime 数组的 Object 类型日期列。
     """
     import numpy as np
     import polars as pl
@@ -744,7 +736,7 @@ def flush_fold_training_log(
     fold: int,
     epoch_rows: list[dict],
 ) -> None:
-    """Write one fold's per-epoch training log to parquet for crash safety."""
+    """将单个 fold 的逐 epoch 训练日志写入 parquet，防止异常中断时丢失结果。"""
     if not epoch_rows:
         return
     import polars as pl
@@ -754,7 +746,7 @@ def flush_fold_training_log(
 
 
 # ---------------------------------------------------------------------------
-# Metric insertion
+# 指标写入
 # ---------------------------------------------------------------------------
 
 
@@ -765,19 +757,18 @@ def _upsert_wide_metrics(
     metrics: dict[str, float],
     computed_at: str | None = None,
 ) -> None:
-    """Insert or update metric columns in a wide-format metrics table.
+    """在宽格式指标表中插入或更新指标列。
 
-    Uses native SQLite UPSERT (``ON CONFLICT(key) DO UPDATE``) so partial
-    writes preserve columns that were not provided. Auto-adds any unknown
-    metric names as new columns via ``ALTER TABLE``.
+    使用 SQLite 原生 UPSERT（``ON CONFLICT(key) DO UPDATE``），使部分写入保留
+    未提供的列。通过 ``ALTER TABLE`` 自动将未知指标名添加为新列。
     """
     if not metrics:
         return
     if computed_at is None:
         computed_at = _utc_now()
 
-    # Ensure all metric columns exist + record their declared SQLite type so we
-    # don't blindly cast strings (e.g. ``task_type='regression'``) to float.
+    # 确保所有指标列存在，并记录其声明的 SQLite 类型，避免将字符串
+    # 例如 ``task_type='regression'`` 盲目转换为 float
     col_types = {
         row[1]: (row[2] or "").upper()
         for row in db.execute(f"PRAGMA table_info({table})").fetchall()
@@ -793,7 +784,7 @@ def _upsert_wide_metrics(
             return None
         if col_types.get(name, "REAL").startswith("TEXT"):
             return str(v)
-        # Strings stored in non-TEXT columns: try float, else pass through.
+            # 字符串写入非 TEXT 列时先尝试转换为 float，失败则原样传入
         if isinstance(v, str):
             try:
                 return float(v)
@@ -813,7 +804,7 @@ def _upsert_wide_metrics(
     quoted_cols = ", ".join(f'"{c}"' for c in insert_cols)
     placeholders = ", ".join("?" for _ in insert_cols)
 
-    # Conflict target = the primary-key columns the caller supplied
+    # 冲突目标为调用方提供的主键列
     conflict_cols = ", ".join(f'"{c}"' for c in key_values.keys())
     update_clause = ", ".join(f'"{c}" = excluded."{c}"' for c in ["computed_at", *metrics.keys()])
 

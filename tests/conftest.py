@@ -1,9 +1,9 @@
-"""Pytest fixtures for ML4T test suite.
+"""ML4T 测试套件的 Pytest fixture。
 
-Two modes of operation:
-1. CI (GHA): ML4T_DATA_PATH points to pre-subsampled real data (from private repo).
-   populated_data_dir just returns that path — no synthetic data needed.
-2. Local dev: ML4T_DATA_PATH points to full production data or test data.
+支持两种运行模式：
+1. CI（GHA）：ML4T_DATA_PATH 指向私有仓库中预先下采样的真实数据，
+   populated_data_dir 直接返回该路径，无需生成合成数据；
+2. 本地开发：ML4T_DATA_PATH 指向完整生产数据或测试数据。
 """
 
 import json
@@ -17,7 +17,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).parent.parent
 
-# Case study IDs whose config/setup.yaml should be seeded into test output dirs
+# 需要把 config/setup.yaml 写入测试输出目录的案例研究 ID
 CASE_STUDY_IDS = [
     "etfs",
     "crypto_perps_funding",
@@ -33,17 +33,16 @@ CASE_STUDY_IDS = [
 
 @pytest.fixture(scope="session", autouse=True)
 def ci_env_setup():
-    """Create .env file if running in CI (where ML4T_DATA_PATH is set externally).
+    """在 CI 中创建 .env；此时 ML4T_DATA_PATH 由外部设置。
 
-    utils/config.py requires a .env file to exist.
-    In CI, environment variables are set by the workflow, but the .env
-    file still needs to exist to avoid FileNotFoundError on import.
+    utils/config.py 要求 .env 文件存在。CI 的环境变量由 workflow 设置，但仍需创建
+    .env，避免导入时触发 FileNotFoundError。
     """
     env_file = REPO_ROOT / ".env"
     created = False
 
     if not env_file.exists():
-        # Create minimal .env for CI
+        # 为 CI 创建最小 .env
         env_file.write_text(
             f"ML4T_PATH={REPO_ROOT}\n"
             f"ML4T_DATA_PATH={os.environ.get('ML4T_DATA_PATH', REPO_ROOT / 'data')}\n"
@@ -52,25 +51,25 @@ def ci_env_setup():
 
     yield
 
-    # Clean up CI-created .env (don't leave artifacts)
+        # 清理 CI 创建的 .env，不留下测试文件
     if created and env_file.exists():
         env_file.unlink()
 
 
 def _resolve_data_path() -> Path | None:
-    """Find ML4T_DATA_PATH from env var, .env file, or default location.
+    """从环境变量、.env 或默认位置解析 ML4T_DATA_PATH。
 
-    pytest-xdist workers may not inherit env vars set by the parent process,
-    so we also check the .env file and well-known test-data locations.
+    pytest-xdist worker 可能不会继承父进程设置的环境变量，因此还需检查 .env 和已知的
+    测试数据目录。
     """
-    # 1. Explicit env var (works in single-process pytest and CI)
+    # 1. 显式环境变量，适用于单进程 pytest 与 CI
     env_path = os.environ.get("ML4T_DATA_PATH")
     if env_path:
         p = Path(env_path).expanduser().resolve()
         if p.exists() and any(p.iterdir()):
             return p
 
-    # 2. Read from .env file (works in xdist workers)
+    # 2. 从 .env 读取，适用于 xdist worker
     env_file = REPO_ROOT / ".env"
     if env_file.exists():
         for line in env_file.read_text().splitlines():
@@ -82,12 +81,12 @@ def _resolve_data_path() -> Path | None:
                     if p.exists() and any(p.iterdir()):
                         return p
 
-    # 3. Well-known test-data repo location
+    # 3. 已知的测试数据仓库位置
     test_data = Path.home() / "ml4t" / "test-data" / "data"
     if test_data.exists() and (test_data / "etfs").exists():
         return test_data
 
-    # 4. Default: repo's own data/ directory
+    # 4. 默认使用仓库自身的 data/ 目录
     repo_data = REPO_ROOT / "data"
     if repo_data.exists() and any(repo_data.glob("*/*.parquet")):
         return repo_data
@@ -97,17 +96,17 @@ def _resolve_data_path() -> Path | None:
 
 @pytest.fixture(scope="session")
 def test_data_dir(tmp_path_factory):
-    """Return the data directory for tests.
+    """返回测试使用的数据目录。
 
-    Resolves ML4T_DATA_PATH from env var, .env file, well-known test-data
-    repo location, or repo's data/ directory. Works with pytest-xdist.
+    依次从环境变量、.env、已知测试数据仓库位置或仓库 data/ 目录解析
+    ML4T_DATA_PATH，并兼容 pytest-xdist。
     """
     resolved = _resolve_data_path()
     if resolved:
         os.environ["ML4T_DATA_PATH"] = str(resolved)
         return resolved
 
-    # Fallback: create temp directory
+    # 回退：创建临时目录
     data_dir = tmp_path_factory.mktemp("ml4t_data")
     os.environ["ML4T_DATA_PATH"] = str(data_dir)
     return data_dir
@@ -115,10 +114,10 @@ def test_data_dir(tmp_path_factory):
 
 @pytest.fixture(scope="session")
 def populated_data_dir(test_data_dir):
-    """Return a data directory populated with test data.
+    """返回已准备测试数据的数据目录。
 
-    If ML4T_DATA_PATH points to pre-populated data (e.g., from GHA checkout
-    of ml4t/third-edition-test-data), returns it directly.
+    若 ML4T_DATA_PATH 指向预先准备的数据，例如 GHA 检出的
+    ml4t/third-edition-test-data，则直接返回该路径。
     """
     if (test_data_dir / "etfs" / "market" / "etf_universe.parquet").exists():
         return test_data_dir
@@ -128,10 +127,10 @@ def populated_data_dir(test_data_dir):
 
 @pytest.fixture(scope="session")
 def intermediates_dir(test_data_dir):
-    """Return directory with pre-computed pipeline intermediates.
+    """返回包含预计算流程中间结果的目录。
 
-    When running downstream chapters (Ch11+), they need labels/features
-    from pipeline stages. These are pre-computed and stored in test-data repo.
+    第 11 章及后续章节需要上游阶段生成的 label 与 feature；这些文件已预计算并存放在
+    测试数据仓库中。
     """
     idir = test_data_dir.parent / "intermediates"
     if idir.exists() and any(idir.iterdir()):
@@ -141,19 +140,18 @@ def intermediates_dir(test_data_dir):
 
 @pytest.fixture(scope="session")
 def seeded_output_dir(tmp_path_factory):
-    """Session-scoped output dir seeded with case study config files.
+    """返回已写入案例配置文件的 session 级输出目录。
 
-    Chapter notebooks that read case study setup.yaml (via get_case_study_dir())
-    need these configs to exist even when ML4T_OUTPUT_DIR redirects writes to
-    a temp directory. This fixture copies the real config files into the test
-    output dir so notebooks can find them.
+    章节 notebook 通过 get_case_study_dir() 读取案例 setup.yaml。即使
+    ML4T_OUTPUT_DIR 将写入重定向至临时目录，这些配置也必须存在。本 fixture 将正式配置
+    复制到测试输出目录，供 notebook 查找。
 
-    With pytest-xdist, each worker gets its own subdirectory to avoid races
-    on shutil.rmtree/copytree when multiple workers seed simultaneously.
+    使用 pytest-xdist 时，每个 worker 使用独立子目录，避免多个 worker 同时执行
+    shutil.rmtree/copytree 产生竞争。
     """
     base_dir = os.environ.get("ML4T_OUTPUT_DIR")
     if base_dir:
-        # With xdist, append worker id to avoid races
+        # 使用 xdist 时追加 worker id，避免竞争
         worker_id = os.environ.get("PYTEST_XDIST_WORKER", "")
         if worker_id:
             output_dir = Path(base_dir) / f"worker_{worker_id}"
@@ -162,12 +160,12 @@ def seeded_output_dir(tmp_path_factory):
     else:
         output_dir = tmp_path_factory.mktemp("ml4t_output")
 
-    # Set the env var so notebooks see this worker's output dir
+    # 设置环境变量，使 notebook 使用当前 worker 的输出目录
     os.environ["ML4T_OUTPUT_DIR"] = str(output_dir)
 
     cs_root = REPO_ROOT / "case_studies"
 
-    # Copy per-case-study config files (setup.yaml, training menus, backtest presets, etc.)
+    # 复制逐案例配置，包括 setup.yaml、训练菜单和回测 preset
     for cs_id in CASE_STUDY_IDS:
         src_config_dir = cs_root / cs_id / "config"
         if not src_config_dir.exists():
@@ -178,9 +176,9 @@ def seeded_output_dir(tmp_path_factory):
         shutil.copytree(src_config_dir, dst_config_dir)
         _trim_label_configs(dst_config_dir)
 
-    # Copy global model presets (case_studies/config/) so load_configs() can find them.
-    # load_configs() resolves presets at {case_dir.parent}/config/{model_type}/*.yaml
-    # We copy (not symlink) so we can patch presets for fast testing.
+    # 复制全局模型 preset（case_studies/config/），使 load_configs() 能找到它们
+    # load_configs() 从 {case_dir.parent}/config/{model_type}/*.yaml 解析 preset
+    # 使用复制而非符号链接，以便为快速测试修改 preset
     global_config_src = cs_root / "config"
     global_config_dst = output_dir / "config"
     if global_config_src.exists():
@@ -189,10 +187,9 @@ def seeded_output_dir(tmp_path_factory):
         shutil.copytree(global_config_src, global_config_dst)
         _patch_presets_for_testing(global_config_dst)
 
-    # Copy pipeline intermediates (features, labels, run_log) from test-data repo.
-    # These are pre-computed so downstream notebooks (Ch11+) can run without
-    # executing the full pipeline first.
-    # Look for intermediates next to data (test-data repo layout) or at well-known path.
+    # 从测试数据仓库复制流程中间结果，包括 features、labels、run_log
+    # 这些文件已预计算，使第 11 章及后续 notebook 无需先执行完整流程
+    # 先检查与 data 同级的位置，再检查已知路径
     data_path = _resolve_data_path()
     intermediates_root = None
     if data_path:
@@ -200,7 +197,7 @@ def seeded_output_dir(tmp_path_factory):
         if candidate.exists():
             intermediates_root = candidate
     if intermediates_root is None:
-        # Well-known test-data repo location
+        # 已知的测试数据仓库位置
         candidate = Path.home() / "ml4t" / "test-data" / "intermediates"
         if candidate.exists():
             intermediates_root = candidate
@@ -210,36 +207,33 @@ def seeded_output_dir(tmp_path_factory):
             if not src.exists():
                 continue
             dst = output_dir / cs_id
-            # Copy features, labels, evaluation, run_log, results, benchmark —
-            # anything that downstream notebooks look for in get_case_study_dir()
+            # 复制 features、labels、evaluation、run_log、results、benchmark，
+            # 即下游 notebook 会在 get_case_study_dir() 中查找的内容
             for subdir in ["features", "labels", "evaluation", "run_log", "results", "benchmark"]:
                 src_sub = src / subdir
                 dst_sub = dst / subdir
                 if src_sub.exists() and not dst_sub.exists():
                     shutil.copytree(src_sub, dst_sub)
-            # Copy top-level intermediate files (e.g. etfs/eligibility.csv,
-            # protocol.yaml, baseline_checkpoint.yaml) that sit directly in
-            # intermediates/{cs_id}/ rather than in a subdir. Downstream
-            # notebooks (etfs 02_labels, 03_financial_features) read these via
-            # get_case_study_dir(); without this they fail with FileNotFoundError.
+            # 复制直接位于 intermediates/{cs_id}/ 的顶层中间文件，例如
+            # etfs/eligibility.csv、protocol.yaml、baseline_checkpoint.yaml
+            # 下游 notebook（etfs 02_labels、03_financial_features）通过
+            # get_case_study_dir() 读取，缺失时会触发 FileNotFoundError
             for item in src.iterdir():
                 if item.is_file():
                     dst_file = dst / item.name
                     if not dst_file.exists():
                         dst.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(item, dst_file)
-            # Schema reconciliation: test-data predictions parquets were
-            # generated with an older column convention (y_score / y_true /
-            # fold_id). Production registry uses (prediction / actual / fold).
-            # Rename in place so notebooks reading via get_case_study_dir()
-            # see the canonical names without per-notebook compat shims.
+            # 对齐 schema：测试数据预测 parquet 使用旧字段 y_score / y_true / fold_id，
+            # 生产 registry 使用 prediction / actual / fold。就地重命名，使通过
+            # get_case_study_dir() 读取的 notebook 直接看到标准字段，无需逐 notebook 兼容层
             preds_root = dst / "run_log" / "predictions"
             if preds_root.exists():
                 _migrate_predictions_schema(preds_root)
 
-    # Copy non-case-study intermediates (chapter-scoped fixtures).
-    # These are intermediates that downstream teaching notebooks need but aren't
-    # part of the per-case-study pipeline (e.g., Ch16 signal comparison, Ch20 synthesis).
+    # 复制非案例研究的章节级中间结果
+    # 这些文件供下游教学 notebook 使用，但不属于逐案例流程，例如第 16 章信号比较、
+    # 第 20 章综合分析
     if intermediates_root and intermediates_root.exists():
         for extra_id in ["ch16_signal_method_comparison", "ch20_synthesis"]:
             src = intermediates_root / extra_id
@@ -249,15 +243,14 @@ def seeded_output_dir(tmp_path_factory):
             if not dst.exists():
                 shutil.copytree(src, dst)
 
-    # Seed minimal results fixtures so downstream notebooks (latent factors, DL,
-    # backtest) can find baseline results without depending on upstream execution.
-    # These fill gaps where intermediates don't provide enough (e.g., Ch25 demo
-    # predictions, Ch15 causal JSON, synthetic registry entries).
+    # 写入最小结果 fixture，使潜在因子、深度学习与回测等下游 notebook 无需依赖上游执行
+    # 即可找到基线结果。用于补足中间数据未覆盖的文件，例如第 25 章演示预测、
+    # 第 15 章因果 JSON 与合成 registry 记录
     from tests.fixtures.seed_results import seed_results
 
     seed_results(output_dir, CASE_STUDY_IDS)
 
-    # Symlink AQR factor data so AQRFactorProvider finds it at ~/ml4t/data/aqr_factors
+    # 为 AQR 因子数据创建符号链接，使 AQRFactorProvider 可在 ~/ml4t/data/aqr_factors 找到
     aqr_src = data_path.parent / "data" / "factors" / "aqr" if data_path else None
     if aqr_src is None:
         aqr_src = Path.home() / "ml4t" / "test-data" / "data" / "factors" / "aqr"
@@ -270,22 +263,22 @@ def seeded_output_dir(tmp_path_factory):
 
 
 # ---------------------------------------------------------------------------
-# Preset patching — reduce workload for CI/test runs
+# 修改 preset，降低 CI 与测试运行负载
 # ---------------------------------------------------------------------------
 
-# Per-model-type overrides applied to copied preset YAMLs.
-# Goal: minimal workload that still exercises the training loop + registry.
+# 对复制的 preset YAML 按模型类型应用覆盖
+# 目标是在完整覆盖训练循环与 registry 的前提下，将负载降至最低
 _TEST_PRESET_PATCHES: dict[str, dict] = {
     "lgb": {"max_iterations": 2, "checkpoint_interval": 1},
-    # DL families: 2 epochs, checkpoint every epoch
+    # 深度学习模型族：2 个 epoch，每个 epoch 保存 checkpoint
     "lstm": {"n_epochs": 2, "checkpoint_interval": 1},
     "tsmixer": {"n_epochs": 2, "checkpoint_interval": 1},
     "tcn": {"n_epochs": 2, "checkpoint_interval": 1},
     "nlinear": {"n_epochs": 2, "checkpoint_interval": 1},
     "patchtst": {"n_epochs": 2, "checkpoint_interval": 1},
-    # TabDL: 2 epochs
+    # TabDL：2 个 epoch
     "tabm": {"n_epochs": 2, "checkpoint_interval": 1},
-    # Latent factors: 2 epochs
+    # 潜在因子：2 个 epoch
     "cae": {"n_epochs": 2, "checkpoint_interval": 1},
     "sdf": {"n_epochs": 2, "checkpoint_interval": 1},
     "sae": {"n_epochs": 2, "checkpoint_interval": 1},
@@ -301,13 +294,11 @@ _PREDICTION_COL_RENAMES = {
 
 
 def _migrate_predictions_schema(preds_root: Path) -> None:
-    """Rename test-data prediction columns to canonical production schema.
+    """将测试预测数据字段重命名为生产标准 schema。
 
-    Test-data parquets were generated with an older convention
-    (y_score / y_true / fold_id). Production registry uses
-    (prediction / actual / fold). Walking the seeded predictions tree once
-    avoids per-notebook compat shims while keeping test-data immutable on
-    its own repo schedule.
+    测试 parquet 使用旧约定 y_score / y_true / fold_id，生产 registry 使用
+    prediction / actual / fold。对已写入的预测目录遍历一次，可避免逐 notebook 兼容层，
+    同时不要求测试数据仓库立即更新。
     """
     import polars as pl
 
@@ -321,7 +312,7 @@ def _migrate_predictions_schema(preds_root: Path) -> None:
 
 
 def _patch_presets_for_testing(config_dir: Path) -> None:
-    """Patch copied preset YAMLs with reduced-workload values for testing."""
+    """将复制的 preset YAML 调整为低负载测试参数。"""
     for model_type, overrides in _TEST_PRESET_PATCHES.items():
         model_dir = config_dir / model_type
         if not model_dir.exists():
@@ -335,16 +326,16 @@ def _patch_presets_for_testing(config_dir: Path) -> None:
                 yaml.dump(preset, f, default_flow_style=False)
 
 
-# Max configs per family in label config files (keep tests fast but comprehensive).
-# Only applied to families with homogeneous sweep configs (linear, gbm).
-# DL/TabDL/latent/causal families are NOT trimmed because each config often
-# maps to a dedicated notebook (e.g., 09_dl_lstm, 10_dl_tsmixer).
+# label 配置文件中每个模型族的最大配置数，在保持覆盖面的同时控制测试耗时
+# 仅适用于 sweep 配置同质的 linear 与 gbm 模型族
+# DL、TabDL、latent、causal 不裁剪，因为每个配置通常对应独立 notebook，
+# 例如 09_dl_lstm、10_dl_tsmixer
 _MAX_CONFIGS_PER_FAMILY = 2
 _TRIM_FAMILIES = {"linear", "gbm"}
 
 
 def _trim_label_configs(cs_config_dir: Path) -> None:
-    """Trim training menu YAMLs to at most _MAX_CONFIGS_PER_FAMILY for sweep families."""
+    """将 sweep 模型族的训练菜单 YAML 裁剪至每族最多 _MAX_CONFIGS_PER_FAMILY 项。"""
     training_dir = cs_config_dir / "training"
     label_root = training_dir if training_dir.exists() else cs_config_dir
     for label_yaml in label_root.glob("fwd_*.yaml"):
@@ -366,8 +357,8 @@ def _trim_label_configs(cs_config_dir: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# GPU marker — apply `@pytest.mark.gpu` at collection time based on overrides.
-# Usage: pytest -m gpu  (GPU only) | pytest -m "not gpu" (CPU only)
+# GPU marker：根据覆盖配置在 collection 阶段应用 @pytest.mark.gpu
+# 用法：pytest -m gpu 仅运行 GPU；pytest -m "not gpu" 仅运行 CPU
 # ---------------------------------------------------------------------------
 
 
@@ -398,7 +389,7 @@ def pytest_configure(config):
 
 
 def pytest_collection_modifyitems(items):
-    """Add markers to test items based on overrides.yaml flags."""
+    """根据 overrides.yaml 标志为测试项添加 marker。"""
     from tests.pm_helpers import (
         TIER_ON_DEMAND,
         TIER_WEEKLY,
@@ -407,8 +398,8 @@ def pytest_collection_modifyitems(items):
         get_tier,
     )
 
-    # pytest-rerunfailures provides @pytest.mark.flaky(reruns=N). Detect once
-    # so per-NB reruns kick in automatically when the dep lands in Step 2.
+    # pytest-rerunfailures 提供 @pytest.mark.flaky(reruns=N)。集中检测一次，
+    # 使步骤 2 接入依赖后逐 notebook 重试自动生效
     try:
         import pytest_rerunfailures  # noqa: F401
 
@@ -442,8 +433,8 @@ def pytest_collection_modifyitems(items):
 
 
 # ---------------------------------------------------------------------------
-# Incremental result saving — write JSONL after each test so results survive
-# process kills. Results file: /tmp/ml4t-test-results.jsonl
+# 增量保存结果：每项测试后写入 JSONL，即使进程被终止也能保留已完成结果
+# 结果文件：/tmp/ml4t-test-results.jsonl
 # ---------------------------------------------------------------------------
 
 _RESULTS_PATH = Path(os.environ.get("ML4T_RESULTS_FILE", "/tmp/ml4t-test-results.jsonl"))
@@ -452,20 +443,20 @@ _test_start_times: dict[str, float] = {}
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_setup(item):
-    """Record test start time."""
+    """记录测试开始时间。"""
     _test_start_times[item.nodeid] = time.time()
 
 
 @pytest.hookimpl(trylast=True)
 def pytest_runtest_logreport(report):
-    """Write each test result to JSONL as it completes."""
+    """每项测试完成后将结果写入 JSONL。"""
     if report.when != "call" and not (report.when == "setup" and report.skipped):
         return
 
     start = _test_start_times.pop(report.nodeid, 0)
     duration = report.duration if hasattr(report, "duration") else 0
 
-    outcome = report.outcome  # "passed", "failed", or "skipped"
+    outcome = report.outcome  # 取值为 "passed"、"failed" 或 "skipped"
 
     record = {
         "nodeid": report.nodeid,
@@ -483,7 +474,7 @@ def pytest_runtest_logreport(report):
 
 @pytest.fixture
 def clean_env():
-    """Fixture that provides a clean environment and restores it after."""
+    """提供干净环境，并在测试后恢复。"""
     saved_env = os.environ.copy()
     yield os.environ
     os.environ.clear()

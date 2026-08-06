@@ -14,52 +14,49 @@
 # ---
 
 # %% [markdown]
-# # Institutional Holdings from SEC 13F Bulk Data
+# # SEC 13F 批量数据中的机构持仓
 #
-# **Chapter 4: Fundamental and Alternative Data**
-# **Docker image**: `ml4t`
-# **Section Reference**: See Section 4.1 for SEC filing concepts
+# **第 4 章：基本面数据与另类数据**
+# **Docker 镜像**：`ml4t`
+# **对应章节**：第 4.1 节的 SEC filing 概念
 #
-# ## Purpose
+# ## 本节目的
 #
-# Work with the SEC's quarterly 13F-HR bulk data set as a whole: ~80 MB per
-# quarter gives ~3M holdings across ~7K institutional managers. Form 13F
-# requires investment managers with >$100M in qualifying securities to
-# disclose their equity positions, so the bulk set is the cleanest cross-
-# section of "smart money" positioning publicly available.
+# 本 notebook 从整体上处理 SEC 的季度 13F-HR 批量数据集：每季度约 80 MB，包含约
+# 7,000 家机构管理人的约 300 万条持仓。Form 13F 要求持有超过 1 亿美元合资格证券的
+# 投资管理人披露其股票持仓，因此，这一批量数据集是公开可得的最完整“smart money”
+# 持仓横截面。
 #
-# This notebook consumes the canonical bulk artifact produced by
-# `data/equities/positioning/13f_download.py --mode bulk`. The downloader
-# parses the SEC zip once and writes a normalized parquet; we load it here
-# and do the aggregation, ranking, and graph construction.
+# 本 notebook 使用 `data/equities/positioning/13f_download.py --mode bulk` 生成的标准化
+# 批量数据。下载器只解析一次 SEC zip 文件并写入规范化 Parquet；本节读取该文件，
+# 完成聚合、排序和图结构构造。
 #
-# **Important**: 13F reports equity holdings only, not total AUM. Use
-# "reported 13F value" (not "AUM") when referring to these figures.
+# **重要说明**：13F 只报告股票持仓，不是总 AUM。提及这些数值时，应使用
+# “reported 13F value”，而不是“AUM”。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# After completing this notebook, you will be able to:
-# - Load the full-universe 13F holdings artifact for a quarter
-# - Rank managers by reported 13F equity value and extract their holdings
-# - Identify "crowded" stocks by manager breadth
-# - Build bipartite manager → stock edges plus stock-stock co-ownership
-#   edges for downstream graph work (Ch22/23)
-# - Reason about the trade-off between the bulk quarterly set and per-CIK
-#   live monitoring
+# 完成本节后，你将能够：
+# - 加载某一季度全市场范围的 13F 持仓数据；
+# - 按 reported 13F equity value 对管理人排序并提取其持仓；
+# - 根据管理人持仓广度识别“拥挤”股票；
+# - 为下游图分析（第 22/23 章）构造 manager → stock 二部图边和 stock-stock
+#   共同持有边；
+# - 理解季度批量数据集与按 CIK 实时监控之间的取舍。
 #
-# ## Cross-References
+# ## 前后衔接
 #
-# - **Upstream**: `data/equities/positioning/13f_download.py --mode bulk`
-#   (SEC quarterly data sets)
-# - **Parallel**: `data/equities/positioning/13f_download.py` (default
-#   per-cik mode — curated list, multi-quarter history, used by Ch22/23)
-# - **Downstream**: Ch8 `institutional_flow_features.py`; Ch22 NB 07;
-#   Ch23 knowledge-graph notebooks
+# - **上游**：`data/equities/positioning/13f_download.py --mode bulk`
+#   （SEC 季度数据集）；
+# - **并行路径**：`data/equities/positioning/13f_download.py` 的默认 per-cik 模式，
+#   用于指定机构名单的多季度历史，并供第 22/23 章使用；
+# - **下游**：第 8 章 `institutional_flow_features.py`、第 22 章 Notebook 07、
+#   第 23 章知识图谱 notebook。
 #
-# **Data source**: https://www.sec.gov/data-research/sec-markets-data/form-13f-data-sets
+# **数据源**：https://www.sec.gov/data-research/sec-markets-data/form-13f-data-sets
 
 # %%
-"""Institutional Holdings from SEC 13F Bulk Data — analyze top managers and ownership networks."""
+"""SEC 13F 批量数据中的机构持仓：分析头部管理人与持仓网络。"""
 
 import plotly.express as px
 import polars as pl
@@ -68,40 +65,39 @@ from data import load_13f_bulk_holdings
 from utils.paths import get_output_dir
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
-QUARTER = "2024Q3"  # SEC filing-window label (Sep 1 – Nov 30 2024 in this case)
-TOP_N = 500  # Top managers to analyze by reported 13F value
-MIN_SHARED_MANAGERS = 5  # Co-ownership edge threshold
-CO_OWNERSHIP_UNIVERSE = 500  # Cap stocks used in the O(n²) co-ownership pass
+# 生产环境默认值；Papermill 在 CI 中注入覆盖参数
+QUARTER = "2024Q3"  # SEC filing window 标签；本例为 2024-09-01 至 2024-11-30
+TOP_N = 500  # 按 reported 13F value 选取的头部管理人数
+MIN_SHARED_MANAGERS = 5  # 共同持有边阈值
+CO_OWNERSHIP_UNIVERSE = 500  # O(n²) 共同持有计算使用的股票数量上限
 
 # %%
 OUTPUT_DIR = get_output_dir(4, "sec_13f")
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # %% [markdown]
-# ## 1. Load SEC Bulk 13F Holdings
+# ## 1. 加载 SEC 13F 批量持仓
 #
-# The downloader produces a single parquet per quarter under
-# `$ML4T_DATA_PATH/equities/positioning/13f/bulk/<YYYYQN>/`. If the
-# artifact is missing the loader raises `DataNotFoundError` with the
-# exact command to run:
+# 下载器在 `$ML4T_DATA_PATH/equities/positioning/13f/bulk/<YYYYQN>/` 下为每个季度生成
+# 一个 Parquet 文件。如果数据不存在，loader 会抛出 `DataNotFoundError`，并给出需要运行的
+# 准确命令：
 #
 # ```bash
 # python data/equities/positioning/13f_download.py --mode bulk --quarters 2024Q3
 # ```
 #
-# The canonical schema matches the per-cik mode used by Ch22/23 so the
-# same downstream code works on either source:
+# canonical schema 与第 22/23 章使用的 per-cik 模式一致，因此两类来源可以复用相同的
+# 下游代码：
 #
-# | Column | Meaning |
-# | --- | --- |
-# | `cik` | Zero-padded filer CIK |
-# | `accession_no` | SEC accession number (uniquely IDs the filing) |
-# | `issuer` / `cusip` | Security identity |
-# | `value_thousands` | Reported dollar value (raw 13F XML field) |
-# | `shares` | Reported shares held |
-# | `filing_date` | Date the filing was submitted to EDGAR |
-# | `company_name` | Manager name as reported on the cover page |
+# | 字段 | 含义 |
+# |------|------|
+# | `cik` | 补零后的申报人 CIK |
+# | `accession_no` | SEC accession number，唯一标识该 filing |
+# | `issuer` / `cusip` | 证券标识 |
+# | `value_thousands` | 申报的美元价值，来自原始 13F XML 字段 |
+# | `shares` | 申报的持股数量 |
+# | `filing_date` | filing 提交到 EDGAR 的日期 |
+# | `company_name` | 封面页披露的管理人名称 |
 
 # %%
 holdings = load_13f_bulk_holdings(QUARTER)
@@ -111,19 +107,17 @@ print(f"Issuers (distinct CUSIP): {holdings['cusip'].n_unique():,}")
 print(f"Filing window: {holdings['filing_date'].min()} → {holdings['filing_date'].max()}")
 
 # %% [markdown]
-# ## 2. Identify Top Managers by Reported 13F Value
+# ## 2. 按 reported 13F value 识别头部管理人
 #
-# A manager may appear more than once in a filing window — the bulk zip
-# captures both originals and amendments, and occasionally spans two
-# report periods (holdings reported for Q2 filed in September; for Q3
-# filed in November). We keep the latest accession per manager per
-# quarter so each filer is counted once.
+# 同一 filing window 内，一个管理人可能出现多次。批量 zip 文件同时包含原始申报和
+# 修订文件，有时还会跨越两个报告期，例如 9 月提交的 Q2 持仓与 11 月提交的 Q3 持仓。
+# 本节对每位管理人、每个季度保留最新的 accession，确保每位申报人只统计一次。
 #
-# **Note**: This is reported 13F equity value, not total AUM. Managers
-# may hold significant non-13F assets (bonds, private equity, etc.).
+# **注意**：这里使用的是 reported 13F equity value，不是总 AUM。管理人可能持有大量
+# 不属于 13F 的资产，例如债券、私募股权等。
 
 # %%
-# Latest filing per manager in this window (amendments have later accessions).
+# 保留每位管理人在该窗口内的最新 filing；修订文件具有更晚的 accession。
 latest_accessions = (
     holdings.select(["cik", "company_name", "accession_no", "filing_date"])
     .unique(subset=["cik", "accession_no"])
@@ -132,7 +126,7 @@ latest_accessions = (
     .first()
 )
 
-# Aggregate reported value by filing
+# 按 filing 汇总 reported value
 filings_aggregated = holdings.group_by("accession_no").agg(
     [
         pl.col("value_thousands").sum().alias("reported_13f_value"),
@@ -155,11 +149,10 @@ top_managers.head(20).select(
 )
 
 # %% [markdown]
-# ## 3. Extract Holdings for Top Managers
+# ## 3. 提取头部管理人的持仓
 #
-# Filter the holdings panel down to the top managers' latest filings,
-# then carry the reported 13F value forward so downstream aggregations
-# can weight by manager size if needed.
+# 将持仓面板筛选为头部管理人的最新 filing，并附带 reported 13F value，以便下游聚合
+# 在需要时按管理人规模加权。
 
 # %%
 top_accessions = set(top_managers["accession_no"].to_list())
@@ -175,11 +168,10 @@ print(f"Holdings for top {TOP_N} managers: {len(top_holdings):,} rows")
 top_holdings.head(5)
 
 # %% [markdown]
-# ## 4. Most Widely Held Stocks
+# ## 4. 持有最广泛的股票
 #
-# Which issuers appear in the most top-manager portfolios? Breadth is a
-# rough proxy for crowding — stocks held by many institutional managers
-# can face coordinated selling pressure during risk-off episodes.
+# 哪些发行人出现在最多头部管理人的组合中？持仓广度是 crowding 的粗略代理变量；
+# 在 risk-off 阶段，被许多机构管理人共同持有的股票可能面临同步抛售压力。
 
 # %%
 widely_held = (
@@ -197,7 +189,7 @@ widely_held = (
 widely_held.head(20)
 
 # %% [markdown]
-# Largest aggregate positions (sum of reported value across the top managers):
+# 最大的汇总持仓，即对头部管理人的 reported value 求和：
 
 # %%
 widely_held.sort("total_value", descending=True).head(20).select(
@@ -224,13 +216,12 @@ fig.update_layout(xaxis_tickangle=45, template="plotly_white")
 fig.show()
 
 # %% [markdown]
-# ## 5. Build Ownership Edges for Knowledge Graphs
+# ## 5. 为知识图谱构造持仓边
 #
-# Two edge sets feed Chapter 23 graph models:
+# 两类边将用于第 23 章的图模型：
 #
-# - **Manager → Stock (bipartite)**: weights are position value
-# - **Stock ↔ Stock (co-ownership)**: shared-manager intersection, useful
-#   for propagating signals across peers
+# - **Manager → Stock（二部图）**：权重为持仓价值；
+# - **Stock ↔ Stock（共同持有）**：权重为共同管理人交集，可用于在同类股票之间传播信号。
 
 # %%
 manager_stock_edges = (
@@ -248,10 +239,10 @@ def build_co_ownership_edges(
     min_shared: int = 3,
     universe_cap: int = 500,
 ) -> pl.DataFrame:
-    """Build stock-stock edges based on shared institutional owners.
+    """根据共同机构持有人构造 stock-stock 边。
 
-    Caps the universe at `universe_cap` stocks (by number of unique
-    managers) to avoid an O(n²) blow-up on the full cross-section.
+    按独立管理人数量将股票池限制为 ``universe_cap`` 只，避免在完整横截面上产生
+    O(n²) 规模膨胀。
     """
     stock_managers = (
         holdings_panel.group_by(["issuer", "cusip"])
@@ -298,59 +289,50 @@ print(f"Co-ownership edges (≥{MIN_SHARED_MANAGERS} shared managers): {len(co_o
 co_ownership.sort("shared_managers", descending=True).head(10)
 
 # %% [markdown]
-# ## 6. Bulk Data vs. Live Filing Monitoring
+# ## 6. 批量数据与实时 filing 监控
 #
-# The bulk data set is assembled retroactively after each filing window
-# closes (a Q3 file covers Sep 1 – Nov 30 filings and is published in
-# early December). For trading applications where timeliness matters,
-# readers instead monitor individual filings as they land on EDGAR.
+# 批量数据集在每个 filing window 关闭后回溯汇总。Q3 文件覆盖 9 月 1 日至 11 月 30 日
+# 提交的 filing，并在 12 月初发布。如果交易应用重视时效性，则应在单份 filing 提交到
+# EDGAR 时逐份监控。
 #
-# ### 13F Filing Timeline
+# ### 13F 时间线
 #
-# - **Quarter end**: Sep 30 (Q3 reports)
-# - **Filing deadline**: 45 days later → Nov 14
-# - **Individual filings**: Public immediately on EDGAR
-# - **Bulk window**: Sep 1 – Nov 30 (captures late/amended filings)
-# - **Bulk file published**: After the window closes (~early December)
+# - **季度末**：9 月 30 日（Q3 报告）；
+# - **申报截止日**：45 天后，即 11 月 14 日；
+# - **单份 filing**：提交后立即在 EDGAR 公开；
+# - **批量窗口**：9 月 1 日至 11 月 30 日，包含迟交和修订文件；
+# - **批量文件发布**：窗口关闭后，约在 12 月初。
 #
-# ### Why This Matters
+# ### 时效为何重要
 #
-# If you are trading on "what are top managers accumulating?", the bulk
-# file is already stale by publication. Professional systems poll EDGAR
-# and parse filings within minutes — this is standard practice, not
-# front-running, since the information is public the instant it's
-# submitted.
+# 如果交易决策依赖“头部管理人正在增持什么”，那么批量文件发布时已经过时。专业系统会
+# 轮询 EDGAR，并在数分钟内解析 filing。这是标准做法，而不是 front-running，因为信息在
+# 提交后即公开。
 #
-# ### Two Ingestion Paths, One Canonical Schema
+# ### 两条数据接入路径，一套 canonical schema
 #
-# The `data/equities/positioning/13f_download.py` script supports both:
+# `data/equities/positioning/13f_download.py` 支持两种模式：
 #
-# | Mode | Source | Scope | Use case |
-# | --- | --- | --- | --- |
-# | `--mode per-cik` (default) | SEC JSON submissions API + per-filing XML | Curated institution list × N recent quarters | Ch22/23 — named-manager history |
-# | `--mode bulk` | SEC quarterly zip | All ~7K filers × one quarter | This notebook — full cross-section |
+# | 模式 | 来源 | 范围 | 适用场景 |
+# |------|------|------|----------|
+# | `--mode per-cik`（默认） | SEC JSON submissions API + 单份 filing XML | 指定机构名单 × 最近 N 个季度 | 第 22/23 章：指定管理人的历史 |
+# | `--mode bulk` | SEC 季度 zip | 约 7,000 名申报人 × 一个季度 | 本 notebook：完整横截面 |
 #
-# Both modes write the same canonical schema, so downstream code does
-# not need to know which ingestion path produced the data.
+# 两种模式写入相同的 canonical schema，因此下游代码无需了解数据由哪种接入路径生成。
 
 # %% [markdown]
-# ## 7. Key Takeaways
+# ## 7. 核心要点
 #
-# 1. **SEC bulk data is the canonical source for historical 13F analysis**:
-#    one ~80 MB quarterly file gives full-universe holdings from ~7K
-#    managers, no rate limits, no vendor fees.
+# 1. **SEC 批量数据是历史 13F 分析的 canonical source**：一个约 80 MB 的季度文件即可
+#    提供约 7,000 名管理人的全市场持仓，不受 API rate limit 约束，也无需支付供应商费用。
 #
-# 2. **For live trading, monitor EDGAR directly**: bulk files are
-#    published after the filing window closes. The per-cik mode of the
-#    canonical downloader is the starting point for live ingestion.
+# 2. **实时交易应直接监控 EDGAR**：批量文件在 filing window 关闭后才发布。canonical
+#    下载器的 per-cik 模式是实时接入的起点。
 #
-# 3. **Institutional ownership is highly concentrated**: the top 500
-#    managers collectively report tens of trillions in 13F equity value.
-#    Remember this is reported 13F value, not AUM.
+# 3. **机构持仓高度集中**：前 500 名管理人合计报告数十万亿美元的 13F equity value。
+#    需要注意，这是 reported 13F value，不是 AUM。
 #
-# 4. **Crowded trades are identifiable**: stocks held by hundreds of
-#    managers may face coordinated selling pressure during stress.
+# 4. **可以识别拥挤交易**：被数百名管理人持有的股票，在压力时期可能面临同步抛售。
 #
-# 5. **Canonical schema keeps the pipeline simple**: the same downstream
-#    code consumes per-cik and bulk artifacts. New ingestion paths only
-#    need to land canonical columns in the right location.
+# 5. **Canonical schema 简化了管线**：相同的下游代码可以读取 per-cik 和 bulk 数据。
+#    新的接入路径只需把 canonical 字段写入正确位置。

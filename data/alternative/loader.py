@@ -1,13 +1,12 @@
-"""Alternative data loaders: cross-asset third-party datasets.
+"""另类数据加载器：跨资产第三方数据集。
 
-Narrowed scope — SEC filings (10-K/10-Q/8-K/XBRL) and 13F moved to
-`data/equities/loader.py`; on-chain datasets moved to
-`data/crypto/loader.py`; CFTC Commitment of Traders moved to
-`data/futures/loader.py`. This module now hosts only datasets that
-are genuinely cross-asset or not tied to a single asset class:
+本模块已收窄职责范围：SEC filing（10-K/10-Q/8-K/XBRL）与 13F 已迁移到
+``data/equities/loader.py``；on-chain 数据迁移到 ``data/crypto/loader.py``；
+CFTC Commitment of Traders 迁移到 ``data/futures/loader.py``。当前只保留真正
+跨资产或不属于单一资产类别的数据集：
 
-- news/       — Bloomberg archive, FNSPID financial headlines
-- text/       — Financial Phrasebank and other sentiment/NLP corpora
+- news/       - Bloomberg archive、FNSPID 金融新闻标题；
+- text/       - Financial Phrasebank 及其他情绪/NLP 语料。
 """
 
 from typing import Literal
@@ -23,25 +22,24 @@ def load_fnspid(
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> pl.DataFrame:
-    """Load FNSPID (Financial News and Stock Price Integration Dataset).
+    """加载 FNSPID（Financial News and Stock Price Integration Dataset）。
 
-    Financial news headlines linked to stock tickers for text-to-market
-    signal research. Dataset contains 15.7M news records for 4,775 S&P 500
-    companies from 1999-2023.
+    数据将金融新闻标题与股票代码关联，用于从文本构建市场信号的研究。数据集覆盖
+    1999-2023 年 4,775 家 S&P 500 公司，共 1,570 万条新闻记录。
 
-    Args:
-        symbols: Optional list of stock symbols to filter (e.g., ["AAPL", "MSFT"])
-        start_date: Optional start date (YYYY-MM-DD format)
-        end_date: Optional end date (YYYY-MM-DD format)
+    参数：
+        symbols: 可选股票代码列表，例如 ``["AAPL", "MSFT"]``。
+        start_date: 可选起始日期，格式为 YYYY-MM-DD。
+        end_date: 可选结束日期，格式为 YYYY-MM-DD。
 
-    Returns:
-        DataFrame with columns including: ticker, date, title/headline, source
+    返回：
+        包含 ticker、date、title/headline、source 等字段的 DataFrame。
 
-    Source:
+    来源：
         HuggingFace: Zihan1004/FNSPID
         GitHub: https://github.com/Zdong104/FNSPID_Financial_News_Dataset
 
-    Coverage: 1999-2023, 4,775 S&P 500 companies, 15.7M news records
+    覆盖范围：1999-2023 年，4,775 家 S&P 500 公司，1,570 万条新闻记录。
     """
     base_path = ML4T_DATA_PATH / "alternative" / "news" / "fnspid"
 
@@ -90,22 +88,21 @@ def load_bloomberg_news(
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> pl.DataFrame:
-    """Load the Bloomberg news archive (~470k headlines + article bodies).
+    """加载 Bloomberg 新闻 archive，约 47 万条标题及正文。
 
-    Produced by ``data/alternative/news/bloomberg_download.py`` from the
-    HuggingFace-mirrored archive. Used by Chapter 22 as a secondary news
-    corpus for ESG retrieval experiments.
+    数据由 ``data/alternative/news/bloomberg_download.py`` 从 HuggingFace 镜像
+    生成，第 22 章将其作为 ESG 检索实验的辅助新闻语料。
 
-    Args:
-        start_date: Optional ``date`` filter (YYYY-MM-DD).
-        end_date: Optional ``date`` filter (YYYY-MM-DD).
+    参数：
+        start_date: 可选 ``date`` 起始筛选，格式为 YYYY-MM-DD。
+        end_date: 可选 ``date`` 结束筛选，格式为 YYYY-MM-DD。
 
-    Returns:
-        DataFrame with columns: headline, journalists, date, link, article.
+    返回：
+        包含 headline、journalists、date、link、article 的 DataFrame。
 
-    Note:
-        Bloomberg owns the underlying text; the HuggingFace mirror is
-        distributed for research use only. Do not redistribute commercially.
+    说明：
+        底层文本版权归 Bloomberg 所有；HuggingFace 镜像仅供研究使用，禁止商业性
+        再分发。
     """
     path = ML4T_DATA_PATH / "alternative" / "news" / "bloomberg" / "bloomberg_news.parquet"
     if not path.exists():
@@ -129,26 +126,26 @@ def load_bloomberg_news(
 def load_financial_phrasebank(
     agreement: Literal["all", "50", "66", "75", "100"] = "100",
 ) -> pl.DataFrame:
-    """Load Financial Phrasebank sentiment dataset.
+    """加载 Financial Phrasebank 情绪数据集。
 
-    Academic dataset of financial sentences labeled with sentiment (positive,
-    negative, neutral) by human annotators. Standard benchmark for financial
-    sentiment analysis.
+    该学术数据集由人工标注金融语句的 positive、negative、neutral 情绪，是金融
+    情绪分析的标准 benchmark。
 
-    Args:
-        agreement: Minimum annotator agreement level:
-            - "100": All annotators agree (most reliable, ~2,264 sentences)
-            - "75": 75%+ agreement (~3,453 sentences)
-            - "66": 66%+ agreement (~4,217 sentences)
-            - "50": 50%+ agreement (~4,846 sentences)
-            - "all": Load all agreement levels combined
+    参数：
+        agreement: 标注者最低一致度：
+            - ``"100"``：全部标注者一致，可靠性最高，约 2,264 句；
+            - ``"75"``：一致度至少 75%，约 3,453 句；
+            - ``"66"``：一致度至少 66%，约 4,217 句；
+            - ``"50"``：一致度至少 50%，约 4,846 句；
+            - ``"all"``：合并全部一致度级别。
 
-    Returns:
-        DataFrame with columns: sentence, sentiment/label, agreement_level (if 'all')
+    返回：
+        包含 sentence、sentiment/label，以及 ``agreement='all'`` 时的
+        agreement_level 字段的 DataFrame。
 
-    Source: Malo et al. (2014) "Good debt or bad debt: Detecting semantic
-            orientations in economic texts"
-    Coverage: ~4,800 sentences from financial news articles
+    来源：Malo et al.（2014），《Good debt or bad debt: Detecting semantic
+    orientations in economic texts》。
+    覆盖范围：约 4,800 条金融新闻语句。
     """
     base_path = ML4T_DATA_PATH / "alternative" / "text" / "financial_phrasebank"
     parquet_files = list(base_path.glob("*.parquet")) if base_path.exists() else []

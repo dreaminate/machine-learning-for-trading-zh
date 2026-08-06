@@ -14,27 +14,26 @@
 # ---
 
 # %% [markdown]
-# # Case Study Overview: Cross-Strategy Summary
+# # 案例研究总览：跨策略汇总
 #
-# **ML4T Third Edition - Chapter 6: Strategy Definition**
+# **ML4T 第三版 - 第 6 章：策略定义**
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# This notebook provides a unified view of all 9 case studies used throughout this book.
-# It consolidates key information that readers need to understand:
+# 本 notebook 汇总全书使用的 9 个案例研究，并对照以下信息：
 #
-# - **What datasets we cover**: Asset classes, universes, and time periods
-# - **Trading setup constraints**: Cost models, horizons, and feasibility analysis
-# - **Evaluation protocols**: Walk-forward configurations and holdout policies
-# - **Prediction coverage**: Calendar-year spans for training, validation, and holdout
+# - **数据覆盖范围**：资产类别、universe 与样本时期
+# - **Trading setup 约束**：成本模型、持有期限与可行性分析
+# - **评估协议**：Walk-forward 配置与留出策略
+# - **预测覆盖范围**：训练期、验证期与留出期对应的自然年度
 #
-# **Book Reference**: Chapter 6, Sections 6.3 and 6.5
+# **对应正文**：第 6 章第 6.3 节和第 6.5 节
 #
-# **Prerequisites**: Each case study must have a `config/setup.yaml` defining
-# the trading setup, universe, evaluation protocol, and cost model.
+# **前置条件**：每个案例研究都必须提供 `config/setup.yaml`，
+# 用于定义 trading setup、universe、评估协议与成本模型。
 
 # %%
-"""Case Study Overview: Cross-strategy summary for Chapter 6."""
+"""第 6 章案例研究总览与跨策略汇总。"""
 
 import warnings
 from typing import Any
@@ -49,21 +48,20 @@ from utils.paths import REPO_ROOT
 warnings.filterwarnings("ignore")
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
-MAX_SYMBOLS = 0  # 0 = all
+# 生产环境默认值；Papermill 在 CI 中注入覆盖参数
+MAX_SYMBOLS = 0  # 0 表示全部标的
 
 # %%
 CASE_STUDIES_DIR = REPO_ROOT / "case_studies"
 
 # %% [markdown]
-# ## Load Results
+# ## 加载结果
 #
-# Each case study's `config/setup.yaml` defines the trading setup, universe,
-# evaluation protocol, and cost model. We load all available configs and build
-# comparative tables from them.
+# 每个案例研究的 `config/setup.yaml` 都定义了 trading setup、universe、
+# 评估协议和成本模型。下文加载全部可用配置，并据此构建对比表。
 
 # %%
-# Display names and chapter tracks — book-structural metadata, not per-run data
+# 展示名称与章节路径属于全书结构元数据，不是单次运行结果
 DISPLAY_NAMES = {
     "etfs": "ETFs",
     "crypto_perps_funding": "Crypto Perps Funding",
@@ -91,7 +89,7 @@ CHAPTER_TRACKS = {
 
 # %%
 def _normalize_setup_yaml(case_id: str, cfg: dict) -> dict:
-    """Convert setup.yaml structure to the summary/diagnostics format the notebook expects."""
+    """将 setup.yaml 结构转换为本 notebook 使用的 summary/diagnostics 格式。"""
     universe = cfg.get("universe", {})
     decision = cfg.get("decision", {})
     costs = cfg.get("costs", {})
@@ -102,8 +100,8 @@ def _normalize_setup_yaml(case_id: str, cfg: dict) -> dict:
     if not n_assets:
         n_assets = len(universe.get("assets", universe.get("symbols", [])))
 
-    # Decision cadence — case studies use different keys: `cadence`,
-    # `entry_cadence` (sp500_options), or `bar_frequency` (microstructure).
+    # 各案例使用的决策频率字段不同：`cadence`、`entry_cadence`
+    # （sp500_options）或 `bar_frequency`（microstructure）。
     cadence = (
         decision.get("cadence")
         or decision.get("entry_cadence")
@@ -148,12 +146,12 @@ def _normalize_setup_yaml(case_id: str, cfg: dict) -> dict:
 
 
 # %% [markdown]
-# ### Infer Asset Class
+# ### 推断资产类别
 
 
 # %%
 def _infer_asset_class(case_id: str) -> str:
-    """Infer asset class from case study ID."""
+    """根据案例研究 ID 推断资产类别。"""
     mapping = {
         "etfs": "Multi-Asset",
         "crypto_perps_funding": "Crypto",
@@ -169,12 +167,12 @@ def _infer_asset_class(case_id: str) -> str:
 
 
 # %% [markdown]
-# ### Load All Case Study Configs
+# ### 加载全部案例研究配置
 
 
 # %%
 def load_setup_results() -> dict[str, dict]:
-    """Load config/setup.yaml from all case studies."""
+    """加载全部案例研究的 config/setup.yaml。"""
     results = {}
     for case_dir in sorted(CASE_STUDIES_DIR.iterdir()):
         if case_dir.name.startswith("_") or not case_dir.is_dir():
@@ -196,14 +194,14 @@ if len(all_results) < len(DISPLAY_NAMES):
     print(f"Missing: {', '.join(sorted(missing))}")
 
 # %% [markdown]
-# ## Helper: Window Conversion
+# ## 辅助函数：窗口期限换算
 
 
 # %%
 def _window_to_years(value: Any) -> float | None:
-    """Convert window spec to years.
+    """把窗口期限换算为年。
 
-    Supports numeric trading days or strings like 6M, 2Q, 10D, 26W, 1Y.
+    支持以数值表示的交易日，也支持 6M、2Q、10D、26W、1Y 等字符串。
     """
     if value is None:
         return None
@@ -211,7 +209,7 @@ def _window_to_years(value: Any) -> float | None:
         return float(value) / 252.0
     if isinstance(value, str):
         s = value.strip().upper()
-        if s.startswith("P"):  # ISO 8601 duration prefix used by some configs
+        if s.startswith("P"):  # 部分配置使用 ISO 8601 期限前缀
             s = s[1:]
         try:
             if s.endswith("Y"):
@@ -232,11 +230,10 @@ def _window_to_years(value: Any) -> float | None:
 # %% [markdown]
 # ---
 #
-# ## 1. Case Study Inventory
+# ## 1. 案例研究清单
 #
-# The book uses 9 case studies that span different asset classes, frequencies,
-# and time horizons. This diversity demonstrates how the same ML4T workflow
-# adapts to different trading contexts.
+# 全书使用 9 个案例研究，覆盖不同资产类别、数据频率与时间期限，
+# 以说明同一套 ML4T 工作流如何适配不同交易场景。
 
 # %%
 overview_rows = []
@@ -257,15 +254,15 @@ overview_df = pl.DataFrame(overview_rows)
 overview_df
 
 # %% [markdown]
-# **What to notice**:
-# - Universe sizes range widely: from 19 (Crypto) and 20 (FX) to 100 (ETFs) and
-#   633 (S&P 500 Equity+Options), affecting cross-sectional signal construction
-# - Data frequencies span 15-minute bars (NASDAQ-100) to weekly (CME Futures, S&P 500)
-# - Cost models are either "Material" (7 case studies) or "Dominant" (2),
-#   where dominant costs require exceptionally strong signals
+# **需要关注**：
+# - Universe 规模差异很大：Crypto 为 19 个标的、FX 为 20 个，ETF 为 100 个，
+#   S&P 500 Equity+Options 为 633 个；该差异会影响横截面信号构建
+# - 数据频率从 NASDAQ-100 的 15 分钟 bar 到 CME Futures 和 S&P 500 的周频不等
+# - 成本模型分为 Material（7 个案例）和 Dominant（2 个案例）；
+#   当成本处于主导地位时，只有足够强的信号才具备交易可行性
 
 # %% [markdown]
-# ### Asset Class Distribution
+# ### 资产类别分布
 
 # %%
 asset_counts: dict[str, int] = {}
@@ -282,21 +279,21 @@ asset_df = pl.DataFrame(
 asset_df
 
 # %% [markdown]
-# **What to notice**:
-# - Equities dominate (3 pure + 1 hybrid), reflecting their importance in ML4T
-# - "Equities+Options" is a hybrid: trades equities using options-derived features
-# - Each non-equity asset class (Crypto, FX, Futures, Options, Multi-Asset) has
-#   one dedicated case study showing unique mechanics
+# **需要关注**：
+# - 股票类案例最多（3 个纯股票案例和 1 个混合案例），反映其在 ML4T 中的重要性
+# - Equities+Options 是混合案例：交易股票，但使用从期权数据提取的特征
+# - Crypto、FX、Futures、Options 与 Multi-Asset 各有一个专门案例，
+#   用于说明各自特有的交易机制
 
 # %% [markdown]
 # ---
 #
-# ## 2. Evaluation Protocol Summary
+# ## 2. 评估协议汇总
 #
-# Each case study defines a walk-forward evaluation protocol. The key parameters are:
-# - **Training window**: How much history to use for model fitting
-# - **Test window**: Validation fold duration
-# - **Holdout period**: Sealed data for final confirmation
+# 每个案例研究都定义了一套 walk-forward 评估协议，关键参数包括：
+# - **训练窗口**：拟合模型时使用多长的历史数据
+# - **测试窗口**：单个验证 fold 的期限
+# - **留出期**：封存并仅用于最终确认的数据区间
 
 # %%
 protocol_rows = []
@@ -318,29 +315,28 @@ protocol_df = pl.DataFrame(protocol_rows)
 protocol_df
 
 # %% [markdown]
-# **What to notice**:
-# - Training windows range from 6M (microstructure) to 10Y (firm characteristics),
-#   reflecting both data availability and stationarity assumptions
-# - Fold counts vary from 2 (shorter histories: crypto, microstructure, options) to 16 (US equities)
-# - All case studies have a sealed holdout; this discipline is non-negotiable
+# **需要关注**：
+# - 训练窗口从 microstructure 案例的 6 个月到 firm characteristics 案例的 10 年不等，
+#   同时反映数据可得性和对平稳性的假设
+# - Fold 数量从 2 个（历史较短的 crypto、microstructure、options）到 16 个（US equities）不等
+# - 所有案例都封存留出期；这是不可放宽的研究纪律
 
 # %% [markdown]
 # ---
 #
-# ## 3. Cost Model and Horizon Feasibility
+# ## 3. 成本模型与持有期限可行性
 #
-# Trading costs constrain viable horizons. This section summarizes the cost-horizon
-# analysis from each setup notebook.
+# 交易成本会约束可行的持有期限。本节汇总各 setup notebook 中的成本-期限分析。
 #
-# ### Cost Model Classes
+# ### 成本模型分类
 #
-# | Class | Description | Implication |
+# | 类别 | 含义 | 研究判断 |
 # |-------|-------------|-------------|
-# | **Dominant** | Costs are first-order; small edges live near the spread | Need very strong predictability; costs dominate feasibility |
-# | **Material** | Costs affect profitability but don't rule out trading | Horizon choice depends on signal decay vs cost hurdle |
+# | **Dominant** | 成本是一阶因素，较弱的 edge 与买卖价差处于同一量级 | 必须有很强的可预测性；成本主导策略可行性 |
+# | **Material** | 成本影响盈利，但不会直接排除交易 | 持有期限取决于信号衰减速度与成本门槛的权衡 |
 #
-# The **dominant** cost regime (NASDAQ-100 microstructure, S&P 500 options) requires
-# unusually strong signals to overcome friction.
+# 在成本处于 **Dominant** 状态的 NASDAQ-100 microstructure 和 S&P 500 options
+# 案例中，信号必须足够强，才可能覆盖交易摩擦。
 
 # %%
 cost_rows = []
@@ -358,27 +354,26 @@ cost_df = pl.DataFrame(cost_rows)
 cost_df
 
 # %% [markdown]
-# **What to notice**:
-# - FX majors have the tightest spreads (1-3 bps per leg; crosses 3-8 bps),
-#   enabling daily horizons — see `case_studies/fx_pairs/config/setup.yaml`
-# - Options spreads are wide relative to premium (2-5%), making costs the binding constraint
-# - Horizon choice aligns with cost: higher costs push toward longer holding periods
+# **需要关注**：
+# - 主要货币对的点差最小（每条腿 1-3 bps，交叉盘 3-8 bps），因此可采用日频期限；
+#   详见 `case_studies/fx_pairs/config/setup.yaml`
+# - 期权价差相对于权利金较高（2%-5%），成本因而成为约束性条件
+# - 持有期限应与成本水平匹配：成本越高，通常越需要更长的持有期
 
 # %% [markdown]
 # ---
 #
-# ## 4. Prediction Coverage Across Case Studies
+# ## 4. 各案例研究的预测覆盖范围
 #
-# This figure shows the calendar-year data spans for all 9 case studies,
-# highlighting training, validation, and holdout periods.
+# 下图按自然年度展示 9 个案例研究的数据区间，并区分训练期、验证期与留出期。
 
 # %% [markdown]
-# ### Compute Coverage
+# ### 计算覆盖范围
 
 
 # %%
 def compute_coverage(results: dict[str, dict]) -> list[dict]:
-    """Compute prediction coverage spans from results JSON data."""
+    """根据结果 JSON 数据计算预测覆盖区间。"""
     coverage_data = []
 
     for case_id, r in results.items():
@@ -405,7 +400,7 @@ def compute_coverage(results: dict[str, dict]) -> list[dict]:
         val_span = n_splits * test_years
         val_start_year = holdout_start_year - val_span
 
-        # Training starts before validation by the training window size
+        # 训练期起点比验证期起点提前一个训练窗口
         train_size = d.get("train_size", "1Y")
         train_years = _window_to_years(train_size)
         if train_years is None:
@@ -431,12 +426,12 @@ def compute_coverage(results: dict[str, dict]) -> list[dict]:
 case_studies_coverage = compute_coverage(all_results)
 
 # %% [markdown]
-# ### Coverage Figure
+# ### 覆盖范围图
 
 
 # %%
 def plot_coverage(coverage_data):
-    """Plot prediction coverage spans as horizontal stacked bars."""
+    """用水平堆叠条形图绘制预测覆盖区间。"""
     fig, ax = plt.subplots(figsize=(12, 5.5))
     bar_height = 0.65
 
@@ -505,7 +500,7 @@ else:
     print("No coverage data available. Run setup notebooks first.")
 
 # %% [markdown]
-# ### Coverage Statistics (Computed)
+# ### 覆盖范围统计（计算结果）
 
 # %%
 if case_studies_coverage:
@@ -532,23 +527,22 @@ if case_studies_coverage:
     )
 
 # %% [markdown]
-# **Interpretation** (computed from results):
+# **结果解读**（根据运行结果计算）：
 #
-# The coverage statistics above show the actual data spans. Key observations:
-# - **Longest histories** (US Equities, Firm Characteristics) provide deep validation
-#   but may include regime changes that affect stationarity
-# - **Recent datasets** (Crypto, Microstructure) limit walk-forward depth but
-#   reflect current market conditions
-# - **Holdout variation** reflects data availability: options data ends 2021,
-#   constraining holdout to 1 year vs 2 years for other case studies
+# 上述统计反映各案例实际的数据区间，主要结论如下：
+# - **历史最长的数据集**（US Equities、Firm Characteristics）支持更深的验证，
+#   但也可能包含影响平稳性的 regime 变化
+# - **较新的数据集**（Crypto、Microstructure）限制了 walk-forward 深度，
+#   但更能反映当前市场状态
+# - **留出期长度不同**源于数据可得性：期权数据截至 2021 年，
+#   因而只能保留 1 年，而其他案例通常保留 2 年
 
 # %% [markdown]
 # ---
 #
-# ## 5. Quick Reference Table
+# ## 5. 快速查阅表
 #
-# This table consolidates key information for quick reference when working
-# with any case study in the book.
+# 下表集中列出关键信息，便于研究全书任一案例时快速查阅。
 
 # %%
 reference_rows = []
@@ -577,32 +571,31 @@ reference_df = pl.DataFrame(reference_rows)
 reference_df
 
 # %% [markdown]
-# **What to notice**:
-# - "Track" column shows which chapters use each case study, enabling readers
-#   to follow specific datasets through the book
-# - Dominant-cost case studies (NASDAQ-100, Options) have shorter tracks,
-#   reflecting their specialized, educational role
-# - Material-cost case studies carry through to later chapters (Ch14, Ch17, Ch21)
+# **需要关注**：
+# - Track 列列出各案例出现的章节，便于读者沿全书追踪特定数据集
+# - 成本占主导的案例（NASDAQ-100、Options）覆盖章节较少，
+#   主要承担专项方法的教学作用
+# - 成本为 Material 的案例会延续到后续章节（第 14、17、21 章）
 
 # %% [markdown]
-# ### Column Descriptions
+# ### 字段说明
 #
-# | Column | Description |
+# | 字段 | 含义 |
 # |--------|-------------|
-# | **N** | Universe size (number of tradable assets) |
-# | **Freq** | Native data frequency |
-# | **Cost** | Cost model class (Dom=Dominant, Mat=Material) |
-# | **Train** | Training window size |
-# | **Folds** | Number of walk-forward validation folds |
-# | **Holdout** | Sealed holdout period years |
-# | **Track** | Chapter sequence where this case study appears |
+# | **N** | Universe 规模（可交易资产数量） |
+# | **Freq** | 原始数据频率 |
+# | **Cost** | 成本模型类别（Dom=Dominant，Mat=Material） |
+# | **Train** | 训练窗口长度 |
+# | **Folds** | Walk-forward 验证 folds 数量 |
+# | **Holdout** | 封存留出期对应的年度 |
+# | **Track** | 该案例在全书中的章节路径 |
 
 # %% [markdown]
 # ---
 #
-# ## 6. Setup Techniques Summary
+# ## 6. Setup 方法汇总
 #
-# How each case study maps signals to positions:
+# 各案例研究把信号映射为持仓的方法如下：
 
 # %%
 technique_rows = []
@@ -622,26 +615,23 @@ technique_df
 # %% [markdown]
 # ---
 #
-# ## Key Takeaways
+# ## 要点
 #
-# 1. **Diversity by design**: The 9 case studies span equities, crypto, FX, futures,
-#    options, and multi-asset ETFs, demonstrating ML4T workflow adaptability.
+# 1. **有意覆盖多类市场**：9 个案例横跨 equities、crypto、FX、futures、
+#    options 与 multi-asset ETF，用于检验 ML4T 工作流的适用范围。
 #
-# 2. **Cost models matter**: The cost regime (dominant vs material) determines
-#    viable horizons. Microstructure and options strategies face dominant costs
-#    that require exceptionally strong signals.
+# 2. **成本模型会改变可行边界**：成本处于 dominant 还是 material 状态，
+#    会决定可行的持有期限。Microstructure 与 options 策略面对主导性成本，
+#    因而要求信号具备更高强度。
 #
-# 3. **Protocol heterogeneity**: Training windows range from 6 months (microstructure)
-#    to 10 years (firm characteristics), reflecting data availability and
-#    stationarity assumptions.
+# 3. **评估协议并不统一**：训练窗口从 microstructure 的 6 个月到
+#    firm characteristics 的 10 年不等，具体取决于数据可得性与平稳性假设。
 #
-# 4. **Holdout discipline**: All case studies reserve a sealed holdout period that
-#    is never used for development decisions. This discipline is essential for
-#    honest performance estimation.
+# 4. **严格管理留出期**：所有案例都保留封存的留出期，研发决策不得使用。
+#    这是获得可信表现估计的必要条件。
 #
-# 5. **Coverage varies**: Historical depth ranges from recent (2020+ for crypto)
-#    to decades (1990 for US equities), affecting the reliability
-#    of walk-forward estimates.
+# 5. **历史覆盖深度不同**：Crypto 数据始于 2020 年以后，而 US equities
+#    可追溯至 1990 年；历史长度会影响 walk-forward 估计的可靠性。
 #
-# **Next**: Individual setup notebooks (`case_studies/*/01_feasibility_analysis.py`) contain
-# the detailed trading setup and evaluation protocol for each case study.
+# **下一步**：各案例的 setup notebook（`case_studies/*/01_feasibility_analysis.py`）
+# 给出了详细 trading setup 与评估协议。

@@ -1,23 +1,23 @@
 # %% [markdown]
-# # Firm Characteristics Dataset
+# # 公司特征数据集
 #
-# Academic dataset of anonymized firm characteristics for ML-based asset pricing.
+# 用于机器学习资产定价研究的匿名化公司特征学术数据集。
 #
-# | Property | Value |
+# | 属性 | 取值 |
 # |----------|-------|
-# | **Provider** | GitHub (Chen, Pelger, Zhu 2020) |
-# | **Asset Class** | US Equities (anonymized) |
-# | **Frequency** | Monthly |
-# | **Firms** | Anonymized |
-# | **Coverage** | 1967-2016 |
-# | **Size** | ~258 MB |
-# | **API Key** | None (free) |
-# | **Loader** | `load_firm_characteristics()` |
+# | **数据提供方** | GitHub（Chen, Pelger, Zhu 2020） |
+# | **资产类别** | 美国股票，已匿名化 |
+# | **频率** | 月频 |
+# | **公司** | 已匿名化 |
+# | **覆盖区间** | 1967-2016 |
+# | **数据大小** | 约 258 MB |
+# | **API Key** | 无需，免费 |
+# | **加载器** | `load_firm_characteristics()` |
 #
-# **NOTE**: This is a **static academic dataset**. Firms are anonymized and not updateable.
+# **说明**：这是**静态学术数据集**，公司已匿名化，无法追加更新。
 
 # %%
-"""Firm Characteristics - download, explore, and update workflow."""
+"""公司特征数据的下载、探索与更新流程。"""
 
 import json
 import os
@@ -28,17 +28,17 @@ from pathlib import Path
 import polars as pl
 
 # %% [markdown]
-# ## 1. Configuration
+# ## 1. 配置
 #
-# This is a **static academic dataset** from Chen, Pelger, and Zhu (2020)
-# "Deep Learning in Asset Pricing". No local configuration file.
+# 这是 Chen、Pelger 与 Zhu（2020）论文《Deep Learning in Asset Pricing》发布的
+# **静态学术数据集**，无需本地配置文件。
 #
-# ### Dataset Characteristics
+# ### 数据集特征
 #
-# - **94 firm characteristics**: Accounting ratios, technical indicators, etc.
-# - **Anonymized firms**: No stock identifiers to prevent data mining
-# - **Pre-split periods**: Train (1967-1989), Test (2000-2016)
-# - **Gap period**: 1990-1999 excluded to prevent look-ahead bias
+# - **94 项公司特征**：会计比率、技术指标等；
+# - **公司匿名化**：不提供股票标识，以降低针对个股的数据挖掘；
+# - **预设时间切分**：Train 为 1967-1989 年，Test 为 2000-2016 年；
+# - **间隔期**：排除 1990-1999 年，以防止前视偏差。
 
 # %%
 print("=== Firm Characteristics Configuration ===")
@@ -50,33 +50,32 @@ print("Frequency: Monthly")
 print("\nThis is a static academic dataset. Firms are anonymized.")
 
 # %% [markdown]
-# ## 2. API Key Setup
+# ## 2. API Key 配置
 #
-# **No API key required.** This dataset is freely available on GitHub.
+# **无需 API key。**该数据集可从 GitHub 免费获取。
 
 # %%
 print("No API key required - data is hosted on GitHub.")
 print("Source: https://github.com/jasonzy121/Deep_Learning_Asset_Pricing")
 
 # %% [markdown]
-# ## 3. Download Data
+# ## 3. 下载数据
 #
-# The dataset is hosted on Google Drive via the GitHub repository.
-# Download can be automatic (with `gdown`) or manual.
+# GitHub 仓库通过 Google Drive 托管数据，可使用 `gdown` 自动下载，也可手动下载。
 
 # %%
-# Google Drive file ID for the data archive
+# 数据压缩包的 Google Drive file ID
 GDRIVE_FILE_ID = "1nYHpJ2lNm-qDX5iq18-HaL1H6z7lPGVi"
 GITHUB_REPO = "https://github.com/jasonzy121/Deep_Learning_Asset_Pricing"
 
 
 def download_firm_characteristics(dry_run: bool = False, force: bool = False, convert: bool = True):
-    """Download Chen-Pelger-Zhu firm characteristics dataset.
+    """下载 Chen-Pelger-Zhu 公司特征数据集。
 
-    Args:
-        dry_run: If True, show what would be downloaded without doing it
-        force: If True, re-download even if data exists
-        convert: If True, convert CSV to parquet after download
+    参数：
+        dry_run: 为 True 时只显示待下载内容，不执行下载。
+        force: 为 True 时即使数据已存在也重新下载。
+        convert: 为 True 时在下载后将 CSV 转换为 parquet。
     """
     from utils import ML4T_DATA_PATH
 
@@ -102,14 +101,14 @@ def download_firm_characteristics(dry_run: bool = False, force: bool = False, co
         print(f"  3. Extract to: {dl_dir}")
         return
 
-    # Check existing
+    # 检查已有数据
     if parquet_path.exists() and not force:
         existing = pl.read_parquet(parquet_path)
         print(f"\nData already exists ({len(existing):,} rows).")
         print("Use force=True to re-download.")
         return
 
-    # Try automatic download with gdown
+    # 尝试使用 gdown 自动下载
     try:
         import gdown
     except ImportError:
@@ -137,23 +136,23 @@ def download_firm_characteristics(dry_run: bool = False, force: bool = False, co
     with zipfile.ZipFile(zip_path, "r") as zf:
         zf.extractall(dl_dir)
 
-    # Cleanup zip
+    # 清理压缩包
     zip_path.unlink()
 
     print("Download complete!")
 
-    # Convert to parquet
+    # 转换为 parquet
     if convert:
         _convert_to_parquet(output_dir)
 
 
 def _convert_to_parquet(output_dir: Path):
-    """Convert RetChar.csv to parquet format with train/test splits."""
+    """将 RetChar.csv 转换为带 train/test split 的 parquet。"""
     dl_dir = output_dir / "dl_asset_pricing"
     retchar_path = dl_dir / "RetChar.csv"
 
     if not retchar_path.exists():
-        # Try nested path
+        # 尝试嵌套目录路径
         nested_path = dl_dir / "data" / "RetChar.csv"
         if nested_path.exists():
             retchar_path = nested_path
@@ -163,32 +162,32 @@ def _convert_to_parquet(output_dir: Path):
 
     print("\nConverting to parquet format...")
 
-    # Read CSV
+    # 读取 CSV
     df = pl.read_csv(retchar_path)
     print(f"  Loaded {len(df):,} rows, {len(df.columns)} columns")
 
-    # Date is in YYYYMMDD format (integer)
+    # 日期以 YYYYMMDD 整数格式保存
     df = df.with_columns(
         pl.col("Date").cast(pl.Utf8).str.to_date("%Y%m%d").alias("date"),
         pl.col("Date").cast(pl.Utf8).str.slice(0, 4).cast(pl.Int32).alias("year"),
     )
 
-    # Rename permno column if it exists differently
+    # 若 permno 使用其他名称，则统一重命名
     if "Permno" in df.columns:
         df = df.rename({"Permno": "permno"})
     if "RET" in df.columns:
         df = df.rename({"RET": "ret"})
 
-    # Create splits based on paper
+    # 按论文设定创建 splits
     train_df = df.filter(pl.col("year") < 1990)
     test_df = df.filter(pl.col("year") >= 2000)
 
-    # Drop helper columns
+    # 删除辅助字段
     train_df = train_df.drop(["Date", "year"])
     test_df = test_df.drop(["Date", "year"])
     all_df = df.drop(["Date", "year"])
 
-    # Save parquet files
+    # 保存 parquet 文件
     output_dir.mkdir(parents=True, exist_ok=True)
 
     all_df.write_parquet(output_dir / "firm_characteristics_all.parquet")
@@ -202,50 +201,50 @@ def _convert_to_parquet(output_dir: Path):
 
 
 # %% [markdown]
-# ### Download
+# ### 下载
 
 # %%
-# Uncomment to download
+# 取消下一行注释即可下载
 # download_firm_characteristics()
 
 # %% [markdown]
-# ### Dry Run (Preview)
+# ### Dry Run（预览）
 
 # %%
 download_firm_characteristics(dry_run=True)
 
 # %% [markdown]
-# ## 4. Load and Explore
+# ## 4. 加载与探索
 #
-# Once downloaded, use the loader throughout the book:
+# 下载完成后，全书统一使用以下 loader：
 
 # %%
 from data import load_firm_characteristics
 
-# Load the full dataset
+# 加载完整数据集
 df = load_firm_characteristics()
 
 print(f"Shape: {df.shape}")
 print(f"Date range: {df['timestamp'].min()} to {df['timestamp'].max()}")
 
-# Count features (exclude timestamp, symbol, ret)
+# 统计特征数量，不含 timestamp、symbol、ret
 feature_cols = [c for c in df.columns if c not in ["timestamp", "symbol", "ret"]]
 print(f"Features: {len(feature_cols)}")
 print(f"Memory: {df.estimated_size('mb'):.1f} MB")
 
 # %%
-# Schema
+# 数据结构（Schema）
 df.schema
 
 # %%
-# Preview
+# 预览
 df.head(10)
 
 # %% [markdown]
-# ### Feature Overview
+# ### 特征概览
 
 # %%
-# Feature statistics
+# 特征统计量
 feature_cols = [c for c in df.columns if c not in ["timestamp", "symbol", "split", "ret"]]
 print(f"Number of features: {len(feature_cols)}")
 print("\nFeature names (first 20):")
@@ -255,10 +254,10 @@ if len(feature_cols) > 20:
     print(f"  ... and {len(feature_cols) - 20} more")
 
 # %% [markdown]
-# ### Train/Test Split Coverage
+# ### Train/Test Split 覆盖范围
 
 # %%
-# Yearly coverage
+# 逐年覆盖范围
 yearly = (
     df.with_columns(pl.col("timestamp").dt.year().alias("year"))
     .group_by("year")
@@ -271,12 +270,12 @@ print("Yearly coverage:")
 yearly
 
 # %% [markdown]
-# ## 5. Data Profile
+# ## 5. 数据 Profile
 
 # %%
 from utils import ML4T_DATA_PATH
 
-# Check for existing profile
+# 检查已有 profile
 profile_path = ML4T_DATA_PATH / "academic" / "firm_characteristics_profile.json"
 
 if profile_path.exists():
@@ -290,89 +289,88 @@ else:
     print("Generate with: python generate_profiles.py --dataset firm_characteristics")
 
 # %% [markdown]
-# ## 6. Loader Options
+# ## 6. Loader 选项
 #
-# The loader supports loading the full dataset or pre-defined splits:
+# loader 支持加载完整数据集或预先定义的 splits：
 
 # %%
-# Load train split (1967-1989)
+# 加载 train split（1967-1989）
 train = load_firm_characteristics(split="train")
 print(f"Train: {train.shape}, {train['timestamp'].min()} to {train['timestamp'].max()}")
 
 # %%
-# Load test split (2000-2016)
+# 加载 test split（2000-2016）
 test = load_firm_characteristics(split="test")
 print(f"Test: {test.shape}, {test['timestamp'].min()} to {test['timestamp'].max()}")
 
 # %%
-# Load full dataset (default)
+# 加载完整数据集，默认行为
 full = load_firm_characteristics()
 print(f"Full: {full.shape}")
 
 # %% [markdown]
-# ## 7. Documentation
+# ## 7. 参考资料
 #
-# ### Source
+# ### 数据来源
 #
-# - **Paper**: Chen, Pelger, Zhu (2020) "Deep Learning in Asset Pricing"
+# - **论文**：Chen, Pelger, Zhu（2020），《Deep Learning in Asset Pricing》；
 # - **GitHub**: https://github.com/jasonzy121/Deep_Learning_Asset_Pricing
-# - **Published**: Management Science, 2024
+# - **发表期刊**：Management Science，2024。
 #
-# ### Dataset Columns
+# ### 数据字段
 #
-# | Column | Description |
+# | 字段 | 说明 |
 # |--------|-------------|
-# | `date` | Month-end date |
-# | `permno` | Anonymized firm identifier |
-# | `ret` | Monthly stock return |
-# | `me` | Market equity |
-# | `bm` | Book-to-market ratio |
-# | `mom12m` | 12-month momentum |
-# | `... (94 total)` | Various firm characteristics |
+# | `date` | 月末日期 |
+# | `permno` | 匿名化公司标识 |
+# | `ret` | 股票月度收益率 |
+# | `me` | 市值 |
+# | `bm` | 账面市值比 |
+# | `mom12m` | 12 个月动量 |
+# | `...（共 94 项）` | 其他公司特征 |
 #
-# ### Train/Test Split
+# ### 训练集与测试集划分
 #
-# | Split | Period | Purpose |
+# | 数据划分 | 区间 | 用途 |
 # |-------|--------|---------|
-# | Train | 1967-1989 | Model training |
-# | Gap | 1990-1999 | Excluded (prevents look-ahead) |
-# | Test | 2000-2016 | Out-of-sample evaluation |
+# | 训练集（Train） | 1967-1989 | 模型训练 |
+# | 间隔期（Gap） | 1990-1999 | 排除，防止前视偏差 |
+# | 测试集（Test） | 2000-2016 | 样本外评估 |
 #
-# ### Data Quality Notes
+# ### 数据质量说明
 #
-# - **Anonymized firms**: No stock identifiers to prevent data mining
-# - **Cross-sectional ranking**: Features are rank-transformed
-# - **Missing values**: Some characteristics have gaps
-# - **Survivorship**: Includes delisted firms
+# - **公司匿名化**：不提供股票标识，以降低数据挖掘；
+# - **横截面排序**：特征经过 rank transform；
+# - **缺失值**：部分特征存在缺口；
+# - **生存者偏差**：数据包含已退市公司。
 
 # %% [markdown]
-# ## 8. Updating Data
+# ## 8. 更新数据
 #
-# **This dataset is NOT updateable.**
+# **该数据集无法更新。**
 #
-# This is a static academic dataset published with a research paper.
-# The data cannot be extended beyond the original publication period (2016).
+# 这是随研究论文发布的静态学术数据，无法延伸到原始发表区间之后，即 2016 年以后。
 #
-# ### Related Resources
+# ### 相关资源
 #
-# For more recent firm characteristics data, consider:
+# 如需更近期的公司特征数据，可参考：
 #
-# | Resource | Coverage | Access |
+# | 资源 | 覆盖区间 | 获取方式 |
 # |----------|----------|--------|
-# | WRDS/CRSP | 1926-present | Subscription |
-# | Open Source Asset Pricing | Varies | Free |
-# | Ken French Library | 1926-present | Free (factors only) |
+# | WRDS/CRSP | 1926 至今 | 订阅 |
+# | Open Source Asset Pricing | 视数据而定 | 免费 |
+# | Ken French Library | 1926 至今 | 免费，仅因子数据 |
 
 # %% [markdown]
-# ## Summary
+# ## 小结
 #
-# | Item | Value |
+# | 项目 | 取值 |
 # |------|-------|
-# | Features | 94 firm characteristics |
-# | Frequency | Monthly |
-# | Coverage | 1967-2016 (with gap 1990-1999) |
-# | Provider | GitHub (Chen, Pelger, Zhu 2020) |
-# | Loader | `load_firm_characteristics(split=None)` |
+# | 特征 | 94 项公司特征 |
+# | 频率 | 月频 |
+# | 覆盖区间 | 1967-2016，其中 1990-1999 为间隔期 |
+# | 数据提供方 | GitHub（Chen, Pelger, Zhu 2020） |
+# | 加载器 | `load_firm_characteristics(split=None)` |
 #
-# **Primary use**: Deep learning asset pricing research (Chapters 10-15).
-# **Limitation**: Anonymized firms, static dataset ends 2016.
+# **主要用途**：第 10-15 章的深度学习资产定价研究。
+# **限制**：公司已匿名化，静态数据截至 2016 年。

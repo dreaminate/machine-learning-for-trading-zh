@@ -14,39 +14,39 @@
 # ---
 
 # %% [markdown]
-# # SEC Form 4: Insider Transaction Analysis
+# # SEC Form 4：内部人交易分析
 #
-# **Chapter 4: Fundamental and Alternative Data**
-# **Docker image**: `ml4t`
+# **第 4 章：基本面与另类数据**
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
+# ## 目的
 #
-# This notebook demonstrates parsing and analyzing SEC Form 4 insider transaction
-# filings. Form 4 reports must be filed within 2 business days of an insider trade,
-# making them valuable for detecting informed trading activity.
+# 本 Notebook 演示 SEC Form 4 内部人交易申报的解析与分析。Form 4 必须在内部人交易后的
+# 两个工作日内提交，因此可用于识别知情交易活动。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# After completing this notebook, you will be able to:
-# - Parse Form 4 XML structure and extract transaction data
-# - Build insider transaction DataFrames from raw filings
-# - Identify patterns in insider buying and selling
+# 完成本 Notebook 后，你将能够：
+# - 解析 Form 4 XML 结构并抽取交易数据
+# - 从原始申报构建内部人交易 DataFrame
+# - 识别内部人买入和卖出模式
 #
-# ## Prerequisites
+# ## 前置条件
 #
-# This notebook requires Form 4 filings downloaded via:
+# 本 Notebook 需要先通过以下命令下载 Form 4 申报：
 # ```bash
 # python data/equities/positioning/form4_download.py --ticker TSLA --count 20
 # ```
 #
-# ## Cross-References
+# ## 交叉参考
 #
-# - **Download Script**: `data/equities/positioning/form4_download.py`
-# - **Related**: [`02_sec_filing_explorer`](02_sec_filing_explorer.ipynb) (edgartools for interactive exploration)
-# - **Downstream**: Insider sentiment signals for ML features
+# - **下载脚本**：`data/equities/positioning/form4_download.py`
+# - **相关内容**：[`02_sec_filing_explorer`](02_sec_filing_explorer.ipynb)，使用 edgartools
+#   进行交互式探索
+# - **下游用途**：用于 ML 特征的内部人情绪信号
 
 # %%
-"""SEC Form 4: Insider Transaction Analysis — parse and analyze insider trading filings."""
+"""解析 SEC Form 4，并分析内部人交易申报数据。"""
 
 import warnings
 
@@ -61,22 +61,21 @@ import polars as pl
 from utils import DATA_DIR
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
-MAX_SYMBOLS = 0  # 0 = all
+# 默认参数；CI 可由 Papermill 覆盖。
+MAX_SYMBOLS = 0  # 0 表示全部标的
 
-# Form 4 data directory (populated by data/equities/positioning/form4_download.py)
+# Form 4 目录由 `form4_download.py` 写入。
 FORM4_DIR = DATA_DIR / "equities" / "positioning" / "form4"
 
 # %% [markdown]
 # ---
-# ## Part 1: Check Data Availability
+# ## 1. 检查数据
 #
-# Form 4 filings are downloaded separately using the canonical script at
-# `data/equities/positioning/form4_download.py`.
+# Form 4 申报文件需单独下载，标准下载脚本为
+# `data/equities/positioning/form4_download.py`。
 
 # %%
-# Check what's on disk. The download script (see Prerequisites above) populates one
-# subdirectory per ticker; abort with a clear message if nothing is there.
+# 检查本地数据。下载脚本按 ticker 建立子目录；若目录为空，则给出明确错误并终止。
 if not FORM4_DIR.exists() or not any(FORM4_DIR.iterdir()):
     raise FileNotFoundError(
         f"No Form 4 filings under {FORM4_DIR}. "
@@ -89,7 +88,7 @@ for ticker in tickers:
     print(f"  {ticker.upper()}: {n} filings")
 
 # %%
-# Enumerate every filing on disk; sample the first three to inspect file sizes.
+# 枚举本地全部申报文件，并查看前三个文件的大小。
 downloaded = sorted(FORM4_DIR.rglob("*.xml"))
 print(f"Total filings found: {len(downloaded)}")
 for f in downloaded[:3]:
@@ -97,40 +96,40 @@ for f in downloaded[:3]:
 
 # %% [markdown]
 # ---
-# ## Part 2: Parsing Form 4 Transactions
+# ## 2. 解析 Form 4 交易
 #
-# Form 4 filings are XML documents. We parse them to extract structured data.
+# 按 XML 节点解析，避免正则表达式跨交易区块匹配。
 #
-# ### Key XML Elements
+# ### 关键 XML 节点
 #
-# | Element | Description |
-# |---------|-------------|
-# | `<issuerName>` | Company name |
-# | `<rptOwnerName>` | Insider name |
-# | `<officerTitle>` | Position (CEO, CFO, Director, etc.) |
-# | `<transactionCode>` | Trade type (P=Purchase, S=Sale, etc.) |
-# | `<transactionShares>` | Number of shares |
-# | `<transactionPricePerShare>` | Price per share |
+# | Element | 含义 |
+# |---------|------|
+# | `<issuerName>` | 发行人名称 |
+# | `<rptOwnerName>` | 申报人名称 |
+# | `<officerTitle>` | 职位 |
+# | `<transactionCode>` | 交易类型，例如 P、S |
+# | `<transactionShares>` | 股数 |
+# | `<transactionPricePerShare>` | 每股价格 |
 
 
 # %%
 def extract_value(text: str) -> str | None:
-    """Extract value from XML <value> tag."""
+    """提取 XML `<value>` 标签中的值。"""
     match = re.search(r"<value>(.+?)</value>", text)
     return match.group(1).strip() if match else None
 
 
 # %% [markdown]
-# ### Parse a Complete Form 4 Filing
-# Extract header info (issuer, owner, title) and all non-derivative transactions.
+# ### 解析完整申报文件
+# 提取发行人、申报人、职位与全部非衍生品交易。
 
 
 # %%
 def parse_form4(file_path: Path) -> dict:
-    """Parse a Form 4 filing and return structured data."""
+    """解析 Form 4 申报文件并返回结构化数据。"""
     content = file_path.read_text(errors="ignore")
 
-    # Extract header info
+    # 提取文件头信息
     issuer = re.search(r"<issuerName>(.+?)</issuerName>", content)
     owner = re.search(r"<rptOwnerName>(.+?)</rptOwnerName>", content)
     title = re.search(r"<officerTitle>(.+?)</officerTitle>", content)
@@ -141,7 +140,7 @@ def parse_form4(file_path: Path) -> dict:
         "title": title.group(1).strip() if title else "N/A",
     }
 
-    # Extract non-derivative transactions
+    # 提取非衍生品交易
     transactions = re.findall(
         r"<transactionCode>(.+?)</transactionCode>.*?"
         r"<transactionDate>(.+?)</transactionDate>.*?"
@@ -174,7 +173,7 @@ def parse_form4(file_path: Path) -> dict:
 
 
 # %%
-# Parse a single filing as a smoke test before processing the full set.
+# 先解析单份申报文件，确认 XML 模式与样本兼容。
 result = parse_form4(downloaded[0])
 print(f"Issuer: {result['header']['issuer']}")
 print(f"Owner:  {result['header']['owner']}")
@@ -184,22 +183,22 @@ if result["transactions"]:
     print(f"First transaction: {result['transactions'][0]}")
 
 # %% [markdown]
-# ### 2.1 Transaction Codes
+# ### 2.1 交易代码
 #
-# | Code | Description |
-# |------|-------------|
-# | P | Open market purchase |
-# | S | Open market sale |
-# | A | Grant or award |
-# | M | Exercise of derivative (options) |
-# | X | Exercise of in-the-money options |
-# | G | Gift |
-# | D | Disposition to issuer |
-# | F | Payment of tax via shares |
-# | C | Conversion of derivative |
+# | Code | 含义 |
+# |------|------|
+# | P | 公开市场买入 |
+# | S | 公开市场卖出 |
+# | A | 授予或奖励 |
+# | M | 行使或转换衍生证券 |
+# | X | 行使价内期权 |
+# | G | 赠与 |
+# | D | 向发行人处置 |
+# | F | 以证券支付行权价或税款 |
+# | C | 衍生证券转换 |
 
 # %%
-# Transaction code mapping
+# 用于展示的交易代码映射。
 CODE_MAP = {
     "P": "Purchase",
     "S": "Sale",
@@ -215,14 +214,13 @@ CODE_MAP = {
 
 # %% [markdown]
 # ---
-# ## Part 3: Building a Transaction DataFrame
+# ## 3. 构造交易 DataFrame
 #
-# Process all downloaded filings into a structured DataFrame.
+# 把全部本地申报文件展平为交易面板。
 
 # %%
-# Parse every filing into a flat list of transactions tagged with the issuer/owner/title.
-# Real-world Form 4 XML occasionally contains malformed fields; we capture parse errors
-# rather than abort the whole batch.
+# 将每份申报解析为扁平交易列表，并标注发行人、持有人和职务。真实 Form 4 XML 偶尔包含
+# 格式错误的字段；这里记录解析错误，而不是中止整个批次。
 all_transactions = []
 parse_errors = []
 for file_path in downloaded:
@@ -237,14 +235,14 @@ for file_path in downloaded:
 print(f"Transactions extracted: {len(all_transactions)} (parse errors: {len(parse_errors)})")
 
 # %%
-# Promote raw codes to readable transaction types and inspect the panel.
+# 将原始代码映射为便于阅读的类型。
 df = pl.DataFrame(all_transactions).with_columns(
     pl.col("code").replace_strict(CODE_MAP, default="Unknown").alias("transaction_type")
 )
 df
 
 # %%
-# Aggregate by transaction type to surface activity composition.
+# 按交易类型汇总记录数与股数。
 summary = (
     df.group_by("transaction_type")
     .agg(
@@ -257,18 +255,16 @@ summary
 
 # %% [markdown]
 # ---
-# ## Part 4: Insider Activity Patterns
+# ## 第 4 部分：内部人交易活动模式
 #
-# Analyze patterns in insider buying vs selling.
+# 分析内部人买入与卖出模式。
 
 # %%
-# Aggregate open-market purchases (P) and sales (S) by insider.
-# Form 4 sometimes reports a sale with `price = 0.0` as a placeholder (e.g., a
-# planned disposition where the executed price is filed separately); summing
-# those rows into total dollar value would conflate priced trades with
-# unreported ones. We split the count: `total_value` is computed only on rows
-# with a positive price, and `placeholder_trades` / `placeholder_shares` track
-# the share volume reported without a price.
+# 按内部人汇总公开市场买入（P）与卖出（S）。
+# Form 4 有时会用 `price = 0.0` 作为卖出价格的占位值，例如计划处置交易的实际成交价在
+# 其他文件中另行申报。若将这些记录计入总交易金额，就会混合已报告价格和未报告价格的
+# 交易。因此，`total_value` 只根据正价格记录计算；`placeholder_trades` 与
+# `placeholder_shares` 则记录未报告价格的交易笔数和股数。
 market_trades = df.filter(pl.col("code").is_in(["P", "S"]))
 priced = pl.col("price") > 0
 by_owner = (
@@ -290,10 +286,16 @@ by_owner.head(10)
 
 # %% [markdown]
 # ---
-# ## Key Takeaways
+# ## 核心结论
 #
-# 1. Form 4 filings are XML documents with a small, stable schema (`issuerName`, `rptOwnerName`, `officerTitle`, and one or more transaction blocks). A few hundred lines of regex extract them into a flat panel.
-# 2. The transaction-code dictionary is the load-bearing piece: open-market purchases (P) and sales (S) are the only signals tied directly to insider conviction; option exercises (M/X), grants (A), tax payments (F), and gifts (G) are noise unless explicitly modelled.
-# 3. Aggregating by insider × transaction type surfaces the dollar-weighted activity pattern — in the TSLA sample, Elon Musk's 12 purchases dwarf the cumulative selling activity of every other reporter.
-# 4. **For ML features**: net insider buying/selling ratio, purchase-to-sale dollar ratio, and cluster detection (multiple insiders transacting together) are the natural primitives built on top of this DataFrame.
-# 5. For interactive single-company workflows, prefer EdgarTools ([`02_sec_filing_explorer`](02_sec_filing_explorer.ipynb)); use the bulk download path here when scaling to many issuers.
+# 1. Form 4 申报是采用小型稳定 schema 的 XML 文档，包括 `issuerName`、`rptOwnerName`、
+#    `officerTitle` 和一个或多个交易区块。数百行正则表达式即可把它们抽取成扁平面板。
+# 2. 交易代码字典是关键环节。公开市场买入（P）和卖出（S）是唯一与内部人判断直接相关的信号；
+#    期权行权（M/X）、授予（A）、纳税（F）和赠与（G）除非明确建模，否则都属于噪声。
+# 3. 按内部人 × 交易类型聚合后，可以看到美元加权活动模式。在 TSLA 样本中，Elon Musk 的
+#    12 笔买入远大于其他所有申报人的累计卖出活动。
+# 4. **用于 ML 特征时**：净内部人买卖比率、买入与卖出金额比率，以及多人同时交易的 cluster
+#    detection，是在该 DataFrame 上构建的自然基础变量。
+# 5. 单公司交互式工作流优先使用 EdgarTools，见
+#    [`02_sec_filing_explorer`](02_sec_filing_explorer.ipynb)；扩展到多个发行人时，使用这里的
+#    bulk download 路径。

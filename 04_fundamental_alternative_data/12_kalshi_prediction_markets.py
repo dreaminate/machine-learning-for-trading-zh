@@ -14,34 +14,33 @@
 # ---
 
 # %% [markdown]
-# # Kalshi Prediction Markets: Regulated Event Contracts
+# # Kalshi 预测市场：受监管的事件合约
 #
-# **Chapter 4: Fundamental and Alternative Data**
-# **Docker image**: `ml4t`
+# **第 4 章：基本面数据与另类数据**
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
+# ## 本节目的
 #
-# Kalshi is the first CFTC-regulated prediction market in the US, offering binary
-# contracts on economic, market, and policy events. This notebook loads real Kalshi
-# OHLCV data and demonstrates how to build event probability indicators for ML
-# feature engineering and regime detection.
+# Kalshi 是美国首个受 CFTC 监管的预测市场，提供与经济、市场和政策事件相关的二元合约。
+# 本 notebook 加载真实的 Kalshi OHLCV 数据，并演示如何构造事件概率指标，用于机器学习
+# 特征工程和 regime 检测。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# After completing this notebook, you will be able to:
-# - Understand Kalshi contract structure and implied probability pricing
-# - Load and explore real OHLCV data from the Kalshi API
-# - Build event probability indicators for ML pipelines
-# - Assess prediction market data quality for systematic use
+# 完成本节后，你将能够：
+# - 理解 Kalshi 的合约结构和隐含概率定价；
+# - 加载并探索 Kalshi API 提供的真实 OHLCV 数据；
+# - 为机器学习管线构造事件概率指标；
+# - 评估预测市场数据能否用于系统化研究。
 #
-# ## Cross-References
+# ## 前后衔接
 #
-# - **Upstream**: `data/prediction_markets/download.py` (fetches data)
-# - **Downstream**: Chapter 8 event features, macro regime indicators
-# - **Related**: [`13_polymarket_prediction_markets`](13_polymarket_prediction_markets.ipynb) (crypto-based alternative)
+# - **上游**：`data/prediction_markets/download.py`（获取数据）；
+# - **下游**：第 8 章事件特征、宏观 regime 指标；
+# - **相关内容**：[`13_polymarket_prediction_markets`](13_polymarket_prediction_markets.ipynb)（基于 crypto 的替代方案）。
 
 # %%
-"""Kalshi Prediction Markets — build event probability indicators from regulated binary contracts."""
+"""基于 Kalshi 受监管二元合约构建事件概率指标。"""
 
 import warnings
 
@@ -56,38 +55,36 @@ from utils.paths import get_output_dir
 from utils.style import COLORS
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产环境默认值；Papermill 在 CI 中注入覆盖参数
 
 # %% [markdown]
-# ## 1. Kalshi Contract Structure
+# ## 1. Kalshi 合约结构
 #
-# Kalshi contracts are binary event contracts that settle at \$0 or \$1.
-# The contract price represents the market's implied probability of the event.
+# Kalshi 合约是以 \$0 或 \$1 结算的二元事件合约。合约价格表示市场对事件发生概率的估计。
 #
-# | Feature | Description |
-# |---------|-------------|
-# | **Regulation** | CFTC-regulated (legal in US) |
-# | **Settlement** | USD (real dollars) |
-# | **Position Limit** | \$25,000 per contract |
-# | **Trading Hours** | 24/7 |
-# | **Min Tick** | \$0.01 |
+# | 特征 | 说明 |
+# |------|------|
+# | **监管** | 受 CFTC 监管，在美国合法 |
+# | **结算** | USD（真实美元） |
+# | **持仓限额** | 每份合约 \$25,000 |
+# | **交易时间** | 24/7 |
+# | **最小价格变动** | \$0.01 |
 #
-# ### Ticker Format
+# ### Ticker 格式
 #
-# `KXFED-27APR-T4.25` decodes as:
-# - **KXFED**: Federal Funds Rate series
-# - **27APR**: April 2027 FOMC meeting
-# - **T4.25**: threshold — contract pays \$1 if rate is **above** 4.25%
+# `KXFED-27APR-T4.25` 的含义如下：
+# - **KXFED**：Federal Funds Rate 系列；
+# - **27APR**：2027 年 4 月 FOMC 会议；
+# - **T4.25**：阈值。如果利率**高于** 4.25%，合约支付 \$1。
 #
-# The `close` price is the implied probability (0–1) that the rate will
-# exceed the threshold at that meeting.
+# `close` 价格是市场对该次会议利率超过阈值的隐含概率，取值范围为 0–1。
 
 # %% [markdown]
-# ## 2. Load Kalshi Data
+# ## 2. 加载 Kalshi 数据
 #
-# We load pre-downloaded OHLCV data from the Kalshi API. The download script
-# (`data/prediction_markets/download.py`) fetches all configured economic series
-# and stores them in canonical OHLCV format.
+# 本节加载预先通过 Kalshi API 下载的 OHLCV 数据。下载脚本
+# `data/prediction_markets/download.py` 会获取配置中的全部经济序列，并以标准 OHLCV
+# 格式保存。
 
 # %%
 df = load_kalshi()
@@ -101,11 +98,10 @@ df.group_by("symbol").len().rename({"len": "days"}).sort("symbol")
 df.head(10)
 
 # %% [markdown]
-# ## 3. Contract Universe
+# ## 3. 合约集合
 #
-# All contracts are from the KXFED (Federal Reserve) series, covering different
-# rate thresholds for upcoming FOMC meetings. Each threshold represents a
-# different market expectation about the terminal rate.
+# 所有合约均来自 KXFED（Federal Reserve）系列，覆盖未来 FOMC 会议的不同利率阈值。
+# 每个阈值代表市场对终端利率的不同预期。
 
 # %%
 contracts = (
@@ -124,21 +120,20 @@ contracts = (
 contracts
 
 # %% [markdown]
-# ## 4. Probability Evolution
+# ## 4. 概率演化
 #
-# The implied probability for each contract evolves over time as the market
-# incorporates new information about Fed policy. Higher thresholds have lower
-# probabilities (less likely the rate exceeds a high level).
+# 随着市场吸收关于美联储政策的新信息，每份合约的隐含概率会随时间变化。阈值越高，
+# 概率越低，因为利率超过较高水平的可能性更小。
 
 # %%
-# Select contracts with the most price variation for visualization
+# 选择价格变化最大的合约进行可视化
 price_range = (
     df.group_by("symbol")
     .agg((pl.col("close").max() - pl.col("close").min()).alias("range"))
     .sort("range", descending=True)
 )
 
-# Take top 3 most active contracts
+# 选取最活跃的 3 份合约
 top_contracts = price_range.head(3)["symbol"].to_list()
 
 fig = go.Figure()
@@ -169,19 +164,16 @@ fig.update_layout(
 fig.show()
 
 # %% [markdown]
-# The contracts with rate thresholds near the current rate show the most
-# price movement — these are the "battleground" levels where the market
-# is genuinely uncertain. Contracts far from the current rate trade near
-# 0 or 1 with little movement.
+# 利率阈值接近当前利率的合约价格波动最大。这些是市场确实存在较大不确定性的
+# “争夺区间”。远离当前利率的合约接近 0 或 1，价格变动较小。
 
 # %% [markdown]
-# ## 5. Multi-Threshold View
+# ## 5. 多阈值视图
 #
-# Looking at all thresholds for a single meeting gives a snapshot of the
-# market's full probability distribution over rate outcomes.
+# 同时查看同一次会议对应的所有阈值，可以得到市场对各种利率结果的完整概率分布快照。
 
 # %%
-# Group by meeting date prefix
+# 按会议日期前缀分组
 meetings = {}
 for sym in df["symbol"].unique().to_list():
     # KXFED-27APR-T4.25 → 27APR
@@ -224,18 +216,17 @@ fig.update_layout(
 fig.show()
 
 # %% [markdown]
-# ## 6. Intraday Price Dynamics
+# ## 6. 日内价格动态
 #
-# The OHLCV data captures intraday price ranges. The difference between
-# high and low within a day reflects intraday uncertainty and information flow.
+# OHLCV 数据记录日内价格区间。日内最高价与最低价之差反映日内不确定性和信息流。
 
 # %%
-# Add intraday range
+# 添加日内区间
 df_enriched = df.with_columns(
     (pl.col("high") - pl.col("low")).alias("intraday_range"),
 )
 
-# Average intraday range by contract
+# 计算每份合约的平均日内区间
 range_stats = (
     df_enriched.group_by("symbol")
     .agg(
@@ -249,11 +240,10 @@ range_stats = (
 range_stats
 
 # %% [markdown]
-# ## 7. Event Indicators for ML
+# ## 7. 用于机器学习的事件指标
 #
-# Transform Kalshi probabilities into ML-ready features. Since `close`
-# is already the implied probability, we derive momentum, volatility,
-# and regime indicators directly.
+# 将 Kalshi 概率转换为可供机器学习使用的特征。由于 `close` 已经是隐含概率，
+# 可以直接由其构造动量、波动率和 regime 指标。
 
 # %%
 LOOKBACK = 5
@@ -279,7 +269,7 @@ kalshi_features.select(
 ).head(10)
 
 # %%
-# Feature distributions for the most active contract
+# 最活跃合约的特征分布
 active_sym = top_contracts[0]
 active_features = kalshi_features.filter(
     (pl.col("symbol") == active_sym) & pl.col("prob_momentum").is_not_null()
@@ -323,7 +313,7 @@ fig.update_layout(
 fig.show()
 
 # %% [markdown]
-# ## 8. Data Quality Assessment
+# ## 8. 数据质量检查
 
 # %%
 quality_df = (
@@ -338,12 +328,11 @@ quality_df = (
 quality_df
 
 # %% [markdown]
-# Most KXFED contracts show limited volume — Fed rate markets on Kalshi are
-# still maturing. The contracts with meaningful price variation (those near the
-# current rate threshold) are most useful as ML features.
+# 大多数 KXFED 合约的成交量有限，说明 Kalshi 的美联储利率市场仍在发展。价格变化
+# 较明显、也就是阈值接近当前利率的合约，最适合用作机器学习特征。
 
 # %% [markdown]
-# ## 9. Save Enriched Data
+# ## 9. 保存扩充后的数据
 
 # %%
 output_dir = get_output_dir(4, "kalshi")
@@ -355,19 +344,18 @@ kalshi_features.write_parquet(output_file)
 print(f"Saved {len(kalshi_features)} observations to {output_file}")
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 核心要点
 #
-# 1. **Implied probability = close price**: Kalshi contract prices directly encode
-#    the market's probability estimate for the event, no transformation needed
+# 1. **隐含概率等于收盘价**：Kalshi 合约价格直接编码市场对事件发生概率的估计，
+#    无需转换；
 #
-# 2. **Threshold structure**: Multiple contracts per meeting create a full
-#    probability distribution over rate outcomes — richer than a single forecast
+# 2. **阈值结构**：每次会议对应多份合约，可形成利率结果的完整概率分布，
+#    信息量高于单一预测；
 #
-# 3. **Feature engineering**: Momentum, volatility, and z-score of probability
-#    paths provide regime-detection signals for rate-sensitive strategies
+# 3. **特征工程**：概率路径的动量、波动率和 z-score 可为利率敏感策略提供 regime
+#    检测信号；
 #
-# 4. **Liquidity caveat**: Economic event contracts are still early-stage;
-#    volume is thin compared to traditional derivatives markets
+# 4. **流动性限制**：经济事件合约仍处于早期阶段，成交量明显低于传统衍生品市场。
 #
-# **Next**: See [`13_polymarket_prediction_markets`](13_polymarket_prediction_markets.ipynb) for the higher-liquidity
-# crypto-based alternative and cross-platform comparison.
+# **下一节**：参见 [`13_polymarket_prediction_markets`](13_polymarket_prediction_markets.ipynb)，
+# 了解流动性更高的 crypto 替代方案及跨平台比较。

@@ -15,55 +15,54 @@
 # ---
 
 # %% [markdown]
-# # TimeGAN: Time-series Generative Adversarial Networks
+# # TimeGAN：时间序列生成对抗网络
 #
-# **Docker image**: `ml4t-gpu`
+# **Docker 镜像**：`ml4t-gpu`
 #
-# **Book Reference**: Chapter 5, Section 5.4 (GANs for Financial Time Series)
+# **教材位置**：第 5 章 5.4 节（金融时间序列 GAN）
 #
-# > **GPU recommended**: This notebook trains models with PyTorch/CUDA. It will run on CPU
-# > but training may be very slow. For GPU acceleration:
+# > **建议使用 GPU**：本 Notebook 使用 PyTorch/CUDA 训练模型。CPU 可以运行，但训练速度
+# > 可能很慢。GPU 运行命令：
 # > ```bash
 # > docker compose run --rm ml4t-gpu python 05_synthetic_data/01_timegan.py
 # > ```
 #
 #
-# This notebook implements **TimeGAN** (Yoon, Jarrett & van der Schaar, NeurIPS 2019),
-# the foundational architecture for synthetic financial time series generation.
+# 本 Notebook 实现 Yoon、Jarrett 与 van der Schaar 在 NeurIPS 2019 提出的 **TimeGAN**，
+# 这是合成金融时间序列生成的基础架构之一。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# - Understand TimeGAN's five-component architecture and why latent-space training matters
-# - Implement the three-phase training approach (embedding → supervisor → joint GAN)
-# - Evaluate synthetic data using the Fidelity-Utility-Privacy framework
-# - Apply Train-Synthetic-Test-Real (TSTR) validation with proper temporal splits
+# - 理解 TimeGAN 的五组件架构，以及潜在空间训练的作用；
+# - 实现三阶段训练流程（嵌入器 -> 监督器 -> 联合 GAN）；
+# - 使用保真度、效用与隐私框架评估合成数据；
+# - 采用正确的时间切分执行“合成数据训练、真实数据测试”（TSTR）验证。
 #
-# ## Why TimeGAN Matters
+# ## TimeGAN 的主要贡献
 #
-# TimeGAN introduced two key innovations that address limitations of standard GANs:
+# TimeGAN 引入两项关键设计，用于应对标准 GAN 的局限：
 #
-# 1. **Stepwise Supervised Loss**: Standard GANs only learn the overall distribution.
-#    TimeGAN adds explicit supervision on temporal transitions (how t → t+1).
+# 1. **逐步监督损失**：标准 GAN 只学习整体分布；TimeGAN 对 $t\to t+1$ 的时间转移加入
+#    显式监督。
 #
-# 2. **Learned Embedding Space**: Instead of operating directly on raw data, TimeGAN
-#    learns a latent representation where adversarial training is more stable.
+# 2. **学习得到的嵌入空间**：TimeGAN 不直接在原始数据上操作，而是学习潜在表示，并在
+#    该空间中进行对抗训练。
 #
-# With 1,800+ citations, TimeGAN remains the baseline against which newer methods are compared.
+# TimeGAN 仍是后续方法经常使用的比较基准。
 #
-# ## Data Format
+# ## 数据格式
 #
-# We use 6 stocks (BA, CAT, DIS, GE, IBM, KO) with adjusted close prices, matching
-# the 2nd edition benchmark format. The multi-stock panel exposes the model to a
-# wider distribution of volatility and trend regimes than single-stock OHLCV.
+# 这里使用 6 只股票（BA、CAT、DIS、GE、IBM、KO）的 adjusted close，沿用第 2 版基准格式。
+# 与单只股票 OHLCV 相比，多股票面板覆盖更广的波动率与趋势状态。
 #
-# ## References
+# ## 参考资料
 #
-# - **Paper**: Yoon, J., Jarrett, D., & van der Schaar, M. (2019).
+# - **论文**：Yoon, J., Jarrett, D., & van der Schaar, M. (2019).
 #   "Time-series Generative Adversarial Networks." NeurIPS 2019.
-# - **Official Code**: https://github.com/jsyoon0823/TimeGAN
+# - **官方代码**：https://github.com/jsyoon0823/TimeGAN
 
 # %%
-"""TimeGAN — Time-series Generative Adversarial Networks."""
+"""TimeGAN 的 PyTorch 教学实现与时间留出评估。"""
 
 import json
 from datetime import UTC, datetime
@@ -88,24 +87,23 @@ from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, plot_fidelity_comparison
 
 # %% tags=["parameters"]
-TRAIN_STEPS = 10000  # Steps per training phase (matching official repo)
-RETRAIN = True  # Set True to force re-training even if checkpoint exists
+TRAIN_STEPS = 10000  # 每个训练阶段的更新步数，与官方仓库一致
+RETRAIN = True  # True 表示即使存在模型检查点也重新训练
 SEED = 42
 
 # %%
 set_global_seeds(SEED)
 
-# Paths
+# 输出与模型检查点路径
 ASSETS_DIR = get_chapter_dir(5) / "assets"
 OUTPUT_DIR = get_output_dir(5, "timegan")
 CHECKPOINT_DIR = OUTPUT_DIR / "checkpoints" / "timegan" / "multi_stock"
 
 # %%
-# Configuration (matching 2nd edition benchmark)
+# 配置，与第 2 版基准一致
 #
-# Data choice rationale: the six-stock panel spans different volatility/trend
-# regimes, which gives the embedder a wider feature distribution than the four
-# OHLCV columns of a single stock would.
+# 数据选择依据：六股票面板跨越不同的波动率和趋势状态，相比单只股票的四个 OHLCV 字段，
+# 可为嵌入器提供更广的特征分布。
 TICKERS = ["BA", "CAT", "DIS", "GE", "IBM", "KO"]
 SEQ_LEN = 24
 HIDDEN_DIM = 24
@@ -117,40 +115,40 @@ device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 print(f"Using device: {device}")
 
 # %% [markdown]
-# ## TimeGAN Architecture
+# ## TimeGAN 架构
 #
-# TimeGAN consists of five interconnected modules that operate in a shared latent space:
+# TimeGAN 由五个相互连接、在共享潜在空间中运行的模块组成：
 #
-# | Module | Purpose | Training Phase |
-# |--------|---------|----------------|
-# | **Embedder** | Maps raw data → latent space | Phase 1 (autoencoder) |
-# | **Recovery** | Reconstructs latent → raw data | Phase 1 (autoencoder) |
-# | **Supervisor** | Predicts next latent step | Phase 2 (temporal) |
-# | **Generator** | Produces latent sequences from noise | Phase 3 (joint GAN) |
-# | **Discriminator** | Classifies real vs fake latent sequences | Phase 3 (joint GAN) |
+# | 模块 | 作用 | 训练阶段 |
+# |------|------|----------|
+# | **嵌入器（Embedder）** | 原始数据 -> 潜在空间 | 阶段 1（自编码器） |
+# | **恢复器（Recovery）** | 潜在表示 -> 原始数据重建 | 阶段 1（自编码器） |
+# | **监督器（Supervisor）** | 预测下一潜在时间步 | 阶段 2（时间监督） |
+# | **生成器（Generator）** | 从噪声生成潜在序列 | 阶段 3（联合 GAN） |
+# | **判别器（Discriminator）** | 判别真实与合成潜在序列 | 阶段 3（联合 GAN） |
 
 # %%
 if (ASSETS_DIR / "timegan_architecture.jpeg").exists():
     display(Image(ASSETS_DIR / "timegan_architecture.jpeg", width=700))
 
 # %% [markdown]
-# ## 1. Load Data
+# ## 1. 加载数据
 #
-# We use 6 diverse stocks with adjusted close prices. This provides:
-# - **Diverse dynamics**: Each stock has different volatility and trends
-# - **Consistent scale**: All normalized to [0, 1]
-# - **Learnable patterns**: Cross-asset relationships are meaningful
+# 使用 6 只股票的复权收盘价，具有以下特点：
+# - **动态多样**：各股票具有不同的波动率与趋势；
+# - **尺度一致**：全部归一化到 $[0,1]$；
+# - **可学习模式**：包含跨资产关系。
 
 
 # %%
 def load_multi_stock_data(
     tickers: list[str], start_year: str = "2000"
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Load adjusted close prices for multiple stocks."""
+    """加载多只股票的复权收盘价。"""
     df_pl = load_us_equities()
     df_pl = df_pl.filter(pl.col("symbol").is_in(tickers))
 
-    # Update tickers to only those actually present in the data
+    # 只保留数据中实际存在的股票代码
     available = df_pl["symbol"].unique().to_list()
     tickers = [t for t in tickers if t in available]
     if not tickers:
@@ -158,14 +156,14 @@ def load_multi_stock_data(
             f"None of the requested tickers found in data. Available: {available[:10]}"
         )
 
-    # Pivot to wide format
+    # 转为宽表格式
     df = (
         df_pl.select(["timestamp", "symbol", "adj_close"])
         .pivot(on="symbol", index="timestamp", values="adj_close")
         .sort("timestamp")
         .to_pandas()
         .set_index("timestamp")
-        .loc[start_year:, tickers]  # Ensure column order matches tickers
+        .loc[start_year:, tickers]  # 保证列顺序与 tickers 一致
         .dropna()
     )
 
@@ -181,17 +179,16 @@ def load_multi_stock_data(
 
 # %%
 all_data, all_timestamps = load_multi_stock_data(TICKERS)
-n_features = all_data.shape[1]  # Actual number of stocks found (may differ from TICKERS)
+n_features = all_data.shape[1]  # 实际找到的股票数可能与 TICKERS 不同
 print(f"Shape: {all_data.shape} (days × stocks)")
 
 # %% [markdown]
-# ### Temporal Train/Holdout Split
+# ### 按时间顺序划分训练集与留出集
 #
-# We split temporally to enable unbiased TSTR evaluation.
-# The generator never sees holdout data during training.
+# 使用时间顺序切分进行 TSTR 评估；生成器在训练期间不会看到留出集数据。
 
 # %%
-# Use last 20% as holdout
+# 最后 20% 作为留出集
 n_train = int(len(all_data) * 0.8)
 train_data = all_data[:n_train]
 holdout_data = all_data[n_train:]
@@ -204,10 +201,10 @@ print(
 )
 
 # %% [markdown]
-# ## 2. Normalize and Create Sequences
+# ## 2. 归一化并构造序列
 
 # %%
-# Normalize to [0, 1] using MinMaxScaler (matching 2nd edition)
+# 使用 MinMaxScaler 归一化到 [0,1]，与第 2 版一致
 scaler = MinMaxScaler()
 train_scaled = scaler.fit_transform(train_data).astype(np.float32)
 holdout_scaled = scaler.transform(holdout_data).astype(np.float32)
@@ -217,7 +214,7 @@ print(f"Scaled data range: [{train_scaled.min():.4f}, {train_scaled.max():.4f}]"
 
 # %%
 def create_sequences(data: np.ndarray, seq_length: int) -> np.ndarray:
-    """Create overlapping sequences from time series data."""
+    """从时间序列数据构造重叠序列。"""
     sequences = []
     for i in range(len(data) - seq_length):
         sequences.append(data[i : i + seq_length])
@@ -236,19 +233,19 @@ dataset = TensorDataset(torch.from_numpy(sequences))
 dataloader = DataLoader(dataset, batch_size=BATCH_SIZE, shuffle=True)
 
 # %% [markdown]
-# ## 3. Model Components
+# ## 3. 模型组件
 #
-# We use ModuleList with separate GRU layers to match TensorFlow's layer-by-layer
-# construction exactly. This ensures consistent behavior with the official implementation.
+# 使用 `ModuleList` 保存独立 GRU layer，以匹配 TensorFlow 的逐层构造方式，并与官方实现
+# 保持一致。
 
 
 # %%
 class Embedder(nn.Module):
-    """Maps raw sequences to latent space. Stacked GRU layers + Dense with sigmoid."""
+    """使用 stacked GRU 将观测序列映射到 latent space。"""
 
     def __init__(self, input_dim: int, hidden_dim: int, num_layers: int):
         super().__init__()
-        # Stack GRU layers manually to match TF behavior exactly
+        # 显式堆叠 GRU，便于逐层检查输出
         self.gru_layers = nn.ModuleList()
         for i in range(num_layers):
             in_dim = input_dim if i == 0 else hidden_dim
@@ -264,7 +261,7 @@ class Embedder(nn.Module):
 
 # %%
 class Recovery(nn.Module):
-    """Reconstructs sequences from latent space."""
+    """从 latent sequence 重建归一化观测序列。"""
 
     def __init__(self, hidden_dim: int, output_dim: int, num_layers: int):
         super().__init__()
@@ -282,7 +279,7 @@ class Recovery(nn.Module):
 
 # %%
 class Supervisor(nn.Module):
-    """Predicts next latent step. Uses num_layers-1 layers."""
+    """使用 `num_layers - 1` 层 GRU 预测下一 latent step。"""
 
     def __init__(self, hidden_dim: int, num_layers: int):
         super().__init__()
@@ -301,7 +298,7 @@ class Supervisor(nn.Module):
 
 # %%
 class Generator(nn.Module):
-    """Generates latent sequences from noise."""
+    """将均匀 noise sequence 映射为 synthetic latent sequence。"""
 
     def __init__(self, input_dim: int, hidden_dim: int, num_layers: int):
         super().__init__()
@@ -320,7 +317,7 @@ class Generator(nn.Module):
 
 # %%
 class Discriminator(nn.Module):
-    """Classifies real vs fake latent sequences."""
+    """逐时间步判别 real 与 synthetic latent sequence。"""
 
     def __init__(self, hidden_dim: int, num_layers: int):
         super().__init__()
@@ -337,7 +334,7 @@ class Discriminator(nn.Module):
 
 
 # %% [markdown]
-# ## 4. Initialize Models
+# ## 4. 初始化模型
 
 # %%
 embedder = Embedder(n_features, HIDDEN_DIM, NUM_LAYERS).to(device)
@@ -363,7 +360,7 @@ total_params = sum(
 print(f"  Total:         {total_params:,}")
 
 # %%
-# Check for existing checkpoint
+# 检查现有模型检查点
 CHECKPOINT_PATH = CHECKPOINT_DIR / "checkpoint.pt"
 SKIP_TRAINING = False
 
@@ -379,23 +376,22 @@ if CHECKPOINT_PATH.exists() and not RETRAIN:
     SKIP_TRAINING = True
 
 # %% [markdown]
-# ## Three-Phase Training
+# ## 三阶段训练
 #
-# TimeGAN uses a sequential training approach with step-based iteration
-# (matching the official implementation):
+# TimeGAN 采用按更新步数迭代的顺序训练流程，与官方实现一致：
 #
-# 1. **Embedding Phase**: Train Embedder + Recovery as autoencoder
-# 2. **Supervisor Phase**: Train Supervisor to predict next latent step
-# 3. **Joint Phase**: Train Generator + Discriminator adversarially
+# 1. **嵌入阶段**：把嵌入器与恢复器训练为自编码器；
+# 2. **监督阶段**：训练监督器预测下一潜在时间步；
+# 3. **联合阶段**：对生成器与判别器进行对抗训练。
 
 # %%
 if (ASSETS_DIR / "timegan_training.jpeg").exists():
     display(Image(ASSETS_DIR / "timegan_training.jpeg", width=800))
 
 # %% [markdown]
-# ## 5. Phase 1: Embedding Training
+# ## 5. 阶段 1：嵌入器训练
 #
-# Train Embedder + Recovery as autoencoder with loss: $10 \cdot \sqrt{\text{MSE}}$
+# 使用 $10 \cdot \sqrt{\text{MSE}}$ 作为损失，将嵌入器与恢复器训练为自编码器。
 
 # %%
 if not SKIP_TRAINING:
@@ -409,7 +405,7 @@ if not SKIP_TRAINING:
     )
     mse_loss = nn.MSELoss()
 
-    # Infinite iterator for step-based training
+    # 用于按更新步数训练的无限迭代器
     def infinite_dataloader():
         while True:
             yield from dataloader
@@ -424,7 +420,7 @@ if not SKIP_TRAINING:
         h = embedder(batch)
         x_tilde = recovery(h)
 
-        # Loss: 10 * sqrt(MSE) - matching 2nd edition exactly
+        # 损失为 10 * sqrt(MSE)，与第 2 版一致
         embedding_loss = mse_loss(x_tilde, batch)
         e_loss = 10.0 * torch.sqrt(embedding_loss)
 
@@ -439,9 +435,10 @@ if not SKIP_TRAINING:
     print(f"Phase 1 complete. Final loss: {embedding_losses[-1]:.6f}")
 
 # %% [markdown]
-# ## 6. Phase 2: Supervisor Training
+# ## 6. 阶段 2：监督器训练
 #
-# Train Supervisor to predict next latent step: $\mathcal{L}_S = ||h_{t+1} - \hat{s}_t||_2$
+# 训练监督器预测下一潜在时间步：
+# $\mathcal{L}_S = ||h_{t+1} - \hat{s}_t||_2$。
 
 # %%
 if not SKIP_TRAINING:
@@ -473,24 +470,25 @@ if not SKIP_TRAINING:
     print(f"Phase 2 complete. Final loss: {supervisor_losses[-1]:.6f}")
 
 # %% [markdown]
-# ## 7. Phase 3: Joint Adversarial Training
+# ## 7. 阶段 3：联合对抗训练
 #
-# Train Generator and Discriminator adversarially while maintaining reconstruction
-# and supervised losses. Key details:
-# - 2 generator+embedder updates per discriminator update
-# - Discriminator gating: only train if loss > 0.15
+# 对生成器与判别器进行对抗训练，同时保留重构损失与监督损失。关键细节：
+# - 每更新一次判别器，更新两次生成器与嵌入器；
+# - 判别器门控：仅当损失 > 0.15 时训练。
 
 
 # %%
 def get_moment_loss(y_true: torch.Tensor, y_pred: torch.Tensor) -> torch.Tensor:
-    """Match first two moments between real and synthetic."""
+    """计算真实与合成数据在批次维度上的均值与标准差差异。"""
     y_true_mean = y_true.mean(dim=0)
     y_pred_mean = y_pred.mean(dim=0)
     y_true_var = y_true.var(dim=0)
     y_pred_var = y_pred.var(dim=0)
 
     loss_mean = torch.abs(y_true_mean - y_pred_mean).mean()
-    loss_var = torch.abs(torch.sqrt(y_true_var + 1e-6) - torch.sqrt(y_pred_var + 1e-6)).mean()
+    loss_var = torch.abs(
+        torch.sqrt(y_true_var + 1e-6) - torch.sqrt(y_pred_var + 1e-6)
+    ).mean()
 
     return loss_mean + loss_var
 
@@ -518,7 +516,7 @@ if not SKIP_TRAINING:
 # %%
 if not SKIP_TRAINING:
     for step in range(TRAIN_STEPS):
-        # 2 generator+embedder updates per discriminator update
+        # 每次判别器更新对应两次生成器与嵌入器更新
         for _ in range(2):
             (batch,) = next(data_iter)
             batch = batch.to(device)
@@ -526,15 +524,15 @@ if not SKIP_TRAINING:
 
             z = torch.rand(batch_size_actual, SEQ_LEN, n_features, device=device)
 
-            # Generator step
+            # 生成器更新步骤
             opt_generator.zero_grad()
 
-            # Generate synthetic latent sequences
+            # 生成合成潜在序列
             e_hat = generator(z)
             h_hat = supervisor(e_hat)
 
-            # Supervised loss on SYNTHETIC: generator learns temporal coherence
-            # Predict e_hat[t+1] from e_hat[t], so align e_hat[1:] with h_hat[:-1]
+            # 合成数据的监督损失：让生成器学习时间一致性
+            # 用 e_hat[t] 预测 e_hat[t+1]，因此对齐 e_hat[1:] 与 h_hat[:-1]
             g_loss_s = mse_loss(e_hat[:, 1:, :], h_hat[:, :-1, :])
 
             y_fake = discriminator(h_hat)
@@ -550,12 +548,12 @@ if not SKIP_TRAINING:
             g_loss.backward()
             opt_generator.step()
 
-            # Embedder step
+            # 嵌入器更新步骤
             opt_embedder.zero_grad()
 
             h = embedder(batch)
             h_hat_sup = supervisor(h)
-            # Supervised loss: predict h[t+1] from h[t], so align h[1:] with h_hat_sup[:-1]
+            # 监督损失：用 h[t] 预测 h[t+1]，对齐 h[1:] 与 h_hat_sup[:-1]
             g_loss_s = mse_loss(h[:, 1:, :], h_hat_sup[:, :-1, :])
 
             x_tilde = recovery(h)
@@ -565,7 +563,7 @@ if not SKIP_TRAINING:
             e_loss.backward()
             opt_embedder.step()
 
-        # Discriminator step (with gating)
+        # 带门控的判别器更新
         (batch,) = next(data_iter)
         batch = batch.to(device)
         batch_size_actual = batch.shape[0]
@@ -586,7 +584,7 @@ if not SKIP_TRAINING:
 
         d_loss = d_loss_real + d_loss_fake + gamma * d_loss_fake_e
 
-        # Gating: only train if loss > 0.15
+        # 仅当损失 > 0.15 时训练判别器
         if d_loss.item() > 0.15:
             opt_discriminator.zero_grad()
             d_loss.backward()
@@ -604,7 +602,7 @@ if not SKIP_TRAINING:
     print(f"Phase 3 complete. Final D={d_losses[-1]:.4f}, G={g_losses[-1]:.4f}")
 
 # %% [markdown]
-# ## 8. Generate Synthetic Data
+# ## 8. 生成合成数据
 
 # %%
 print("\n=== Generating Synthetic Data ===")
@@ -631,13 +629,12 @@ print(f"Synthetic mean: {synthetic.mean():.4f} (real: {sequences.mean():.4f})")
 print(f"Synthetic std:  {synthetic.std():.4f} (real: {sequences.std():.4f})")
 
 # %% [markdown]
-# ## 9. Evaluation
+# ## 9. 评估
 #
-# We evaluate using the Fidelity-Utility-Privacy framework with LSTM-based
-# evaluation matching the original paper.
+# 使用保真度、效用与隐私框架，并采用与原论文一致的 LSTM 评估方法。
 
 # %% [markdown]
-# ### 9.1 Diversity: PCA and t-SNE Visualization
+# ### 9.1 多样性：PCA 与 t-SNE 可视化
 
 # %%
 fig = plot_fidelity_comparison(
@@ -646,25 +643,24 @@ fig = plot_fidelity_comparison(
 plt.show()
 
 # %% [markdown]
-# ### 9.2 Paper Evaluation Suite (LSTM-based)
+# ### 9.2 论文评估套件（基于 LSTM）
 #
-# Run the full evaluation following Yoon et al. (2019) using LSTM predictors
-# and discriminators, not tree-based models.
+# 按 Yoon et al.（2019）运行完整评估，使用 LSTM 预测器和判别器，而不是树模型。
 
 # %%
 print("=" * 70)
 print("TIMEGAN EVALUATION SUITE")
 print("=" * 70)
 
-# Evaluation settings per EXPERIMENTS.md:
-# - hidden_dim=input_dim (small classifier to avoid overfitting)
-# - epochs_disc=250 (matches benchmark)
+# `EXPERIMENTS.md` 中的评估设置：
+# - `hidden_dim=input_dim`，使用小型分类器减少过拟合；
+# - `epochs_disc=250`，与基准一致。
 eval_results = run_timegan_evaluation(
     synthetic=synthetic,
     real_train=sequences,
     real_holdout=holdout_sequences,
-    hidden_dim=n_features,  # Must match input_dim for fair evaluation
-    epochs_disc=250,  # Per benchmark experiments
+    hidden_dim=n_features,  # 为公平评估，必须与 input_dim 一致
+    epochs_disc=250,  # 沿用 benchmark 实验设置
     quick_test=(TRAIN_STEPS < 1000),
     verbose=True,
     include_yoon=True,
@@ -680,7 +676,7 @@ print(f"Discriminative Accuracy: {disc_accuracy:.1%} (target: ~50%)")
 print(f"TSTR Ratio: {tstr_ratio:.3f} (target: ~1.0)")
 
 # %% [markdown]
-# ### 9.3 Training Curves
+# ### 9.3 训练曲线
 
 # %%
 if not SKIP_TRAINING and embedding_losses:
@@ -706,12 +702,12 @@ if not SKIP_TRAINING and embedding_losses:
     plt.show()
 
 # %% [markdown]
-# ## 10. Save Outputs
+# ## 10. 保存输出
 
 # %%
 CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
 
-# Save checkpoint
+# 保存模型参数与训练配置
 checkpoint = {
     "embedder": embedder.state_dict(),
     "recovery": recovery.state_dict(),
@@ -728,11 +724,11 @@ checkpoint = {
 }
 torch.save(checkpoint, CHECKPOINT_PATH)
 
-# Save scaler for denormalization
+# 保存仅在训练集上拟合的缩放器，供逆变换使用
 joblib.dump(scaler, CHECKPOINT_DIR / "scaler.pkl")
 
 # %%
-# Save metadata
+# 保存评估摘要元数据
 metadata = {
     "generator": "timegan",
     "paper": "Yoon et al., NeurIPS 2019",
@@ -753,20 +749,17 @@ metadata = {
 with open(CHECKPOINT_DIR / "metadata.json", "w") as f:
     json.dump(metadata, f, indent=2)
 
-# Save samples
+# 保存真实与合成序列数组
 np.save(CHECKPOINT_DIR / "synthetic.npy", synthetic)
 np.save(CHECKPOINT_DIR / "real_train.npy", sequences)
 np.save(CHECKPOINT_DIR / "real_holdout.npy", holdout_sequences)
 
 # %%
-# Persist PCA + t-SNE 2D coordinates so the book-repo Hard Rule 15 script
-# (figures/scripts/generate_figure_5_04_timegan_fidelity.py) can re-render
-# the publication figure without retraining. Computed here with the same
-# parameters plot_fidelity_comparison() uses internally so the inline render
-# and the persisted arrays describe the same projection — including the
-# legacy global-RNG seeding (np.random.seed + np.random.choice) so the
-# subsample indices match the helper's MT19937 sequence rather than the
-# PCG64 sequence np.random.default_rng would emit.
+# 保存 PCA 与 t-SNE 二维坐标，使书稿脚本
+# `figures/scripts/generate_figure_5_04_timegan_fidelity.py` 无需重新训练即可渲染出版图。
+# 这里使用与 `plot_fidelity_comparison()` 内部相同的参数，保证行内图与保存数组描述同一
+# 投影。继续使用旧式全局随机数生成器（`np.random.seed` + `np.random.choice`），使子样本
+# 索引对应辅助函数的 MT19937 序列，而不是 `np.random.default_rng` 的 PCG64 序列。
 from sklearn.decomposition import PCA
 from sklearn.manifold import TSNE
 
@@ -801,27 +794,25 @@ np.save(CHECKPOINT_DIR / "fidelity_synth_tsne.npy", _synth_tsne)
 print(f"\nSaved to {CHECKPOINT_DIR}/")
 
 # %% [markdown]
-# ## Summary
+# ## 总结
 #
-# This notebook implemented **TimeGAN** (Yoon et al., NeurIPS 2019):
+# 本 Notebook 实现了 Yoon et al.（NeurIPS 2019）的 **TimeGAN**：
 #
-# 1. **Data**: 6 diverse stocks (BA, CAT, DIS, GE, IBM, KO) with adjusted close
-# 2. **Architecture**: Five-component system with ModuleList GRUs (matching TF)
-# 3. **Training**: Three-phase, step-based approach (10,000 steps per phase)
-# 4. **Evaluation**: LSTM-based discriminative and predictive scores
+# 1. **数据**：6 只股票（BA、CAT、DIS、GE、IBM、KO）的复权收盘价；
+# 2. **架构**：使用 `ModuleList` GRU 的五组件系统，与 TensorFlow 实现匹配；
+# 3. **训练**：三阶段、按更新步数训练，每阶段 10,000 步；
+# 4. **评估**：基于 LSTM 的区分度得分与预测得分。
 #
-# ### Key Finding
+# ### 主要结果
 #
-# On the six-stock close-price panel used here, the post-training discriminative
-# accuracy is 67.9% (Yoon et al.'s target is ~50%, where the discriminator cannot
-# tell real from synthetic) and the TSTR/TRTR MAE ratio is 1.76 (target ~1.0).
-# Synthetic sequences match the real distribution moments closely (mean 0.376 vs
-# 0.366, std 0.253 vs 0.250) but the discriminator and TSTR diagnostics show
-# that temporal structure is only partially preserved on this run.
+# 在这里使用的六股票收盘价面板上，训练后的区分准确率为 67.9%；Yoon et al. 的目标约为
+# 50%，此时判别器无法区分真实数据与合成数据。TSTR/TRTR MAE 比为 1.76，目标约为 1.0。
+# 合成序列的分布矩与真实数据接近，均值为 0.376 对 0.366，标准差为 0.253 对 0.250；
+# 但判别器与 TSTR 诊断显示，本次运行只保留了部分时间结构。
 #
-# ### Limitations
+# ### 局限
 #
-# TimeGAN focuses on matching overall distribution, not tail risk. For alternatives:
-# - **Tail risk**: See [`02_tailgan_tail_risk`](02_tailgan_tail_risk.ipynb)
-# - **Path signatures**: See [`03_sigcwgan_signatures`](03_sigcwgan_signatures.ipynb)
-# - **Diffusion models**: See [`05_diffusion_ts`](05_diffusion_ts.ipynb)
+# TimeGAN 侧重匹配整体分布，而不是尾部风险。其他方法见：
+# - **尾部风险**：[`02_tailgan_tail_risk`](02_tailgan_tail_risk.ipynb)；
+# - **路径签名**：[`03_sigcwgan_signatures`](03_sigcwgan_signatures.ipynb)；
+# - **扩散模型**：[`05_diffusion_ts`](05_diffusion_ts.ipynb)。

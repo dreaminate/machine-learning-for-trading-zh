@@ -14,38 +14,34 @@
 # ---
 
 # %% [markdown]
-# # Data Quality Framework: Validation, Anomalies, and Remediation
+# # 数据质量框架：验证、异常与处置
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
-# Demonstrate the four pillars of a production data-quality pipeline applied to
-# US equities daily OHLCV: structural validation (OHLC invariants, nulls,
-# duplicates), anomaly detection (return outliers, volume spikes, price
-# staleness), distribution drift (PSI), and ingestion hygiene (gaps,
-# duplicates, corporate-action detection). All checks come from the
-# `ml4t.data.validation` and `ml4t.data.anomaly` modules.
+# ## 研究目的
+# 以美国股票日频 OHLCV 为例，说明生产数据质量流程的四个支柱：结构验证，包括 OHLC 不变量、
+# 缺失值和重复项；异常检测，包括收益率异常、成交量激增和价格停滞；使用 PSI 监控分布漂移；
+# 以及摄取卫生，包括缺口、重复项和公司行动识别。全部检查来自
+# `ml4t.data.validation` 与 `ml4t.data.anomaly` 模块。
 #
-# ## Learning Objectives
-# - Run `OHLCVValidator` and read its issue report.
-# - Compare MAD / Z-score / IQR thresholds for return-outlier detection.
-# - Compute Population Stability Index for drift monitoring and read its bins.
-# - Detect ingestion gaps, duplicates, and likely corporate actions, and wire
-#   the pieces together into a quarantine-aware pipeline.
+# ## 学习目标
+# - 运行 `OHLCVValidator` 并解读问题报告。
+# - 比较 MAD、Z-score、IQR 在收益率异常检测中的阈值表现。
+# - 计算用于漂移监控的 Population Stability Index，并解读各分箱贡献。
+# - 识别摄取缺口、重复项和疑似公司行动，并把各环节组合为支持隔离区的数据流程。
 #
-# ## Book reference
-# Chapter 2, §2.3 (data quality framework). Downstream chapters that consume
-# the cleaned panel: `14_point_in_time_validation` (bitemporal hygiene),
-# `15_survivorship_bias_detection`, `17_complete_pipeline`.
+# ## 对应章节
+# 第 2 章 §2.3 数据质量框架。使用清洗后面板的后续内容包括：
+# `14_point_in_time_validation` 的双时态卫生、`15_survivorship_bias_detection`
+# 与 `17_complete_pipeline`。
 #
-# ## Prerequisites
-# - Quandl/Wiki US equities parquet materialized under `ML4T_DATA_PATH`
-#   (the legacy dataset; ends 2018-03-27).
-# - Loader `data.load_us_equities`.
-# - Library packages `ml4t.data.validation` and `ml4t.data.anomaly`.
+# ## 前置条件
+# - `ML4T_DATA_PATH` 下已有 Quandl/Wiki 美国股票 Parquet；该历史数据集截至 2018-03-27。
+# - 可使用 loader `data.load_us_equities`。
+# - 已安装 `ml4t.data.validation` 与 `ml4t.data.anomaly`。
 
 # %%
-"""Data Quality Framework — Validation, anomaly detection, and remediation."""
+"""数据质量框架：验证、异常检测与处置。"""
 
 import warnings
 
@@ -74,32 +70,31 @@ from ml4t.data.validation import OHLCVValidator
 from data import load_us_equities
 from utils.paths import get_output_dir
 
-# The library emits per-symbol DEBUG logs that drown the cell output;
-# silence to WARNING so the notebook prints only call results.
+# 库会按股票输出大量 DEBUG 日志，淹没单元结果；将级别提高到 WARNING，使 notebook
+# 只显示调用结果。
 logging.getLogger("ml4t.data.anomaly").setLevel(logging.WARNING)
 
 
 def _to_date(value: object) -> object:
-    """Normalize a polars timestamp scalar to a datetime.date for printing."""
+    """将 Polars 时间戳标量标准化为 `datetime.date`，便于打印。"""
     return value.date() if hasattr(value, "date") else value
 
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产环境默认值；CI 中由 Papermill 注入覆盖值
 
 # %%
 OUTPUT_DIR = get_output_dir(2, "quality")
 
-# Five large-cap symbols from the legacy Wiki/Quandl dataset (1962–2018).
-# FB (not META) is the canonical Facebook ticker in this vintage.
+# 从 1962—2018 年 Wiki/Quandl 历史数据集中选择五只大盘股。
+# 该时期 Facebook 的标准代码是 FB，而不是 META。
 SYMBOLS = ["AAPL", "MSFT", "GOOGL", "NVDA", "FB"]
 
 # %% [markdown]
-# ## Load Sample Data
+# ## 读取样本数据
 #
-# Use the pre-2018 Wiki/Quandl US equities panel. The validation and anomaly
-# detectors operate on any DataFrame with `timestamp / open / high / low /
-# close / volume`.
+# 使用 2018 年以前的 Wiki/Quandl 美国股票面板。验证器和异常检测器可处理任何包含
+# `timestamp / open / high / low / close / volume` 的 DataFrame。
 
 # %%
 wiki_df = load_us_equities()
@@ -129,21 +124,19 @@ per_symbol_rows
 # %% [markdown]
 # ---
 #
-# ## Part 1: OHLC Invariant Validation
+# ## 第 1 部分：OHLC 不变量验证
 #
-# **OHLC Invariants** are mathematical relationships that MUST hold for valid
-# market data:
+# **OHLC 不变量**是有效市场数据必须满足的数学关系：
 #
-# | Invariant       | Meaning              |
+# | 不变量 | 含义 |
 # |-----------------|----------------------|
-# | High ≥ Low      | by definition        |
-# | High ≥ Open, Close | high is the maximum |
-# | Low ≤ Open, Close  | low is the minimum  |
-# | Prices > 0      | no negative prices   |
-# | Volume ≥ 0      | no negative volume   |
+# | High ≥ Low | 定义要求 |
+# | High ≥ Open, Close | high 是区间最大值 |
+# | Low ≤ Open, Close | low 是区间最小值 |
+# | Prices > 0 | 价格不得为负 |
+# | Volume ≥ 0 | 成交量不得为负 |
 #
-# Violations indicate provider errors, transmission corruption, or incorrect
-# adjustments.
+# 违反这些关系通常表示供应商数据错误、传输损坏或复权处理不正确。
 
 # %%
 validator = OHLCVValidator(
@@ -155,8 +148,8 @@ validator = OHLCVValidator(
     check_chronological_order=True,
     check_price_staleness=True,
     check_extreme_returns=True,
-    max_return_threshold=0.5,  # flag |return| > 50%
-    staleness_threshold=5,  # flag 5+ identical-price days
+    max_return_threshold=0.5,  # 标记 |return| > 50%
+    staleness_threshold=5,  # 标记连续 5 天以上价格相同
 )
 
 validation_summary = pl.DataFrame(
@@ -174,10 +167,9 @@ validation_summary = pl.DataFrame(
 validation_summary
 
 # %% [markdown]
-# ### Validation on Dirty Data
+# ### 对含已知错误的数据执行验证
 #
-# Inject three known faults into AAPL and re-run the validator to see what it
-# catches.
+# 向 AAPL 数据注入三类已知错误，再次运行验证器，检查其识别能力。
 
 # %%
 clean_df = datasets["AAPL"]
@@ -186,11 +178,11 @@ lows = clean_df["low"].to_numpy().copy()
 volumes = clean_df["volume"].to_numpy().copy()
 closes = clean_df["close"].to_numpy().copy()
 
-# Fault 1: high < low at rows 10–12
+# 错误 1：第 10 至 12 行 high < low
 highs[10:13] = lows[10:13] - 1.0
-# Fault 2: negative volume at row 20
+# 错误 2：第 20 行成交量为负
 volumes[20] = -1000
-# Fault 3: null close at row 30
+# 错误 3：第 30 行收盘价缺失
 closes[30] = np.nan
 
 dirty_df = pl.DataFrame(
@@ -225,24 +217,21 @@ dirty_issues
 # %% [markdown]
 # ---
 #
-# ## Part 2: Anomaly Detection
+# ## 第 2 部分：异常检测
 #
-# Validation checks data correctness; anomaly detection finds unusual patterns
-# in otherwise structurally-valid data:
+# 验证用于检查数据是否正确；异常检测则在结构上有效的数据中寻找不寻常模式：
 #
-# | Detector              | What it finds                | Method                 |
+# | 检测器 | 识别内容 | 方法 |
 # |-----------------------|-------------------------------|------------------------|
-# | ReturnOutlierDetector | flash crashes, splits, pumps  | MAD, Z-score, IQR      |
-# | VolumeSpikeDetector   | unusual trading activity      | rolling Z-score        |
-# | PriceStalenessDetector| data gaps, illiquid securities| consecutive-unchanged  |
+# | ReturnOutlierDetector | 闪崩、拆股、拉升 | MAD、Z-score、IQR |
+# | VolumeSpikeDetector | 异常交易活动 | 滚动 Z-score |
+# | PriceStalenessDetector | 数据中断、低流动性证券 | 连续价格不变 |
 
 # %% [markdown]
 # ### ReturnOutlierDetector
 #
-# Flags returns whose magnitude exceeds a threshold under three statistics:
-# **MAD** (median absolute deviation, robust to extreme tails), **Z-score**
-# (Gaussian, threshold-sensitive to fat tails), and **IQR** (interquartile
-# range, distribution-free).
+# 使用三种统计量标记绝对值超过阈值的收益率：**MAD**，即中位数绝对偏差，对极端尾部稳健；
+# **Z-score**，基于高斯假设，阈值容易受到厚尾影响；**IQR**，即四分位距，不依赖具体分布。
 
 # %%
 sample_df = datasets["AAPL"]
@@ -264,11 +253,9 @@ method_summary = pl.DataFrame(
 method_summary
 
 # %% [markdown]
-# MAD flags the most events because it is more sensitive in the tails of a
-# heavy-tailed return distribution. The biggest "anomalies" in the AAPL series
-# below are *real* events: stock splits and an earnings-driven crash, not
-# data-quality issues. The detector cannot distinguish — that is the operator's
-# job downstream.
+# 对厚尾收益分布，MAD 在尾部更敏感，因此标记的事件最多。下方 AAPL 序列中最大的“异常”
+# 是*真实*事件，包括拆股和财报引发的暴跌，并非数据质量问题。检测器无法自行区分，
+# 后续必须由研究人员或运营流程分类。
 
 # %%
 mad_anomalies = ReturnOutlierDetector(
@@ -279,7 +266,7 @@ top_mad = pl.DataFrame(
     [
         {
             "date": _to_date(a.timestamp),
-            "return_pct": float(a.value),  # value is already a percentage
+            "return_pct": float(a.value),  # `value` 已经是百分数
         }
         for a in sorted(mad_anomalies, key=lambda x: abs(x.value), reverse=True)[:5]
     ]
@@ -289,7 +276,7 @@ top_mad
 # %% [markdown]
 # ### VolumeSpikeDetector
 #
-# Flags rolling-window volume Z-scores above a threshold.
+# 标记滚动窗口成交量 Z-score 超过阈值的观测。
 
 # %%
 volume_anomalies = VolumeSpikeDetector(
@@ -314,8 +301,7 @@ top_volume
 # %% [markdown]
 # ### PriceStalenessDetector
 #
-# Flags runs of consecutive identical prices — a strong signal of feed
-# outages or illiquid securities.
+# 标记连续价格完全相同的区间。这通常强烈提示行情源中断或证券流动性不足。
 
 # %%
 stale_anomalies = PriceStalenessDetector(
@@ -324,10 +310,9 @@ stale_anomalies = PriceStalenessDetector(
 print(f"AAPL stale-price periods (≥4 consecutive days): {len(stale_anomalies)}")
 
 # %% [markdown]
-# ### AnomalyManager: Production Pipeline
+# ### AnomalyManager：生产流程
 #
-# `AnomalyManager` orchestrates the three detectors and provides batch
-# analysis across symbols.
+# `AnomalyManager` 统一调度三种检测器，并支持跨股票批量分析。
 
 # %%
 anomaly_config = AnomalyConfig(
@@ -355,37 +340,35 @@ batch_summary
 # %% [markdown]
 # ---
 #
-# ## Part 3: Population Stability Index (PSI)
+# ## 第 3 部分：Population Stability Index（PSI）
 #
-# **PSI** measures distribution drift — whether recent data follows the same
-# distribution as a historical baseline. Useful for detecting regime changes,
-# data-source switches, and market-structure shifts.
+# **PSI** 衡量分布漂移，即近期数据是否仍服从历史基准分布。该指标可用于识别市场状态变化、
+# 数据源切换和市场结构变化。
 #
-# Bin the baseline series into deciles, recompute the same bin boundaries on
-# the current series, and sum
+# 先将基准序列按十分位分箱，再对当前序列使用相同边界，并计算
 #
 # $$\mathrm{PSI} = \sum_i (p_i^{\text{current}} - p_i^{\text{baseline}})
 # \log \frac{p_i^{\text{current}}}{p_i^{\text{baseline}}}$$
 #
-# | PSI       | Interpretation                  |
+# | PSI | 解释 |
 # |-----------|---------------------------------|
-# | < 0.1     | no significant change           |
-# | 0.1–0.25  | moderate shift, investigate     |
-# | > 0.25    | significant shift, action needed|
+# | < 0.1 | 无显著变化 |
+# | 0.1–0.25 | 中度漂移，需要调查 |
+# | > 0.25 | 显著漂移，需要处置 |
 
 
 # %%
 def calculate_psi(
     baseline: pl.Series, current: pl.Series, n_bins: int = 10, epsilon: float = 1e-6
 ) -> tuple[float, pl.DataFrame]:
-    """Population Stability Index between baseline and current distributions."""
+    """计算基准分布与当前分布之间的 Population Stability Index。"""
     baseline_clean = baseline.drop_nulls()
     current_clean = current.drop_nulls()
 
     percentiles = [i * 100 / n_bins for i in range(n_bins + 1)]
     bin_edges = [baseline_clean.quantile(p / 100) for p in percentiles]
 
-    # Ensure unique edges
+    # 确保分箱边界唯一且严格递增
     unique_edges = [bin_edges[0]]
     for edge in bin_edges[1:]:
         if edge <= unique_edges[-1]:
@@ -433,22 +416,20 @@ psi_breakdown
 # %% [markdown]
 # ---
 #
-# ## Part 4: Data Hygiene
+# ## 第 4 部分：数据卫生
 #
-# Beyond validation and anomaly detection, ingestion hygiene covers gap
-# detection, deduplication, and corporate-action signaling.
+# 除验证与异常检测外，数据摄取卫生还包括缺口检测、去重和公司行动提示。
 
 # %% [markdown]
-# ### Gap Detection
+# ### 缺口检测
 #
-# Holidays produce expected 3–4 calendar-day gaps; provider outages and
-# delistings produce longer ones. The 9/11 close (2001-09-11 → 09-17) is the
-# only > 5-day gap visible in this universe.
+# 节假日通常产生 3 至 4 个日历日的预期缺口；供应商中断和退市会造成更长缺口。
+# 该股票池中唯一超过 5 天的缺口是 9·11 后休市，即 2001-09-11 至 09-17。
 
 
 # %%
 def detect_gaps(df: pl.DataFrame, max_gap_days: int = 5) -> pl.DataFrame:
-    """Return rows whose gap from the previous timestamp exceeds `max_gap_days`."""
+    """返回与前一时间戳间隔超过 `max_gap_days` 的行。"""
     return (
         df.sort("timestamp")
         .with_columns(
@@ -481,11 +462,10 @@ gap_table = (
 gap_table
 
 # %% [markdown]
-# ### Deduplication
+# ### 去重
 #
-# Duplicates appear when a provider re-sends overlapping date ranges in
-# incremental updates. The choice of `keep="first"` vs `"last"` depends on
-# whether you trust the original feed or the correction.
+# 供应商在增量更新中重新发送重叠日期区间时会产生重复项。选择 `keep="first"` 还是
+# `keep="last"`，取决于更信任原始行情还是后续修正。
 
 # %%
 sample = datasets["AAPL"].head(100)
@@ -497,18 +477,17 @@ print(
 )
 
 # %% [markdown]
-# ### Corporate-Action Detection
+# ### 公司行动识别
 #
-# Splits, reverse splits, and large special dividends produce overnight
-# returns that trip the >25 % threshold below. The Wiki/Quandl panel here is
-# *not* split-adjusted, so AAPL splits (1987-06-16 2:1, 2000-06-21 2:1,
-# 2005-02-28 2:1, 2014-06-09 7:1) and the GOOGL Class C distribution
-# (2014-04-03) appear as flagged events.
+# 拆股、反向拆股和大额特别分红会产生超过下方 25% 阈值的隔夜收益。本例 Wiki/Quandl
+# 面板*未做拆股复权*，因此 AAPL 的四次拆股，即 1987-06-16 2:1、2000-06-21 2:1、
+# 2005-02-28 2:1、2014-06-09 7:1，以及 GOOGL 在 2014-04-03 的 Class C 股票分配，
+# 都会被标记。
 
 
 # %%
 def detect_corporate_actions(df: pl.DataFrame, threshold: float = 0.25) -> pl.DataFrame:
-    """Flag overnight returns whose magnitude exceeds `threshold`."""
+    """标记绝对值超过 `threshold` 的隔夜收益。"""
     return (
         df.with_columns(pl.col("close").shift(1).alias("prev_close"))
         .with_columns(((pl.col("open") / pl.col("prev_close")) - 1).alias("overnight_return"))
@@ -537,10 +516,9 @@ events_table.head(10)
 # %% [markdown]
 # ---
 #
-# ## Part 5: Production Quality Pipeline
+# ## 第 5 部分：生产数据质量流程
 #
-# Wire validation, anomaly detection, and deduplication together with
-# quarantine routing for critical failures.
+# 组合验证、异常检测与去重，并把严重失败数据路由到隔离区。
 
 
 # %%
@@ -550,7 +528,7 @@ def quality_check_pipeline(
     quarantine_dir: Path,
     anomaly_cfg: AnomalyConfig | None = None,
 ) -> tuple[pl.DataFrame, dict]:
-    """Run validation → anomaly detection → dedup; quarantine on critical issues."""
+    """依次执行验证、异常检测和去重；发现严重问题时写入隔离区。"""
     results: dict = {
         "symbol": symbol,
         "timestamp": datetime.now().isoformat(),
@@ -610,47 +588,36 @@ pipeline_summary
 # %% [markdown]
 # ---
 #
-# ## Key Takeaways
+# ## 要点
 #
-# Quality-pipeline profile across five large-cap symbols (AAPL, MSFT, GOOGL,
-# NVDA, FB) on the legacy Wiki/Quandl panel (1962-01 → 2018-03).
+# 以下结果概括了 Wiki/Quandl 历史面板中五只大盘股 AAPL、MSFT、GOOGL、NVDA、FB 的
+# 数据质量流程表现，样本覆盖 1962 年 1 月至 2018 年 3 月。
 #
-# ### Quantitative Findings
-# - **Structural validation**: All five symbols pass the OHLCVValidator with
-#   only an `extreme_returns` warning — that warning fires on the same large
-#   moves the corporate-action detector flags below.
-# - **Synthetic-fault detection**: After injecting `high < low`, negative
-#   volume, and a null close into AAPL, the validator returns `passed=False`
-#   with 4 errors / 0 critical / 1 warning, identifying every fault.
-# - **Return-outlier detector method spread (AAPL, threshold = 3.0)**:
-#   MAD = 336 events, Z-score = 83, IQR = 69. MAD is most sensitive in the
-#   tails because the AAPL return distribution is heavy-tailed; the top MAD
-#   events are the four AAPL stock splits and the 2000-09-29 earnings crash.
-# - **Volume spikes**: 180 AAPL events at threshold 3.0; the largest is
-#   2014-09-09 (~3.2× the 20-day average), the eve of the iPhone 6 launch.
-# - **Price staleness**: 0 events on AAPL — the legacy panel is clean for
-#   this symbol.
-# - **PSI (AAPL daily returns, halves split)**: 0.118 ⇒ moderate shift.
-#   Baseline 1980-12-12 → 1999-07-21, current 1999-07-21 → 2018-03-27 — the
-#   regime change between the two halves is detectable but not extreme.
-# - **Hygiene**: The only >5-day gap is the 2001-09-10 → 09-17 NYSE closure
-#   following 9/11, present in the three symbols listed before that date
-#   (AAPL, MSFT, NVDA); GOOGL and FB IPO'd later. Across the universe the
-#   corporate-action detector flags 27 events at the 25% threshold,
-#   dominated by AAPL/MSFT/NVDA splits and the GOOGL Class C distribution
-#   (2014-04-03).
+# ### 定量结果
+# - **结构验证**：五只股票均通过 `OHLCVValidator`，只有 `extreme_returns` 警告；
+#   该警告对应的正是下方公司行动检测器标记的大幅价格变化。
+# - **合成错误检测**：向 AAPL 注入 `high < low`、负成交量和缺失收盘价后，验证器返回
+#   `passed=False`，包含 4 个 error、0 个 critical、1 个 warning，全部错误均被识别。
+# - **收益异常检测方法差异（AAPL，阈值 3.0）**：MAD 标记 336 个事件，Z-score 83 个，
+#   IQR 69 个。AAPL 收益率具有厚尾，MAD 对尾部最敏感；最大的 MAD 事件包括四次 AAPL
+#   拆股和 2000-09-29 财报引发的暴跌。
+# - **成交量激增**：阈值 3.0 下，AAPL 共 180 个事件；最大事件为 2014-09-09，约为
+#   20 日均值的 3.2 倍，当天是 iPhone 6 发布前夕。
+# - **价格停滞**：AAPL 没有此类事件，说明该股票的历史面板较为整洁。
+# - **PSI（AAPL 日收益率，前后两半样本）**：0.118，属于中度漂移。基准期为
+#   1980-12-12 至 1999-07-21，当前期为 1999-07-21 至 2018-03-27；两段样本的状态变化
+#   可被识别，但并不极端。
+# - **数据卫生**：唯一超过 5 天的缺口是 9·11 后纽交所从 2001-09-10 至 09-17 的休市，
+#   出现在当时已上市的 AAPL、MSFT、NVDA；GOOGL 和 FB 上市较晚。公司行动检测器在
+#   25% 阈值下共标记 27 个事件，主要是 AAPL、MSFT、NVDA 拆股，以及 GOOGL 在
+#   2014-04-03 的 Class C 股票分配。
 #
-# ### Implications for Practitioners
-# - **Pre-adjustment matters**: An unadjusted historical panel makes the
-#   anomaly detectors fire on real corporate events. Either adjust upstream
-#   or maintain a corporate-action whitelist that the pipeline consults
-#   before quarantining.
-# - **MAD over Z-score**: For heavy-tailed financial returns, MAD's tail
-#   sensitivity is a feature; the operator must classify each event rather
-#   than rely on a single auto-threshold.
-# - **PSI as alarm, not classifier**: A moderate shift between two 19-year
-#   halves is unsurprising; PSI is most useful at the rolling-30-day
-#   timescale where regime changes manifest faster.
+# ### 实务含义
+# - **预复权很重要**：未复权历史面板会使异常检测器在真实公司行动上触发。可以在上游复权，
+#   也可以维护公司行动白名单，流程在隔离数据前先查询白名单。
+# - **厚尾收益优先考虑 MAD**：MAD 的尾部敏感度是有价值的，但运营人员必须逐个分类事件，
+#   不能只依赖单一自动阈值。
+# - **PSI 是告警指标，不是分类器**：两个各约 19 年的样本区间出现中度漂移并不意外。
+#   PSI 在 30 日滚动尺度上更有价值，因为市场状态变化能更快显现。
 #
-# **Next**: `14_point_in_time_validation` adds the temporal dimension
-# (bitemporal queries) on top of the structural checks shown here.
+# **下一步**：`14_point_in_time_validation` 将在这些结构检查之上加入双时态查询的时间维度。

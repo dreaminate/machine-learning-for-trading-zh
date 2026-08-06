@@ -14,47 +14,46 @@
 # ---
 
 # %% [markdown]
-# # Feature Selection and Deduplication
+# # 特征选择与去重
 #
-# **Chapter 8: Feature Engineering**
-# **Section Reference**: 8.6 — Combining Features and Controlling Search
+# **第 8 章：特征工程**
+# **对应正文**：第 8.6 节 - 组合特征并控制搜索
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
+# ## 目的
 #
-# A feature engineering pipeline produces many candidates — different lookbacks,
-# transforms, and interaction variants. This notebook demonstrates how to reduce
-# that set to a focused, production-ready collection using systematic selection
-# and deduplication.
+# 特征工程流水线会产生大量候选，包括不同 lookback、变换和交互变体。
+# 本 notebook 演示如何通过系统化选择和去重，
+# 将候选缩减为聚焦、可用于生产的特征集合。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# 1. Compute cross-sectional IC and rank features by predictive power
-# 2. Apply correlation filtering to remove redundant features
-# 3. Cluster near-duplicate features and select representatives
-# 4. Use Benjamini–Hochberg FDR to control false discovery across multiple tests
-# 5. Assess feature stability via bootstrap IC
-# 6. Compare IC-based and ML-based (LightGBM) importance rankings
+# 1. 计算横截面 IC，并按预测力排列特征
+# 2. 使用相关性过滤删除冗余特征
+# 3. 对近似重复特征聚类，并选择代表特征
+# 4. 使用 Benjamini-Hochberg FDR 控制多重检验误发现
+# 5. 通过 bootstrap IC 评估特征稳定性
+# 6. 比较基于 IC 与基于 ML（LightGBM）的重要性排名
 #
-# ## Prerequisites
+# ## 前置条件
 #
-# - Run [`03_financial_features`](../case_studies/etfs/03_financial_features.ipynb)
-#   to produce `financial.parquet`
-# - Requires `ml4t-diagnostic` and `ml4t-engineer` libraries
+# - 运行 [`03_financial_features`](../case_studies/etfs/03_financial_features.ipynb)
+#   生成 `financial.parquet`
+# - 需要 `ml4t-diagnostic` 和 `ml4t-engineer` 库
 #
-# ## References
+# ## 参考文献
 #
 # - Harvey, Liu, and Zhu (2016) — Multiple testing in factor research
 # - Meinshausen and Bühlmann (2010) — Stability selection
 #
-# **Output**: Selected feature list for downstream Chapter 9 use
+# **输出**：供第 9 章后续流程使用的已选特征列表
 
 # %% [markdown]
-# ## Setup
+# ## 设置
 
 # %%
-"""Feature Selection and Deduplication — reduce feature candidates to a focused production-ready set."""
+"""特征选择与去重：将候选缩减为聚焦、可用于生产的集合。"""
 
 import warnings
 
@@ -84,9 +83,9 @@ SEED = 42
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ## 1. Load Features from ETF Case Study
+# ## 1. 加载 ETF 案例特征
 #
-# The ETF case study produced features in `case_studies/etfs/features/`.
+# ETF 案例生成的特征位于 `case_studies/etfs/features/`。
 
 # %%
 CASE_DIR = get_case_study_dir("etfs")
@@ -101,7 +100,7 @@ if not FEATURES_PATH.exists():
 features_df = pl.read_parquet(FEATURES_PATH)
 prices_df = load_etfs()
 
-# Apply date filter
+# 应用日期过滤
 features_df = features_df.filter(pl.col("timestamp") >= pl.lit(START_DATE).str.to_date())
 prices_df = prices_df.filter(pl.col("timestamp") >= pl.lit(START_DATE).str.to_date())
 
@@ -115,7 +114,7 @@ if MAX_SYMBOLS > 0:
     features_df = features_df.filter(pl.col("symbol").is_in(top_symbols))
     prices_df = prices_df.filter(pl.col("symbol").is_in(top_symbols))
 
-# Compute forward returns on-demand
+# 按需计算前瞻收益
 labels_df = (
     prices_df.sort(["symbol", "timestamp"])
     .with_columns(
@@ -135,14 +134,14 @@ for i, col in enumerate(all_feature_cols, 1):
     print(f"  {i:2d}. {col}")
 
 # %% [markdown]
-# ## 2. Compute Information Coefficient (IC)
+# ## 2. 计算 Information Coefficient（IC）
 #
-# IC measures the Spearman rank correlation between features and forward returns.
-# We compute IC **cross-sectionally** (per date, then average). Pooled IC
-# conflates time-series drift with cross-sectional predictive power.
+# IC 衡量特征与前瞻收益之间的 Spearman 秩相关。
+# 这里按**横截面**计算 IC，即逐日计算后取平均。
+# Pooled IC 会混合时间序列漂移与横截面预测力。
 
 # %%
-# Merge features with forward returns
+# 合并特征与前瞻收益
 analysis = features_df.join(
     labels_df.select(["timestamp", "symbol", "fwd_return_1m"]),
     on=["timestamp", "symbol"],
@@ -152,15 +151,14 @@ analysis = features_df.join(
 print(f"Analysis dataset: {analysis.shape}")
 
 # %%
-# Compute cross-sectional IC per date
+# 逐日计算横截面 IC
 ic_by_date = analysis.group_by("timestamp").agg(
     [pl.corr(col, "fwd_return_1m", method="spearman").alias(col) for col in all_feature_cols]
 )
 
-# Summary statistics. The daily IC series is serially correlated (overlapping
-# information sets, slow-moving common factors). We report both the i.i.d.
-# t-stat and a Newey-West HAC t-stat from regressing the IC time series on a
-# constant. HAC is the headline used for the BH-FDR step in §5.
+# 汇总统计。日度 IC 序列存在序列相关，原因包括信息集重叠和慢变共同因子。
+# 同时报告 iid t-stat，以及将 IC 时间序列对常数回归所得的 Newey-West HAC t-stat。
+# 第 5 节 BH-FDR 使用 HAC 作为主要推断结果。
 NW_MAXLAGS = 12
 ic_results = {}
 for col in all_feature_cols:
@@ -171,8 +169,8 @@ for col in all_feature_cols:
 
     mean_ic = np.mean(daily_ics)
     std_ic = np.std(daily_ics, ddof=1)
-    # Yield NaN on both branches when std_ic == 0 so the iid and HAC outputs
-    # are internally consistent for degenerate series.
+    # 当 std_ic == 0 时，两条分支均返回 NaN，
+    # 保证退化序列的 iid 与 HAC 输出内部一致
     if std_ic > 0:
         t_stat_iid = mean_ic / (std_ic / np.sqrt(len(daily_ics)))
         nw = sm.OLS(daily_ics, np.ones(len(daily_ics))).fit(
@@ -211,7 +209,7 @@ print(f"\nFeature IC Rankings (top 15) — Newey-West with {NW_MAXLAGS} lags:")
 ic_df.head(15)
 
 # %%
-# IC bar chart
+# IC 条形图
 fig, ax = plt.subplots(figsize=(10, 8))
 ic_pd = ic_df.to_pandas().sort_values("ic_abs", ascending=True)
 colors = [COLORS["positive"] if ic > 0 else COLORS["negative"] for ic in ic_pd["ic"]]
@@ -225,11 +223,10 @@ ax.legend()
 plt.show()
 
 # %% [markdown]
-# ## 3. Correlation Filtering
+# ## 3. 相关性过滤
 #
-# Highly correlated features provide overlapping information. We compute
-# correlation on the full panel (all dates × symbols), then remove features
-# with |r| > 0.9 — keeping the one with higher IC in each redundant pair.
+# 高度相关特征提供重叠信息。先在完整面板，即全部日期 × 标的上计算相关性，
+# 再删除 |r| > 0.9 的特征；每组冗余特征保留 IC 较高者。
 
 # %%
 feature_matrix = features_df.select(all_feature_cols).drop_nulls()
@@ -239,8 +236,8 @@ print(f"Correlation matrix: {corr_np.shape[0]} × {corr_np.shape[1]} features")
 
 
 # %% [markdown]
-# ### Remove Redundant Features
-# Greedily drop the weaker member of each highly correlated pair.
+# ### 删除冗余特征
+# 对每组高度相关特征，贪心删除较弱者。
 
 
 # %%
@@ -250,7 +247,7 @@ def filter_correlated_features(
     ic_scores: dict[str, float] | None = None,
     threshold: float = 0.9,
 ) -> tuple[list[str], list[str]]:
-    """Remove highly correlated features, keeping the one with higher IC."""
+    """删除高度相关特征，并保留 IC 较高者。"""
     removed = set()
     n = len(feature_names)
 
@@ -289,23 +286,22 @@ print(f"  After:  {len(kept_after_corr)} features")
 print(f"  Removed: {removed_by_corr}")
 
 # %% [markdown]
-# ## 4. Clustering and Deduplication
+# ## 4. 聚类与去重
 #
-# Even after removing pairs above 0.9, many features remain near-duplicates.
-# Hierarchical clustering groups similar features so we can pick one
-# representative per cluster — preserving diversity across families while
-# removing redundancy within them.
+# 即使已删除相关性超过 0.9 的特征对，仍会存在大量近似重复特征。
+# 层次聚类把相似特征归为一组，每个 cluster 选择一个代表，
+# 从而在删除家族内冗余的同时保留跨家族多样性。
 #
-# **Linkage choice**: We use **average linkage** (not Ward) because Ward
-# assumes Euclidean distance. Correlation-based distances don't satisfy
-# this assumption; average and complete linkage work with any distance.
+# **Linkage 选择**：使用 **average linkage** 而不是 Ward，
+# 因为 Ward 假设欧氏距离，相关性距离不满足该假设；
+# average 和 complete linkage 可用于任意距离。
 
 # %%
-# Build correlation matrix for surviving features
+# 为保留特征构建相关矩阵
 surv_idx = [all_feature_cols.index(f) for f in kept_after_corr]
 surv_corr = corr_np[np.ix_(surv_idx, surv_idx)]
 
-# Distance = 1 - |ρ| (NaN correlations treated as uncorrelated → distance 1.0)
+# 距离 = 1 - |ρ|；NaN 相关按不相关处理，距离设为 1.0
 dist_matrix = 1 - np.abs(np.nan_to_num(surv_corr, nan=0.0))
 np.fill_diagonal(dist_matrix, 0)
 dist_matrix = (dist_matrix + dist_matrix.T) / 2
@@ -315,7 +311,7 @@ dist_condensed = squareform(dist_matrix, checks=False)
 link = linkage(dist_condensed, method="average")
 
 # %%
-# Clustered heatmap
+# 聚类热力图
 leaves = leaves_list(link)
 reordered_names = [kept_after_corr[i] for i in leaves]
 reordered_corr = surv_corr[np.ix_(leaves, leaves)]
@@ -342,13 +338,12 @@ plt.setp(ax.get_xticklabels(), rotation=60, ha="right")
 plt.show()
 
 # %% [markdown]
-# The block structure reveals which features are essentially measuring the
-# same thing. Within each block, correlations are high (>0.7), confirming
-# that one representative per cluster is sufficient. Between blocks,
-# correlations are low — genuine diversification.
+# 区块结构可以识别本质上衡量同一对象的特征。
+# 每个区块内部相关性较高（>0.7），说明每个 cluster 保留一个代表即可；
+# 区块之间相关性较低，代表真实多样化。
 
 # %%
-# Assign clusters and select representatives by highest |IC|
+# 分配 cluster，并按最高 |IC| 选择代表
 N_CLUSTERS = 5
 clusters = fcluster(link, N_CLUSTERS, criterion="maxclust")
 
@@ -368,16 +363,15 @@ for c in range(1, N_CLUSTERS + 1):
 print(f"\nRepresentatives: {representatives}")
 
 # %% [markdown]
-# ## 5. Multiple Testing Correction (BH-FDR)
+# ## 5. 多重检验校正（BH-FDR）
 #
-# With many features tested, some appear significant by chance.
-# Benjamini–Hochberg FDR controls the expected false discovery rate.
+# 测试大量特征时，部分结果会偶然显著。
+# Benjamini-Hochberg FDR 用于控制期望误发现率。
 #
-# **Inference**: the p-values fed into BH-FDR come from the **Newey-West HAC**
-# t-statistic on each feature's daily IC series (matching the table above and
-# the headline measure in `06_robustness_sensitivity.py`). The i.i.d. t-stat
-# would overstate significance because daily ICs share slow-moving common
-# factors and overlapping information sets.
+# **推断口径**：输入 BH-FDR 的 p-value 来自各特征日度 IC 序列的
+# **Newey-West HAC** t-statistic，与上表和 `06_robustness_sensitivity.py`
+# 的主要指标一致。日度 IC 共享慢变共同因子与重叠信息集，
+# 使用 iid t-stat 会夸大显著性。
 
 # %%
 from ml4t.diagnostic.evaluation.stats import benjamini_hochberg_fdr
@@ -386,10 +380,9 @@ ic_pvalues = []
 ic_feature_names = []
 for col in all_feature_cols:
     daily_ics = ic_by_date[col].drop_nulls().to_numpy()
-    # Exclude degenerate series (constant or non-finite) so they do not
-    # contribute NaN p-values, which would still inflate BH's denominator and
-    # tighten the per-rank threshold for every valid feature. Mirror the same
-    # std_ic > 0 guard the IC-ranking loop above uses.
+    # 排除常数或非有限值退化序列，避免其产生 NaN p-value；
+    # NaN 仍会扩大 BH 分母，并收紧每个有效特征的逐排名阈值。
+    # 使用与上方 IC 排名循环相同的 std_ic > 0 保护条件
     if len(daily_ics) < 20 or np.std(daily_ics, ddof=1) == 0 or not np.isfinite(daily_ics).all():
         continue
     nw = sm.OLS(daily_ics, np.ones(len(daily_ics))).fit(
@@ -419,13 +412,12 @@ if ic_pvalues:
             print(f"  - {f}")
 
 # %% [markdown]
-# ## 6. Selection Pipeline
+# ## 6. 选择流水线
 #
-# Applying the filters in sequence: correlation filtering → IC filtering →
-# top-K selection.
+# 依次应用过滤：相关性过滤 → IC 过滤 → top-K 选择。
 
 # %%
-# IC filtering
+# IC 过滤
 IC_THRESHOLD = 0.01
 kept_after_ic = [f for f in kept_after_corr if abs(ic_scores.get(f, 0)) >= IC_THRESHOLD]
 
@@ -434,7 +426,7 @@ print(f"  Before: {len(kept_after_corr)} features")
 print(f"  After:  {len(kept_after_ic)} features")
 
 # %%
-# Top-K selection
+# Top-K 选择
 TOP_K = 10
 ic_ranked = sorted(kept_after_ic, key=lambda f: abs(ic_scores.get(f, 0)), reverse=True)
 final_features = ic_ranked[:TOP_K]
@@ -444,16 +436,14 @@ for i, f in enumerate(final_features, 1):
     print(f"  {i:2d}. {f} (IC={ic_scores[f]:.4f})")
 
 # %% [markdown]
-# ## 7. Stability Selection via Bootstrap IC
+# ## 7. 通过 Bootstrap IC 进行稳定性选择
 #
-# Stability selection tests whether features remain important across bootstrap
-# samples. Features that rank highly in >80% of samples are considered stable.
+# 稳定性选择检验特征是否在不同 bootstrap 样本中保持重要。
+# 在超过 80% 样本中排名较高的特征视为稳定。
 #
-# > **Caveat**: The bootstrap below samples individual rows (date × symbol),
-# > pooling across dates. A more rigorous approach bootstraps by *date*
-# > (block bootstrap), preserving cross-sectional structure. The pooled
-# > version here is a quick filter; production systems should use
-# > time-aware resampling.
+# > **注意**：下方 bootstrap 对单行（date × symbol）抽样，并跨日期 pooled。
+# > 更严格的方法应按*日期*执行 block bootstrap，以保留横截面结构。
+# > 此处 pooled 版本只作快速过滤；生产系统应使用时间感知重采样。
 
 
 # %%
@@ -464,9 +454,9 @@ def bootstrap_ic(
     n_bootstrap: int = 50,
     sample_frac: float = 0.8,
 ) -> pl.DataFrame:
-    """Compute IC across bootstrap samples to assess stability.
+    """在 bootstrap 样本上计算 IC，以评估稳定性。
 
-    Uses the global numpy seed set in the preamble via ``set_global_seeds(SEED)``.
+    使用开头通过 ``set_global_seeds(SEED)`` 设置的全局 numpy seed。
     """
     n_samples = len(df)
     sample_size = int(n_samples * sample_frac)
@@ -535,11 +525,10 @@ plt.xticks(rotation=45, ha="right")
 plt.show()
 
 # %% [markdown]
-# ## 8. ML-Based Feature Importance
+# ## 8. 基于 ML 的特征重要性
 #
-# Beyond IC ranking, ML models identify features with non-linear predictive
-# power. We fit a quick LightGBM model and compare its feature importance
-# with the IC rankings above.
+# 除 IC 排名外，ML 模型还可识别具有非线性预测力的特征。
+# 这里快速拟合 LightGBM，并将其特征重要性与上述 IC 排名比较。
 
 # %%
 from ml4t.diagnostic.metrics import analyze_ml_importance
@@ -570,17 +559,16 @@ if len(X) > 100:
     print(f"\n{importance_result['interpretation']}")
 
 # %% [markdown]
-# **Interpretation**: MDI (Mean Decrease in Impurity) measures how much each
-# feature reduces prediction error in the tree ensemble. PFI (Permutation
-# Feature Importance) measures how much shuffling a feature degrades
-# predictions. Features ranking high in both IC and ML importance are the
-# strongest candidates for production.
+# **结果解读**：MDI（Mean Decrease in Impurity）衡量各特征在树集成中
+# 降低预测误差的程度。PFI（Permutation Feature Importance）衡量
+# 打乱某特征后预测退化的程度。同时在 IC 和 ML importance 中排名较高的特征，
+# 是最有力的生产候选。
 
 # %% [markdown]
-# ## 9. Post-Selection Verification
+# ## 9. 选择后验证
 
 # %%
-# Verify low inter-correlation among selected features
+# 验证已选特征之间相关性较低
 selected_matrix = features_df.select(final_features).drop_nulls()
 corr_after = selected_matrix.corr().to_numpy()
 
@@ -608,7 +596,7 @@ max_corr = np.abs(corr_after).max()
 print(f"Max remaining correlation: {max_corr:.3f}")
 
 # %% [markdown]
-# ## 10. Selection Summary and Output
+# ## 10. 选择摘要与输出
 
 # %%
 print("=" * 60)
@@ -632,7 +620,7 @@ for i, f in enumerate(final_features, 1):
 print("=" * 60)
 
 # %%
-# Save selected features for Chapter 9
+# 保存已选特征，供第 9 章使用
 OUTPUT_DIR = get_output_dir(8, "feature_selection")
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -649,24 +637,17 @@ print(f"  - selected_features.parquet: {len(final_features)} features")
 print(f"  - features_selected.parquet: {filtered_features.shape}")
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# 1. **Cross-sectional IC** is the correct method for factor evaluation —
-#    pooled IC conflates time-series drift with predictive power
-# 2. **Correlation filtering** (|r| > 0.9) removes obvious redundancy;
-#    **clustering** catches subtler near-duplicates within feature families
-# 3. **Use average or complete linkage** (not Ward) for correlation distances —
-#    Ward assumes Euclidean geometry
-# 4. **BH-FDR with HAC-adjusted p-values** controls false discovery when
-#    screening many candidates. The p-values fed into BH-FDR come from the
-#    Newey-West t-statistic on each feature's daily IC series, not the
-#    i.i.d. t-stat, because daily ICs are serially correlated. Without
-#    multiple-testing correction, ~5% of null features appear significant
-#    at the 5% level by chance alone
-# 5. **Bootstrap stability** separates features with robust IC from those
-#    that depend on a few outlier periods
-# 6. Features ranking high in both IC and ML importance are the strongest
-#    production candidates
+# 1. **横截面 IC** 是正确的因子评估方法；pooled IC 会混合时间序列漂移与预测力
+# 2. **相关性过滤**（|r| > 0.9）删除明显冗余；**聚类**识别特征家族内更隐蔽的近似重复
+# 3. 相关性距离应使用 **average 或 complete linkage**，而不是 Ward；
+#    Ward 假设欧氏几何
+# 4. 筛选大量候选时，使用**带 HAC 调整 p-value 的 BH-FDR**控制误发现。
+#    输入 BH-FDR 的 p-value 来自各特征日度 IC 序列的 Newey-West t-statistic，
+#    而不是 iid t-stat，因为日度 IC 存在序列相关。若不做多重检验校正，
+#    约 5% 的零假设特征会仅凭偶然性在 5% 水平显著
+# 5. **Bootstrap 稳定性**区分 IC 稳健的特征与依赖少数异常时期的特征
+# 6. 同时在 IC 与 ML importance 中排名较高的特征，是最有力的生产候选
 #
-# **Next**: `06_robustness_sensitivity` — parameter sensitivity and
-# regime-conditional analysis
+# **下一步**：`06_robustness_sensitivity` - 参数敏感性与按 regime 条件分析

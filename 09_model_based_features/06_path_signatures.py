@@ -14,33 +14,32 @@
 # ---
 
 # %% [markdown]
-# # Path Signatures for Time Series Feature Engineering
+# # 用路径签名构造时间序列特征
 #
-# **Docker image**: `ml4t-py312`
+# **Docker 镜像**：`ml4t-py312`
 #
-# > **Docker required**: This notebook uses `esig`, which is an x86-only package
-# > not included in the default environment. Run with:
+# > **需要 Docker**：本 notebook 使用仅支持 x86、且未包含在默认环境中的 `esig`。
+# > 运行命令如下：
 # > ```bash
 # > docker compose --profile py312 run --rm py312 python 09_model_based_features/06_path_signatures.py
 # > ```
 #
-# Path signatures provide a mathematical framework for capturing sequential information
-# in time series. Unlike lagged features that compress history into fixed windows, signatures
-# encode the complete path dynamics — direction changes, reversals, and higher-order patterns.
+# 路径签名为提取时间序列中的顺序信息提供了一套数学框架。滞后特征会把历史压缩到
+# 固定窗口内，而路径签名编码完整的路径动态，包括方向变化、反转和高阶模式。
 #
-# **Learning Objectives**:
-# - Understand path signatures as feature extraction for ordered data
-# - Compute signatures using the esig library with time augmentation
-# - Apply depth truncation and log-signatures for dimensionality control
-# - Compare signature features against traditional lag features for predictability
+# **学习目标**：
+# - 理解路径签名如何从有序数据中提取特征
+# - 使用 esig 库和时间增广计算路径签名
+# - 通过深度截断和对数签名控制维度
+# - 比较路径签名与传统滞后特征的预测能力
 #
-# **Book Reference**: Chapter 9, Section 9.2 (Signal Transforms and Spectral Features)
+# **教材对应章节**：第 9 章第 9.2 节（信号变换与频谱特征）
 #
-# **Prerequisites**: `04_kalman_filter` and `05_spectral_features` for other
-# signal transform approaches.
+# **前置内容**：`04_kalman_filter` 与 `05_spectral_features` 中介绍的其他信号
+# 变换方法。
 
 # %%
-"""Path Signatures for Time Series Feature Engineering — extract sequential features using signature transforms."""
+"""用路径签名构造时间序列特征：通过签名变换提取顺序信息。"""
 
 import importlib
 import warnings
@@ -58,7 +57,7 @@ from data import load_etfs
 from utils.reproducibility import set_global_seeds
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产环境默认值；CI 通过 Papermill 注入覆盖参数
 WINDOW_SIZE = 20
 FORECAST_HORIZON = 5
 SIGNATURE_DEPTH = 3
@@ -68,8 +67,7 @@ SEED = 42
 set_global_seeds(SEED)
 
 # %%
-# `esig` ships only in the py312 image (x86 only); fail loud if we're
-# running outside it.
+# `esig` 只包含在 py312 镜像中，且仅支持 x86；若运行环境不符，则明确报错
 try:
     esig = importlib.import_module("esig")
 except ImportError as exc:
@@ -81,102 +79,92 @@ except ImportError as exc:
     ) from exc
 
 # %% [markdown]
-# ## What Are Path Signatures?
+# ## 什么是路径签名？
 #
-# A **path signature** is a mathematical object that summarizes a continuous path's shape.
-# For a $d$-dimensional path $X: [0,T] \rightarrow \mathbb{R}^d$, the signature collects
-# all iterated integrals up to a given depth:
+# **路径签名**是概括连续路径形态的数学对象。对于 $d$ 维路径
+# $X: [0,T] \rightarrow \mathbb{R}^d$，路径签名收集不超过给定深度的全部迭代积分：
 #
 # $$S(X)^{i_1, \ldots, i_k} = \int_{0 < t_1 < \cdots < t_k < T} dX_{t_1}^{i_1} \cdots dX_{t_k}^{i_k}$$
 #
-# At **depth 1**, the signature records the total displacement along each coordinate —
-# equivalent to net return. At **depth 2**, cross-terms appear: $S^{1,2}$ captures the
-# "area" swept between dimensions 1 and 2, encoding whether dimension 1 moved before or
-# after dimension 2 (lead-lag structure). Higher depths capture progressively finer
-# path geometry.
+# 在**深度 1**，签名记录各坐标方向上的总位移，相当于净收益。在**深度 2**，签名中
+# 出现交叉项：$S^{1,2}$ 刻画维度 1 与维度 2 之间扫过的“面积”，用于编码维度 1
+# 先于还是滞后于维度 2 变化，即领先—滞后结构。深度越高，刻画的路径几何越细致。
 #
-# **Key properties for feature engineering**:
-# - **Reparameterization invariance**: Signatures capture *what* happened, not *when* — the
-#   same price trajectory traversed quickly or slowly yields identical features.
-# - **Universality**: Different paths produce different signatures (the signature separates paths).
-# - **Truncation**: The full signature is infinite-dimensional. In practice, truncation at depth
-#   $K$ (typically 2–4) retains the most informative terms.
+# **用于特征工程时的重要性质**：
+# - **重参数化不变性**：签名刻画的是发生了*什么*，而非发生的*速度*；同一价格轨迹
+#   无论走得快慢，都会产生相同特征。
+# - **普适性**：不同路径产生不同签名，即签名能够区分路径。
+# - **可截断性**：完整签名是无限维的。实际应用通常在深度 $K$ 截断，一般取 2-4，
+#   以保留信息量较高的项。
 #
-# For finance: a price path rising from 100 to 110 then falling to 105 has a different
-# signature than one that falls then rises, even if both end at 105.
+# 在金融场景中，价格先从 100 上涨至 110、再回落至 105 的路径，与先跌后涨并最终
+# 收于 105 的路径具有不同签名。
 
 # %% [markdown]
-# ### Truncation Depth and Feature Interpretation
+# ### 截断深度与特征解释
 #
-# Each truncation depth adds a new "layer" of path structure:
+# 每增加一层截断深度，就会引入一层新的路径结构：
 #
-# | Depth | Terms | Interpretation | Example (price + volume path) |
-# |-------|-------|---------------|-------------------------------|
-# | 1 | $d$ | Total displacement (net changes) | Net return, net volume change |
-# | 2 | $d + d^2$ | Pairwise interactions (lead-lag, area) | Did volume lead or lag the price move? |
-# | 3 | $d + d^2 + d^3$ | Third-order interactions | Acceleration patterns, reversal sequences |
+# | 深度 | 项数 | 含义 | 示例（价格与成交量路径） |
+# |------|------|------|--------------------------|
+# | 1 | $d$ | 总位移，即净变化 | 净收益、成交量净变化 |
+# | 2 | $d + d^2$ | 两两交互，包括领先—滞后与面积 | 成交量领先还是滞后于价格变化？ |
+# | 3 | $d + d^2 + d^3$ | 三阶交互 | 加速模式、反转序列 |
 #
-# **Log-signatures** provide a more compact alternative. The log-signature lives in the
-# free Lie algebra and removes algebraic redundancies present in the full signature.
-# For a $d$-dimensional path at depth $K$, the log-signature has dimension
-# $\sum_{k=1}^{K} \frac{1}{k} \sum_{j|k} \mu(k/j) \, d^j$ (Möbius function),
-# which is substantially smaller than the full signature's $\sum_{k=1}^{K} d^k$ terms.
-# In practice, log-signatures are preferred for regression tasks: more compact, less
-# redundant, and equally expressive.
+# **对数签名**是一种更紧凑的表示。对数签名位于自由 Lie 代数中，消除了完整签名中的
+# 代数冗余。对于深度为 $K$ 的 $d$ 维路径，对数签名的维数为
+# $\sum_{k=1}^{K} \frac{1}{k} \sum_{j|k} \mu(k/j) \, d^j$（Möbius 函数），
+# 明显小于完整签名的 $\sum_{k=1}^{K} d^k$ 项。回归任务通常优先采用对数签名，
+# 因为它更紧凑、冗余更少，同时保留相同的表达能力。
 
 # %% [markdown]
-# ### Time Augmentation
+# ### 时间增广
 #
-# For financial data, **time-augmented paths** are essential. Without time as an explicit
-# coordinate, a path that rises from 100 to 110 and one that falls from 100 to 90 differ
-# only in sign — but a path rising then falling (ending at 100) and one falling then rising
-# (also ending at 100) produce *identical* depth-1 signatures. Adding a monotonically
-# increasing time coordinate $t \in [0, 1]$ breaks this ambiguity: the depth-2 cross-term
-# between time and price captures whether the path rose early or late.
+# 对金融数据而言，**时间增广路径**十分重要。如果不把时间作为显式坐标，从 100
+# 上涨至 110 与从 100 下跌至 90 的路径只有符号不同；而先涨后跌并收于 100 的路径，
+# 与先跌后涨并收于 100 的路径，会产生*完全相同*的深度 1 签名。加入单调递增的时间
+# 坐标 $t \in [0, 1]$ 后，深度 2 的时间—价格交叉项能够区分上涨发生在窗口早期还是晚期。
 #
-# The augmented path takes the form $(t, \text{price}_t, \text{volume}_t, \ldots)$. For a
-# 5-day window on an ETF with price rising then falling, the depth-1 signature captures
-# net return $\approx 0$; the depth-2 cross-term between time and price captures whether
-# the peak occurred early or late in the window — information invisible to standard lag
-# features. The depth-2 cross-term between price and volume captures whether volume led or
-# lagged the reversal.
+# 增广路径写作 $(t, \text{price}_t, \text{volume}_t, \ldots)$。以一个先涨后跌的 ETF
+# 5 日窗口为例，深度 1 签名只能反映净收益约为 0；深度 2 的时间—价格交叉项还能
+# 判断峰值出现在窗口早期还是晚期，这是标准滞后特征无法表达的信息。价格—成交量的
+# 深度 2 交叉项则可反映成交量领先还是滞后于价格反转。
 
 # %% [markdown]
-# ## Load Data
+# ## 加载数据
 
 # %%
-# Load ETF universe (filtered to major index ETFs for demonstration)
+# 加载 ETF 标的池；演示中仅保留主要指数 ETF
 symbols = ["SPY", "QQQ", "IWM", "EFA"]
 df = load_etfs(symbols=symbols)
 df = df.sort(["symbol", "timestamp"])
 
-# Check date range
+# 检查日期范围
 print(f"Assets: {df['symbol'].unique().to_list()}")
 print(f"Date range: {df['timestamp'].min()} to {df['timestamp'].max()}")
 print(f"Total rows: {len(df):,}")
 
 # %% [markdown]
-# ## Prepare Price Paths
+# ## 构造价格路径
 #
-# For signatures, we need to convert discrete price series into paths.
-# We'll use overlapping windows to create many training examples.
+# 计算签名前，需要将离散价格序列转换为路径。这里使用重叠窗口构造训练样本。
 
 # %%
-# WINDOW_SIZE, FORECAST_HORIZON, SIGNATURE_DEPTH set in parameters cell
+# WINDOW_SIZE、FORECAST_HORIZON 与 SIGNATURE_DEPTH 在参数单元中设置
 
 
 def create_paths_and_targets(
     symbol_df: pl.DataFrame, window_size: int = 20, horizon: int = 5
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    Create overlapping windows for signature computation.
+    构造用于计算路径签名的重叠窗口。
 
-    Returns:
-        paths: Array of shape (n_windows, window_size, n_features)
-        targets: Forward returns
-        dates: End dates for each window
+    返回：
+        paths：形状为 (n_windows, window_size, n_features) 的数组
+        targets：未来收益率
+        dates：各窗口的结束日期
     """
-    # Compute returns and normalize prices
+    # 计算收益率并标准化价格
     symbol_df = symbol_df.sort("timestamp")
     symbol_df = symbol_df.with_columns(
         ret=pl.col("close").pct_change(),
@@ -184,47 +172,47 @@ def create_paths_and_targets(
         norm_vol=(pl.col("volume") - pl.col("volume").mean()) / pl.col("volume").std(),
     ).drop_nulls()
 
-    # Compute forward returns for targets
+    # 计算作为目标值的未来收益率
     symbol_df = symbol_df.with_columns(
         fwd_ret=pl.col("close").pct_change(horizon).shift(-horizon),
     )
 
-    # Convert to numpy for windowing
+    # 转换为 NumPy 数组，以便切分窗口
     timestamps = symbol_df["timestamp"].to_numpy()
     closes = symbol_df["close"].to_numpy()
     returns = symbol_df["ret"].to_numpy()
     fwd_returns = symbol_df["fwd_ret"].to_numpy()
 
-    # Create overlapping windows
+    # 构造重叠窗口
     n = len(symbol_df)
     n_windows = n - window_size - horizon + 1
 
     if n_windows <= 0:
         return np.array([]), np.array([]), np.array([])
 
-    # Each path has (time, price, return) - 3D path for richer signatures
+    # 每条路径包含时间、价格和收益率，构成信息更丰富的三维路径
     paths = []
     targets = []
     dates = []
 
     for i in range(n_windows):
-        # Normalize time to [0, 1]
+        # 将时间标准化至 [0, 1]
         t = np.linspace(0, 1, window_size).reshape(-1, 1)
 
-        # Normalize price within window (start at 0)
+        # 在窗口内标准化价格，使起点为 0
         window_closes = closes[i : i + window_size]
         norm_price = (window_closes - window_closes[0]) / window_closes[0]
         norm_price = norm_price.reshape(-1, 1)
 
-        # Cumulative returns
+        # 累积收益率
         window_rets = returns[i : i + window_size]
         cum_ret = np.cumsum(window_rets).reshape(-1, 1)
 
-        # Combine into path: (time, price, cumulative return)
+        # 合并为路径：时间、价格、累积收益率
         path = np.hstack([t, norm_price, cum_ret])
         paths.append(path)
 
-        # Target: forward return at window end
+        # 目标值：窗口结束时点对应的未来收益率
         target_idx = i + window_size - 1
         targets.append(fwd_returns[target_idx])
         dates.append(timestamps[target_idx])
@@ -233,34 +221,34 @@ def create_paths_and_targets(
     targets = np.array(targets)
     dates = np.array(dates)
 
-    # Remove NaN targets
+    # 移除目标值为 NaN 的样本
     valid_mask = ~np.isnan(targets)
     return paths[valid_mask], targets[valid_mask], dates[valid_mask]
 
 
-# Create paths for SPY
+# 为 SPY 构造路径
 spy = df.filter(pl.col("symbol") == "SPY")
 paths, targets, dates = create_paths_and_targets(spy, WINDOW_SIZE, FORECAST_HORIZON)
 print(f"Created {len(paths)} paths of shape {paths.shape[1:]}")
 print(f"Target stats: mean={targets.mean():.4f}, std={targets.std():.4f}")
 
 # %% [markdown]
-# ## Compute Path Signatures
+# ## 计算路径签名
 #
-# The `esig` library computes signatures efficiently. We use:
-# - **Depth 3**: Captures up to third-order interactions between path components
-# - **Log signature**: A more compact representation that avoids redundancy
+# `esig` 可以高效计算路径签名。这里采用：
+# - **深度 3**：捕捉路径分量之间最高三阶的交互
+# - **对数签名**：减少冗余的紧凑表示
 
 
 # %%
 def compute_signatures(paths: np.ndarray, depth: int = 3) -> np.ndarray:
-    """Compute path signatures for a batch of paths."""
+    """批量计算路径签名。"""
     n_paths = len(paths)
     signatures = []
 
     for i in range(n_paths):
         path = paths[i]
-        # esig expects paths as 2D arrays (n_points, n_dims)
+        # esig 要求路径为形状 (n_points, n_dims) 的二维数组
         sig = esig.stream2sig(path, depth)
         signatures.append(sig)
 
@@ -269,7 +257,7 @@ def compute_signatures(paths: np.ndarray, depth: int = 3) -> np.ndarray:
 
 # %%
 def compute_logsignatures(paths: np.ndarray, depth: int = 3) -> np.ndarray:
-    """Compute log signatures (more compact) for a batch of paths."""
+    """批量计算更紧凑的对数签名。"""
     n_paths = len(paths)
     logsigs = []
 
@@ -281,7 +269,7 @@ def compute_logsignatures(paths: np.ndarray, depth: int = 3) -> np.ndarray:
     return np.array(logsigs)
 
 
-# Compute both signature types
+# 计算两种签名
 signatures = compute_signatures(paths, SIGNATURE_DEPTH)
 logsignatures = compute_logsignatures(paths, SIGNATURE_DEPTH)
 
@@ -289,72 +277,69 @@ print(f"Signature dimension (depth {SIGNATURE_DEPTH}): {signatures.shape[1]}")
 print(f"Log-signature dimension (depth {SIGNATURE_DEPTH}): {logsignatures.shape[1]}")
 
 # %% [markdown]
-# ### Computational Complexity
+# ### 计算复杂度
 #
-# The signature dimension grows exponentially with depth: for a $d$-dimensional path
-# truncated at depth $K$, the full signature has $\sum_{k=1}^{K} d^k$ terms. Our
-# 3-dimensional path (time, price, cumulative return) at depth 3 produces
-# $3 + 9 + 27 = 39$ features. A 5-dimensional path (e.g., multi-asset) at depth 3
-# would produce $5 + 25 + 125 = 155$ features per window.
+# 签名维数随深度指数增长。对于在深度 $K$ 截断的 $d$ 维路径，完整签名包含
+# $\sum_{k=1}^{K} d^k$ 项。本例由时间、价格和累积收益率构成的三维路径，在深度 3
+# 产生 $3 + 9 + 27 = 39$ 个特征。五维路径（例如多资产路径）在深度 3 时，每个窗口
+# 会产生 $5 + 25 + 125 = 155$ 个特征。
 #
-# Log-signatures are substantially more compact: the same 3D path at depth 3 yields
-# only 14 log-signature terms (vs. 39 full signature terms). This compactness makes
-# log-signatures the pragmatic default for production use.
+# 对数签名明显更紧凑：同一三维路径在深度 3 仅产生 14 个对数签名项，而完整签名有
+# 39 项。因此，生产环境通常将对数签名作为默认选择。
 #
-# **Practical guideline**: Truncation at depth 2 is sufficient for most daily-frequency
-# applications. Depth 3 adds marginal value for intraday data where third-order
-# interactions (acceleration patterns) carry signal. Depth 4+ rarely justifies the
-# exponential feature growth and overfitting risk.
+# **实践建议**：多数日频应用截断至深度 2 已经足够。对于三阶交互（如加速模式）可能
+# 含有信号的日内数据，深度 3 才可能提供额外价值。深度 4 及以上通常难以抵消特征数量
+# 指数增长与过拟合风险。
 
 # %% [markdown]
-# ## Baseline: Traditional Lag Features
+# ## 基准：传统滞后特征
 #
-# For comparison, we create standard technical features from the same windows.
+# 为便于比较，从相同窗口构造标准技术特征。
 
 
 # %%
 def create_lag_features(paths: np.ndarray) -> np.ndarray:
     """
-    Create traditional lag-based features from price windows.
+    从价格窗口中构造传统滞后特征。
 
-    Features:
-    - Window return
-    - Volatility (std of returns)
-    - First-half vs second-half momentum
-    - Min/max relative to end
-    - Skewness proxy
+    特征包括：
+    - 窗口收益率
+    - 波动率，即收益率标准差
+    - 前半段与后半段的动量差异
+    - 相对于窗口终点的最小值与最大值
+    - 偏度代理指标
     """
     n_paths = len(paths)
     features = []
 
     for i in range(n_paths):
         path = paths[i]
-        price = path[:, 1]  # Normalized price column
-        cum_ret = path[:, 2]  # Cumulative return column
+        price = path[:, 1]  # 标准化价格列
+        cum_ret = path[:, 2]  # 累积收益率列
 
-        # Total window return
+        # 窗口总收益率
         total_ret = price[-1] - price[0]
 
-        # Volatility (std of increments)
+        # 波动率，即增量的标准差
         increments = np.diff(price)
         vol = np.std(increments)
 
-        # Momentum: second half vs first half
+        # 动量：后半段相对于前半段
         mid = len(price) // 2
         first_half_ret = price[mid] - price[0]
         second_half_ret = price[-1] - price[mid]
         momentum = second_half_ret - first_half_ret
 
-        # Drawdown and runup
+        # 回撤与上涨幅度
         max_price = np.max(price)
         min_price = np.min(price)
         max_relative = max_price - price[-1]
         min_relative = price[-1] - min_price
 
-        # Skewness proxy (mean - median)
+        # 偏度代理指标：均值减中位数
         skew_proxy = np.mean(price) - np.median(price)
 
-        # Path roughness (sum of absolute increments)
+        # 路径粗糙度：增量绝对值之和
         roughness = np.sum(np.abs(increments))
 
         feat = [
@@ -375,20 +360,19 @@ lag_features = create_lag_features(paths)
 print(f"Lag features dimension: {lag_features.shape[1]}")
 
 # %% [markdown]
-# ## Predictive Comparison: Signatures vs Lags
+# ## 预测能力比较：路径签名与滞后特征
 #
-# We compare three feature sets for predicting 5-day forward returns using
-# a simple GBM as a test harness. This is **feature evaluation, not model
-# building** — we use a single learner to measure relative feature
-# informativeness. Model selection and tuning are covered in Chapter 12.
+# 使用一个简单 GBM 作为统一测试框架，比较三组特征对未来 5 日收益率的预测能力。
+# 这里评估的是**特征，而非模型构建**：所有特征使用同一学习器，以比较相对信息量。
+# 模型选择与调参见第 12 章。
 #
-# Feature sets:
-# 1. Traditional lag features
-# 2. Path signatures
-# 3. Combined (signatures + lags)
+# 特征组如下：
+# 1. 传统滞后特征
+# 2. 路径签名
+# 3. 组合特征，即路径签名加滞后特征
 
 # %%
-# Split data temporally (avoid look-ahead)
+# 按时间顺序切分数据，避免前视偏差
 train_size = int(0.7 * len(paths))
 val_size = int(0.15 * len(paths))
 
@@ -404,7 +388,7 @@ y_train = targets[:train_size]
 y_val = targets[train_size : train_size + val_size]
 y_test = targets[train_size + val_size :]
 
-# Combined features
+# 组合特征
 X_comb_train = np.hstack([X_lag_train, X_sig_train])
 X_comb_val = np.hstack([X_lag_val, X_sig_val])
 X_comb_test = np.hstack([X_lag_test, X_sig_test])
@@ -412,12 +396,12 @@ X_comb_test = np.hstack([X_lag_test, X_sig_test])
 print(f"Train: {len(y_train)}, Val: {len(y_val)}, Test: {len(y_test)}")
 
 # %%
-# Train models
+# 训练模型
 models = {}
 
 
 def train_and_evaluate(X_train, X_val, X_test, y_train, y_val, y_test, name):
-    """Train GradientBoosting and return metrics."""
+    """训练 GradientBoosting 模型并返回评估指标。"""
     model = GradientBoostingRegressor(
         n_estimators=100, max_depth=3, learning_rate=0.1, random_state=42
     )
@@ -427,7 +411,7 @@ def train_and_evaluate(X_train, X_val, X_test, y_train, y_val, y_test, name):
     val_r2 = r2_score(y_val, model.predict(X_val))
     test_r2 = r2_score(y_test, model.predict(X_test))
 
-    # Information coefficient (rank correlation)
+    # 信息系数，即秩相关系数
     test_pred = model.predict(X_test)
     ic = pooled_ic(y_test, test_pred)
 
@@ -447,7 +431,7 @@ results = {
 }
 
 # %% [markdown]
-# ## Results Comparison
+# ## 结果比较
 
 # %%
 print("=" * 60)
@@ -462,22 +446,19 @@ for name, res in results.items():
 print("-" * 60)
 
 # %% [markdown]
-# **Interpretation**:
+# **结果解释**：
 #
-# Out-of-sample $R^2$ is near zero for every feature set (lag features: $-0.010$,
-# log-signatures: $-0.016$, combined: $+0.015$), which is typical for daily
-# return prediction. Rank correlation is more informative on this single-split
-# evaluation: combined features achieve a test IC of $0.136$, versus $0.093$
-# for lag features alone and $0.091$ for log-signatures alone. Signatures and
-# lag features are therefore complementary on this dataset; the notebook does
-# not evaluate turnover, capacity, or transaction costs, so it does not
-# establish tradeability of the IC gap.
+# 各特征组的样本外 $R^2$ 均接近零（滞后特征为 $-0.010$，对数签名为 $-0.016$，
+# 组合特征为 $+0.015$），这在日频收益率预测中较为常见。在本次单一切分评估中，
+# 秩相关更具参考价值：组合特征的测试 IC 为 $0.136$，单独使用滞后特征和对数签名时
+# 分别为 $0.093$ 与 $0.091$。因此，在该数据集上，两类特征具有互补性。本 notebook
+# 未评估换手率、容量或交易成本，不能据此认定该 IC 差异具有可交易性。
 
 # %% [markdown]
-# ## Visualize Signature Feature Importance
+# ## 路径签名特征重要性可视化
 
 # %%
-# Feature importance for combined model
+# 组合模型的特征重要性
 combined_model = results["Combined"]["model"]
 n_lag = lag_features.shape[1]
 n_sig = logsignatures.shape[1]
@@ -488,13 +469,13 @@ sig_imp = importances[n_lag:].sum()
 
 fig, axes = plt.subplots(1, 2, figsize=(12, 4))
 
-# Importance by category
+# 按特征类别汇总重要性
 ax = axes[0]
 ax.bar(["Lag Features", "Signatures"], [lag_imp, sig_imp], color=["steelblue", "darkorange"])
 ax.set_ylabel("Total Feature Importance")
 ax.set_title("Feature Category Importance in Combined Model")
 
-# Top individual features
+# 重要性最高的单项特征
 ax = axes[1]
 feature_names = [f"Lag_{i}" for i in range(n_lag)] + [f"Sig_{i}" for i in range(n_sig)]
 top_k = 15
@@ -512,9 +493,9 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# ## Multi-Asset Signature Analysis
+# ## 多资产路径签名分析
 #
-# Signatures can capture cross-asset dynamics by computing signatures on multi-asset paths.
+# 对多资产路径计算签名，可以刻画跨资产动态。
 
 
 # %%
@@ -522,12 +503,12 @@ def create_multi_asset_paths(
     df: pl.DataFrame, symbols: list[str], window_size: int = 20
 ) -> tuple[np.ndarray, list]:
     """
-    Create paths where each path has multiple asset returns as dimensions.
+    构造以多项资产收益率为不同维度的路径。
     """
-    # Pivot to wide format
+    # 转换为宽表
     wide = df.pivot(on="symbol", index="timestamp", values="close").sort("timestamp").drop_nulls()
 
-    # Compute returns
+    # 计算收益率
     for sym in symbols:
         wide = wide.with_columns(
             ((pl.col(sym) - pl.col(sym).shift(1)) / pl.col(sym).shift(1)).alias(f"{sym}_ret")
@@ -535,7 +516,7 @@ def create_multi_asset_paths(
 
     wide = wide.drop_nulls()
 
-    # Create windows
+    # 构造窗口
     n = len(wide)
     n_windows = n - window_size
 
@@ -550,16 +531,16 @@ def create_multi_asset_paths(
     for i in range(n_windows):
         window = wide[i : i + window_size]
 
-        # Time augmentation
+        # 时间增广
         t = np.linspace(0, 1, window_size).reshape(-1, 1)
 
-        # Cumulative returns for each asset
+        # 各资产的累积收益率
         asset_paths = []
         for col in ret_cols:
             cum_ret = window[col].cum_sum().to_numpy().reshape(-1, 1)
             asset_paths.append(cum_ret)
 
-        # Combine: (time, asset1_cumret, asset2_cumret, ...)
+        # 合并为：时间、资产 1 累积收益率、资产 2 累积收益率等
         path = np.hstack([t] + asset_paths)
         paths.append(path)
         end_dates.append(window["timestamp"][-1])
@@ -567,53 +548,49 @@ def create_multi_asset_paths(
     return np.array(paths), end_dates
 
 
-# Create multi-asset paths
+# 构造多资产路径
 multi_paths, multi_dates = create_multi_asset_paths(df, symbols, WINDOW_SIZE)
 if len(multi_paths) > 0:
     print(f"Multi-asset paths: {len(multi_paths)} windows, dimension {multi_paths.shape[2]}")
 
-    # Compute signatures
-    multi_sigs = compute_logsignatures(multi_paths, depth=2)  # Lower depth due to higher dim
+    # 计算签名
+    multi_sigs = compute_logsignatures(multi_paths, depth=2)  # 维度较高，因此降低深度
     print(f"Multi-asset log-signature dimension: {multi_sigs.shape[1]}")
 else:
     print("Insufficient data for multi-asset paths")
 
 # %% [markdown]
-# ## When to Use Signatures
+# ## 路径签名的适用场景
 #
-# **Signatures improve over baseline lag features when path shape genuinely matters**:
-# intraday microstructure (execution timing, order flow patterns), options expiration
-# dynamics (gamma hedging creates distinctive intraday paths), and momentum decay
-# patterns (distinguishing gradual trends from sharp reversals).
+# **当路径形态确实影响结果时，路径签名可能优于基础滞后特征**。典型场景包括日内微观
+# 结构（执行时点、订单流模式）、期权到期动态（Gamma 对冲会形成独特的日内路径），
+# 以及动量衰减模式（区分缓慢趋势与快速反转）。
 #
-# **For daily equity data with trend-following objectives, the marginal gain over
-# well-constructed lag features is often modest.** Test signatures when simpler features
-# plateau and when execution timing depends on path characteristics.
+# **对于以趋势跟踪为目标的股票日频数据，相比设计合理的滞后特征，路径签名的边际增益
+# 往往有限。** 当简单特征的效果已接近上限，且执行时点依赖路径特征时，再测试路径签名。
 #
-# **Signatures excel when**:
-# - Path shape matters more than specific values (pattern recognition)
-# - You need features invariant to speed of execution (reparameterization invariance)
-# - Higher-order interactions between path components are informative
-# - You're building features for ML models (tree-based, neural networks)
+# **路径签名更适合以下情况**：
+# - 路径形态比具体取值更重要，例如模式识别
+# - 特征需要对路径演化速度保持不变，即满足重参数化不变性
+# - 路径分量之间的高阶交互含有信息
+# - 为树模型、神经网络等机器学习模型构造特征
 #
-# **Signatures may not help when**:
-# - The signal is purely in levels/returns (simple momentum)
-# - Computational budget is very tight (cost is $O(n \times d^K)$ per window)
-# - Interpretability is paramount (individual signature terms are abstract)
+# **路径签名可能帮助不大的情况**：
+# - 信号只存在于水平值或收益率中，例如简单动量
+# - 计算预算非常有限，每个窗口的成本为 $O(n \times d^K)$
+# - 高度重视可解释性，因为单个签名项较为抽象
 #
-# **Multi-asset signatures** capture lead-lag dynamics across instruments — for example,
-# whether tech momentum (QQQ) consistently leads broad-market moves (SPY). This
-# cross-asset application connects to the panel features in §9.6.
+# **多资产签名**用于刻画不同工具之间的领先—滞后动态，例如科技股动量（QQQ）是否
+# 持续领先于广泛市场（SPY）。这一跨资产应用与第 9.6 节的面板特征相衔接。
 #
-# **Rolling computation** over trailing windows maintains causality: at time $t$, compute
-# the signature over $[t - W, t]$ only. Typical windows range from 5 to 60 days.
+# 在后向窗口内进行**滚动计算**可以维持因果性：时点 $t$ 只使用 $[t-W,t]$ 区间计算
+# 签名。常用窗口长度为 5-60 日。
 #
-# **Practical tip**: Start with depth-2 log-signatures. Higher depths rarely help and
-# increase overfitting risk. For multi-asset paths, reduce depth to 2 to keep feature
-# counts manageable.
+# **实践建议**：从深度 2 的对数签名开始。更高深度通常增益有限，且会提高过拟合风险。
+# 对于多资产路径，将深度控制在 2，以限制特征数量。
 
 # %% [markdown]
-# ## Summary
+# ## 小结
 
 # %%
 summary = {
@@ -633,16 +610,15 @@ for key, value in summary.items():
     print(f"{key}: {value}")
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# 1. **Path signatures encode sequential structure** that traditional features miss
-# 2. **Time augmentation is critical** - without it, rising and falling paths look identical
-# 3. **Log-signatures are preferred** in practice (more compact, less redundant)
-# 4. **Depth 2-3 is usually sufficient** - higher depths risk overfitting
-# 5. **Signatures complement, don't replace** traditional features
-# 6. **Cross-asset signatures** can capture lead-lag and correlation dynamics
+# 1. **路径签名编码顺序结构**，能够补充传统特征遗漏的信息
+# 2. **时间增广不可缺少**，否则部分先涨后跌与先跌后涨路径无法区分
+# 3. **实际应用优先使用对数签名**，因为维度更低、冗余更少
+# 4. **深度 2-3 通常足够**，更高深度会增加过拟合风险
+# 5. **路径签名用于补充而非替代**传统特征
+# 6. **跨资产签名**能够刻画领先—滞后关系与相关性动态
 #
-# **Previous**: `04_kalman_filter` for Kalman-based features,
-# `05_spectral_features` for frequency-domain features.
-# **Next**: `07_arima_features` for time-domain forecasting features.
-# Ch12 uses these enriched features in gradient boosting models.
+# **前序内容**：`04_kalman_filter` 介绍 Kalman 特征，`05_spectral_features` 介绍
+# 频域特征。**下一步**：`07_arima_features` 介绍时域预测特征。第 12 章会在
+# Gradient Boosting 模型中使用这些扩展特征。

@@ -14,38 +14,38 @@
 # ---
 
 # %%
-"""The ml4t Library Ecosystem — unified data, feature, and diagnostic libraries for Chapters 7-12."""
+"""ml4t 库生态：第 7-12 章使用的统一数据、特征与诊断库。"""
 
 # %% [markdown]
-# # The ml4t Library Ecosystem
+# # ml4t 库生态
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# **Chapter 7: Defining the Learning Task**
-# **Section Reference**: 7.1 - Data Preprocessing and Encodings
+# **第 7 章：定义学习任务**
+# **对应正文**：第 7.1 节 - 数据预处理与编码
 #
-# ## Purpose
+# ## 目的
 #
-# This notebook introduces the **ml4t library ecosystem** used throughout
-# Chapters 7-12: data loaders (`ml4t-data`), feature computation
-# (`ml4t-engineer`), and evaluation tools (`ml4t-diagnostic`).
+# 本 notebook 介绍第 7-12 章使用的 **ml4t 库生态**：
+# data loader（`ml4t-data`）、特征计算（`ml4t-engineer`）
+# 和评估工具（`ml4t-diagnostic`）。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# 1. Load datasets using the unified `ml4t-data` loaders
-# 2. Discover and compute features via the `ml4t-engineer` registry
-# 3. Configure features with lists, dicts, or YAML for reproducibility
-# 4. Validate library features against manual implementations
-# 5. Understand when to use the library vs manual code
+# 1. 使用统一的 `ml4t-data` loader 加载数据集
+# 2. 通过 `ml4t-engineer` registry 查找并计算特征
+# 3. 使用列表、字典或 YAML 配置特征，保证结果可复现
+# 4. 将库特征与手工实现进行验证
+# 5. 理解何时应使用库、何时适合手工实现
 #
-# ## Data Policy
+# ## 数据使用原则
 #
-# All examples use **real ETF data** (no synthetic data).
+# 所有示例均使用**真实 ETF 数据**，不使用合成数据。
 #
-# ## Prerequisites
+# ## 前置知识
 #
-# - `01_data_quality_diagnostics` — establishes the ETF dataset shape used here.
-# - Polars basics (`with_columns`, `over`, `lazy`).
+# - `01_data_quality_diagnostics`：给出本 notebook 使用的 ETF 数据结构
+# - Polars 基础用法：`with_columns`、`over`、`lazy`
 
 # %%
 from __future__ import annotations
@@ -64,15 +64,14 @@ from data import load_etfs
 warnings.filterwarnings("ignore")
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产环境默认值；Papermill 在 CI 中注入覆盖参数
 SPY_START_DATE = "2015-01-01"
 
 # %% [markdown]
-# ## 1. ml4t-data: Unified Data Loaders
+# ## 1. ml4t-data：统一 Data Loader
 #
-# The `data` module provides consistent interfaces for all seven
-# datasets introduced in Chapter 2. Each loader returns a Polars DataFrame
-# with standardized column names.
+# `data` 模块为第 2 章介绍的 7 个数据集提供统一接口。
+# 每个 loader 都返回字段名标准化的 Polars DataFrame。
 
 # %%
 etfs = load_etfs()
@@ -81,7 +80,7 @@ print(f"Columns: {etfs.columns}")
 print(f"Date range: {etfs['timestamp'].min()} to {etfs['timestamp'].max()}")
 
 # %%
-# For demos: SPY only
+# 演示只使用 SPY
 spy = etfs.filter(
     (pl.col("symbol") == "SPY")
     & (pl.col("timestamp") >= datetime.fromisoformat(SPY_START_DATE).date())
@@ -90,17 +89,16 @@ spy = etfs.filter(
 print(f"SPY: {len(spy):,} rows from {spy['timestamp'].min()} to {spy['timestamp'].max()}")
 
 # %% [markdown]
-# ## 2. ml4t-engineer: Feature Registry
+# ## 2. ml4t-engineer：特征注册表
 #
-# The `ml4t-engineer` library provides 120+ pre-built features with
-# consistent naming, validation against reference implementations (TA-Lib
-# where applicable), and self-documenting metadata.
+# `ml4t-engineer` 提供 120 多个预构建特征，命名规则一致，
+# 并与参考实现进行验证；适用时使用 TA-Lib。每个特征还带有自描述元数据。
 
 # %%
 registry = get_registry()
 all_features = registry.list_all()
 
-# Features by category
+# 按类别查看特征
 categories = {}
 for name in all_features:
     metadata = registry.get(name)
@@ -114,11 +112,10 @@ for cat, feats in sorted(categories.items()):
     print(f"  {cat:20s}: {len(feats):3d}  ({examples}{suffix})")
 
 # %% [markdown]
-# ### 2.1 Feature Metadata
+# ### 2.1 特征元数据
 #
-# Each registry entry carries its formula, default parameters, input
-# requirements, and a description — making features discoverable
-# without reading source code.
+# 每条 registry 记录都包含公式、默认参数、输入要求和说明，
+# 无需阅读源代码即可检索和理解特征。
 
 # %%
 for feature_name in ["rsi", "atr", "garman_klass_volatility"]:
@@ -132,17 +129,16 @@ for feature_name in ["rsi", "atr", "garman_klass_volatility"]:
     print(f"Input type:  {meta.input_type}")
 
 # %% [markdown]
-# ## 3. Config-Driven Feature Computation
+# ## 3. 配置驱动的特征计算
 #
-# `compute_features()` accepts three input formats, from simplest to most
-# reproducible:
+# `compute_features()` 支持三种输入格式，从最简单到最适合复现依次为：
 #
-# 1. **List of names** — default parameters
-# 2. **List of dicts** — custom parameters per feature
-# 3. **YAML config** — stored configuration for pipelines
+# 1. **名称列表**：使用默认参数
+# 2. **字典列表**：为每个特征指定自定义参数
+# 3. **YAML 配置**：保存流水线配置
 
 # %% [markdown]
-# ### 3.1 Simple Feature List
+# ### 3.1 简单特征列表
 
 # %%
 result = compute_features(spy, ["rsi", "sma", "ema", "atr"])
@@ -152,7 +148,7 @@ print(f"Computed {len(new_cols)} features: {new_cols}")
 display(result.select(["timestamp", "close"] + new_cols).tail(5))
 
 # %% [markdown]
-# ### 3.2 Parameterized Features
+# ### 3.2 带参数特征
 
 # %%
 parameterized = [
@@ -171,10 +167,9 @@ for col in new_cols:
     print(f"  {col}")
 
 # %% [markdown]
-# ### 3.3 YAML Configuration (Production)
+# ### 3.3 YAML 配置（生产环境）
 #
-# For reproducibility across notebooks and case studies, store feature
-# configurations in YAML:
+# 为保证不同 notebook 和案例研究之间可复现，应将特征配置保存在 YAML 中：
 #
 # ```yaml
 # features:
@@ -193,19 +188,18 @@ for col in new_cols:
 #       period: 14
 # ```
 #
-# Load with: `compute_features(df, config_path="features.yaml")`
+# 加载方式：`compute_features(df, config_path="features.yaml")`
 
 # %% [markdown]
-# ## 4. Validation: Library vs Manual
+# ## 4. 验证：库实现与手工实现
 #
-# The library uses Wilder's smoothing (matching TA-Lib) while a naive
-# implementation might use EWM span. Let's compare to understand the
-# difference.
+# 库采用与 TA-Lib 一致的 Wilder 平滑，直接实现则可能使用 EWM span。
+# 下面比较二者，说明具体差异。
 
 
 # %%
 def manual_rsi(df: pl.DataFrame, period: int = 14) -> pl.DataFrame:
-    """Manual RSI using EWM span (not Wilder's smoothing)."""
+    """使用 EWM span 手工计算 RSI，不采用 Wilder 平滑。"""
     return (
         df.with_columns(pl.col("close").diff().alias("delta"))
         .with_columns(
@@ -234,8 +228,8 @@ comparison = manual_result.join(
 print("RSI comparison (manual EWM vs library Wilder's):")
 display(comparison.filter(pl.col("rsi").is_not_null()).tail(10))
 
-# Both columns can carry a leading NaN/null from the warm-up window; in Polars
-# NaN is distinct from null, so guard against both before averaging.
+# 两个字段都可能因预热窗口在开头产生 NaN/null；Polars 中 NaN 与 null 不同，
+# 取均值前需要同时处理。
 diff = comparison.filter(
     pl.col("rsi").is_not_null()
     & pl.col("rsi").is_not_nan()
@@ -246,26 +240,25 @@ print(f"Mean absolute difference: {diff['abs_diff'].mean():.4f}")
 print("Differences are due to smoothing method (EWM span vs Wilder's).")
 
 # %% [markdown]
-# ### When to use the library vs manual code
+# ### 何时使用库，何时手工实现
 #
-# | Use ml4t-engineer | Implement manually |
+# | 使用 ml4t-engineer | 手工实现 |
 # |---|---|
-# | Standard indicators (RSI, MACD, ATR) | Custom alpha factors |
-# | Production pipelines | Pedagogical demonstrations |
-# | Cross-validation with TA-Lib | Non-standard variations |
+# | 标准指标（RSI、MACD、ATR） | 自定义 alpha 因子 |
+# | 生产流水线 | 教学演示 |
+# | 与 TA-Lib 交叉验证 | 非标准变体 |
 
 # %% [markdown]
-# ## 5. Key Polars Patterns for Feature Engineering
+# ## 5. 特征工程中的主要 Polars 模式
 #
-# These three patterns appear in 90% of feature engineering code.
-# The `09_pandas_polars_benchmark` notebook provides full performance
-# comparisons.
+# 以下三种模式出现在绝大多数特征工程代码中。
+# `09_pandas_polars_benchmark` notebook 提供完整性能比较。
 
 # %% [markdown]
-# ### 5.1 GroupBy + Rolling via `.over()`
+# ### 5.1 通过 `.over()` 实现 GroupBy + Rolling
 #
-# Polars' `.over()` expression is the window function syntax — parallel
-# and significantly faster than pandas' `groupby().transform()`.
+# Polars 的 `.over()` 是窗口函数语法，支持并行执行，
+# 通常明显快于 pandas 的 `groupby().transform()`。
 
 # %%
 multi_symbol = etfs.filter(pl.col("symbol").is_in(["SPY", "QQQ", "IWM"])).sort(
@@ -282,16 +275,16 @@ print("Window function features:")
 display(features.select(["symbol", "timestamp", "close", "ret_1d", "vol_21d"]).tail(10))
 
 # %% [markdown]
-# **Key pattern**: All transformations in ONE `with_columns()` call
-# for parallel execution — never chain separate calls.
+# **关键模式**：在一次 `with_columns()` 调用中完成全部转换，以便并行执行；
+# 不要串联多个独立调用。
 
 # %% [markdown]
-# ### 5.2 ASOF Joins (Point-in-Time Matching)
+# ### 5.2 ASOF Join（Point-in-Time 匹配）
 #
-# ASOF joins match by the closest timestamp. Critical for:
-# - Trade-quote matching
-# - Fundamental data alignment (announcement date to trading date)
-# - Macro data alignment (release date to trading date)
+# ASOF join 按最近时间戳匹配，主要用于：
+# - Trade-quote 匹配
+# - 基本面数据对齐：公告日期对齐交易日期
+# - 宏观数据对齐：发布日期对齐交易日期
 
 # %%
 trades = spy.select(["timestamp", "close"]).rename({"close": "trade_price"}).head(1000)
@@ -313,19 +306,18 @@ print("ASOF join result (most recent quote for each trade):")
 display(matched.head(5))
 
 # %% [markdown]
-# **Requirements**: Both DataFrames sorted by join key; use
-# `strategy="backward"` for point-in-time safety.
+# **要求**：两个 DataFrame 均按 join key 排序；
+# 使用 `strategy="backward"` 保证 point-in-time 安全。
 
 # %% [markdown]
-# ### 5.3 Lazy Evaluation (Large File Processing)
+# ### 5.3 Lazy Evaluation（大文件处理）
 #
-# For large files, `scan_parquet()` pushes filters to the storage layer.
-# Here we demonstrate this using a loader to first get the data, then
-# showing the lazy API pattern with `LazyFrame`.
+# 对大文件，`scan_parquet()` 会把过滤操作下推到存储层。
+# 这里先通过 loader 获取数据，再使用 `LazyFrame` 演示 lazy API 模式。
 
 # %%
-# Demonstrate lazy API pattern with in-memory data
-# (In production, use pl.scan_parquet on the actual file)
+# 使用内存数据演示 lazy API 模式
+# 生产环境应对实际文件使用 pl.scan_parquet
 spy_lazy = (
     load_etfs(symbols=["SPY"], start_date="2020-01-01")
     .lazy()
@@ -338,13 +330,13 @@ print(f"Lazy query: {len(result):,} rows")
 print(f"\nQuery plan:\n{spy_lazy.explain()}")
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# 1. **ml4t-data** provides unified loaders for all seven datasets
-# 2. **ml4t-engineer** offers 120+ validated features via a registry API
-# 3. **Config-driven** computation (list, dict, YAML) ensures reproducibility
-# 4. **Library for production**, manual code for teaching and custom factors
-# 5. **Polars patterns** — `.over()`, ASOF joins, lazy scans — power the pipelines
+# 1. **ml4t-data** 为 7 个数据集提供统一 loader
+# 2. **ml4t-engineer** 通过 registry API 提供 120 多个已验证特征
+# 3. **配置驱动**计算支持列表、字典和 YAML，保证可复现
+# 4. **生产环境使用库**，教学和自定义因子可采用手工实现
+# 5. **Polars 模式**：`.over()`、ASOF join 与 lazy scan 构成流水线基础
 #
-# **Next**: Chapter 8 notebooks build features manually to explain the
-# economics, then use the registry for case study pipelines.
+# **下一步**：第 8 章 notebooks 先手工构建特征、解释经济含义，
+# 再在案例流水线中使用 registry。

@@ -1,11 +1,10 @@
-"""Unit tests for list_etfs / list_crypto_perps / list_fx_pairs.
+"""测试 ``list_etfs``、``list_crypto_perps`` 与 ``list_fx_pairs``。
 
-Parallel to test_futures_loader.py — each loader binds ML4T_DATA_PATH at
-import time, so we monkeypatch the module symbol rather than the env var.
+测试方式与 ``test_futures_loader.py`` 一致：各 loader 在 import 时绑定
+``ML4T_DATA_PATH``，因此修改模块符号，而不是环境变量。
 
-The helpers enumerate the symbol universe from each dataset's parquet
-and are the canonical way to answer "what's available locally?" for
-marketing / data-inventory / Ch2 EDA notebooks.
+这些辅助函数从各数据集 parquet 中列举标的池，是数据清单与第 2 章 EDA notebook
+判断“本地有哪些数据”的规范接口。
 """
 
 from __future__ import annotations
@@ -22,7 +21,7 @@ from data.fx import loader as fx_loader
 
 
 def _write_symbol_parquet(path: Path, symbols: list[str]) -> None:
-    """Minimal parquet with a ``symbol`` column plus a dummy value column."""
+    """写入只含 ``symbol`` 与占位数值列的最小 parquet。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     pl.DataFrame({"symbol": symbols, "close": [1.0] * len(symbols)}).write_parquet(path)
 
@@ -41,7 +40,7 @@ def etfs_isolated(tmp_path, monkeypatch):
 def test_list_etfs_returns_sorted_unique_symbols(etfs_isolated) -> None:
     _write_symbol_parquet(
         etfs_isolated / "etfs" / "market" / "etf_universe.parquet",
-        # deliberately unsorted with a duplicate
+        # 有意保持乱序并包含重复值
         ["SPY", "QQQ", "AGG", "SPY", "IWM"],
     )
     assert etfs_loader.list_etfs() == ["AGG", "IWM", "QQQ", "SPY"]
@@ -114,13 +113,14 @@ def test_list_fx_pairs_rejects_unknown_frequency(fx_isolated) -> None:
 
 
 # -----------------------------------------------------------------------------
-# Re-export from data/__init__.py
+# 从 data/__init__.py 重新导出
 # -----------------------------------------------------------------------------
 
 
 def test_list_helpers_are_exported_from_data_package() -> None:
-    """All three list_*() helpers must be importable at ``from data import ...``
-    so marketing/inventory consumers don't need to know submodule layout.
+    """三个 ``list_*()`` 辅助函数都必须支持 ``from data import ...``。
+
+    这样数据清单调用方无需了解子模块布局。
     """
     import data
 

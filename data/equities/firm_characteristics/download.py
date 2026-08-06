@@ -1,37 +1,37 @@
 #!/usr/bin/env python3
 """
-Download Chen-Pelger-Zhu (2020) academic asset pricing dataset.
+下载 Chen-Pelger-Zhu（2020）学术资产定价数据集。
 
-This dataset contains ~1.2M stock-month observations with 46 firm characteristics
-and monthly returns. Data is fully anonymized (no stock identifiers).
+数据集包含约 120 万条股票-月份观测、46 项公司特征与月度收益。数据已完全匿名化，
+不含股票标识。
 
-Source: https://github.com/jasonzy121/Deep_Learning_Asset_Pricing
-Paper: "Deep Learning in Asset Pricing" (Chen, Pelger, Zhu, 2020)
+来源：https://github.com/jasonzy121/Deep_Learning_Asset_Pricing
+论文：《Deep Learning in Asset Pricing》（Chen, Pelger, Zhu，2020）
 
-Usage:
-    python scripts/download_academic.py           # Download all files
-    python scripts/download_academic.py --check   # Verify existing files
-    python scripts/download_academic.py --force   # Force re-download
+用法：
+    python scripts/download_academic.py           # 下载全部文件
+    python scripts/download_academic.py --check   # 检查已有文件
+    python scripts/download_academic.py --force   # 强制重新下载
 
-Data structure:
+数据目录结构：
     academic/dl_asset_pricing/
-    ├── RetChar.csv           # 1.1GB - Stock returns + 46 characteristics
-    ├── Macro.csv             # 1.8MB - 178 macroeconomic indicators
-    ├── char/                 # Pre-split characteristic numpy arrays
+    ├── RetChar.csv           # 1.1 GB，股票收益与 46 项特征
+    ├── Macro.csv             # 1.8 MB，178 项宏观经济指标
+    ├── char/                 # 预先划分的特征 NumPy 数组
     │   ├── Char_train.npz    # 1967-1989 (~70%)
     │   ├── Char_valid.npz    # 1990-1999 (~15%)
     │   └── Char_test.npz     # 2000-2016 (~15%)
-    ├── macro/                # Pre-split macro numpy arrays
+    ├── macro/                # 预先划分的宏观 NumPy 数组
     │   ├── macro_train.npz
     │   ├── macro_valid.npz
     │   └── macro_test.npz
-    └── RF/                   # Pre-processed features for random forest
+    └── RF/                   # 供 random forest 使用的预处理特征
         ├── RF_train_normalized_task_1.npz
         ├── RF_valid_normalized_task_1.npz
         └── RF_test_normalized_task_1.npz
 
-Note: The original data is hosted on Google Drive via the GitHub repo.
-      This script downloads from the GitHub release or provides manual instructions.
+说明：原始数据由 GitHub 仓库通过 Google Drive 托管。本脚本从 GitHub release
+      下载；无法自动下载时提供手动操作说明。
 """
 
 import argparse
@@ -42,7 +42,7 @@ from pathlib import Path
 
 from utils.downloading import resolve_data_dir
 
-# Expected files and their approximate sizes (for verification)
+# 预期文件及其近似大小，用于校验
 EXPECTED_FILES = {
     "RetChar.csv": 1_152_695_892,  # ~1.1GB
     "Macro.csv": 1_816_127,  # ~1.8MB
@@ -57,19 +57,18 @@ EXPECTED_FILES = {
     "RF/RF_test_normalized_task_1.npz": 805_509_830,
 }
 
-# Source repository
+# 源仓库
 GITHUB_REPO = "https://github.com/jasonzy121/Deep_Learning_Asset_Pricing"
 
-# Google Drive folder containing all data files
+# 包含全部数据文件的 Google Drive 目录
 GDRIVE_FOLDER_URL = "https://drive.google.com/drive/folders/1TrYzMUA_xLID5-gXOy_as8sH2ahLwz-l"
 
-# Google Drive file IDs (from the original repo)
-# Note: These may change if the authors update the data
+# 原仓库提供的 Google Drive file ID；作者更新数据后可能变化
 GDRIVE_FILES = {
-    "data.zip": "1nYHpJ2lNm-qDX5iq18-HaL1H6z7lPGVi",  # Main data archive
+    "data.zip": "1nYHpJ2lNm-qDX5iq18-HaL1H6z7lPGVi",  # 主数据压缩包
 }
 
-# Additional academic data files (separate sources)
+# 来自其他来源的补充学术数据文件
 ADDITIONAL_FILES = {
     "SDF-Time-Series.xlsx": {
         "url": "https://www.dropbox.com/scl/fi/6wgeg4ztoi5vu680x01eq/SDF-Time-Series.xlsx?rlkey=ehy8zaz2fh6tyq43hpf64gczh&e=1&dl=1",
@@ -80,7 +79,7 @@ ADDITIONAL_FILES = {
 
 
 def download_additional_files(data_dir: Path) -> None:
-    """Download additional academic data files from direct URLs."""
+    """通过直接 URL 下载补充学术数据文件。"""
     import requests
 
     for filename, info in ADDITIONAL_FILES.items():
@@ -103,7 +102,7 @@ def download_additional_files(data_dir: Path) -> None:
 
 
 def download_from_gdrive(file_id: str, output_path: Path) -> bool:
-    """Download a file from Google Drive using gdown."""
+    """使用 gdown 从 Google Drive 下载文件。"""
     try:
         import gdown
     except ImportError:
@@ -123,33 +122,33 @@ def download_from_gdrive(file_id: str, output_path: Path) -> bool:
 
 
 def extract_zip(zip_path: Path, extract_dir: Path) -> bool:
-    """Extract and flatten nested zip structure."""
+    """解压并展平嵌套 zip 目录结构。"""
     print(f"Extracting: {zip_path}")
 
     try:
         with zipfile.ZipFile(zip_path, "r") as zf:
-            # List contents
+            # 列出压缩包内容
             members = zf.namelist()
             print(f"  Archive contains {len(members)} files")
 
-            # Extract to temp location first
+            # 先解压到临时位置
             temp_dir = extract_dir / "_temp_extract"
             temp_dir.mkdir(parents=True, exist_ok=True)
             zf.extractall(temp_dir)
 
-            # Flatten nested structure. The published archives wrap their
-            # contents in a single top-level directory (e.g. datasets/char/...
-            # or data/char/...); we want char/... directly under extract_dir.
+            # 展平嵌套结构。发布压缩包以单一顶层目录包裹内容，例如
+            # datasets/char/... 或 data/char/...；目标是让 char/... 直接位于
+            # extract_dir 下。
             for root, _dirs, files in os.walk(temp_dir):
                 root_path = Path(root)
                 rel_root = root_path.relative_to(temp_dir)
                 parts = rel_root.parts
 
-                # Skip macOS archive cruft (__MACOSX/... resource forks)
+                # 跳过 macOS 压缩包附带的 __MACOSX 目录与 resource fork
                 if parts and parts[0] == "__MACOSX":
                     continue
 
-                # Strip a redundant top-level wrapper directory
+                # 移除冗余顶层 wrapper 目录
                 if parts and parts[0] in ("data", "datasets"):
                     rel_root = Path(*parts[1:]) if len(parts) > 1 else Path(".")
 
@@ -167,7 +166,7 @@ def extract_zip(zip_path: Path, extract_dir: Path) -> bool:
                         src.rename(dst)
                         print(f"  Extracted: {dst.name}")
 
-            # Cleanup temp directory
+            # 清理临时目录
             import shutil
 
             shutil.rmtree(temp_dir, ignore_errors=True)
@@ -180,7 +179,7 @@ def extract_zip(zip_path: Path, extract_dir: Path) -> bool:
 
 
 def verify_files(data_dir: Path) -> tuple[list[str], list[str]]:
-    """Verify expected files exist and have correct sizes."""
+    """检查预期文件是否存在且大小合理。"""
     found = []
     missing = []
 
@@ -188,12 +187,12 @@ def verify_files(data_dir: Path) -> tuple[list[str], list[str]]:
         filepath = data_dir / filename
         if filepath.exists():
             actual_size = filepath.stat().st_size
-            # Allow 1% tolerance for size differences
+            # 文件大小允许 1% 偏差
             if abs(actual_size - expected_size) / expected_size < 0.01:
                 found.append(filename)
             else:
                 print(f"  WARNING: {filename} size mismatch: {actual_size} vs {expected_size}")
-                found.append(filename)  # Still count as found
+                found.append(filename)  # 大小不符，但仍计入已找到文件
         else:
             missing.append(filename)
 
@@ -201,7 +200,7 @@ def verify_files(data_dir: Path) -> tuple[list[str], list[str]]:
 
 
 def print_manual_instructions(data_dir: Path) -> None:
-    """Print manual download instructions."""
+    """输出手动下载说明。"""
     print("\n" + "=" * 70)
     print("MANUAL DOWNLOAD INSTRUCTIONS")
     print("=" * 70)
@@ -238,14 +237,14 @@ def main():
     )
     args = parser.parse_args()
 
-    # Handle --convert flag
+    # 处理 --convert 参数
     if args.convert:
         data_dir = resolve_data_dir(args.data_path)
         if convert_to_parquet(data_dir):
             return 0
         return 1
 
-    # Determine data directory
+    # 确定数据目录
     data_dir = resolve_data_dir(args.data_path)
 
     academic_dir = data_dir / "equities" / "firm_characteristics" / "dl_asset_pricing"
@@ -256,7 +255,7 @@ def main():
     print(f"Target directory: {academic_dir}")
     print()
 
-    # Check existing files
+    # 检查已有文件
     found, missing = verify_files(academic_dir)
 
     print(f"Files found: {len(found)}/{len(EXPECTED_FILES)}")
@@ -268,7 +267,7 @@ def main():
         for f in missing:
             print(f"  [FAIL] {f}")
 
-    # If just checking, exit
+    # 仅检查模式下直接退出
     if args.check:
         if not missing:
             print("\n[OK] All files present and verified!")
@@ -277,8 +276,8 @@ def main():
             print(f"\n[FAIL] Missing {len(missing)} files")
             return 1
 
-    # If all source files exist and not forcing, skip download but ensure the
-    # parquet outputs exist (convert only if missing — the CSV read is ~1.1 GB).
+    # 若全部源文件已存在且未强制下载，则跳过下载，但仍检查 parquet 输出；只在缺失时
+    # 转换，因为读取 CSV 约需处理 1.1 GB 数据。
     if not missing and not args.force:
         print("\n[OK] All source files already downloaded!")
         print("  Use --force to re-download")
@@ -289,7 +288,7 @@ def main():
             return 0
         return 0 if convert_to_parquet(data_dir) else 1
 
-    # Try automatic download
+    # 尝试自动下载
     print("\nAttempting automatic download...")
     academic_dir.mkdir(parents=True, exist_ok=True)
 
@@ -300,39 +299,39 @@ def main():
         print_manual_instructions(academic_dir)
         return 1
 
-    # Method 1: Download entire folder (more reliable than single-file IDs)
+    # 方法 1：下载完整目录，比逐文件 ID 更可靠
     print(f"Downloading from Google Drive folder: {GDRIVE_FOLDER_URL}")
     print("  ~1.5 GB across 4 files (RetChar.csv ~1.1 GB) — per-file progress below.")
     try:
-        # NOTE: no remaining_ok kwarg — it was removed in gdown 6.x and passing it
-        # raises TypeError, which silently aborts the (working) folder download.
+        # 注意：不要传 remaining_ok；gdown 6.x 已移除该参数，继续传入会触发
+        # TypeError，并中止原本可正常工作的目录下载。
         gdown.download_folder(GDRIVE_FOLDER_URL, output=str(academic_dir), quiet=False)
     except Exception as e:
         print(f"Folder download failed: {e}")
 
-    # Extract datasets.zip if present
+    # 若 datasets.zip 存在则解压
     datasets_zip = academic_dir / "datasets.zip"
     if datasets_zip.exists():
         if extract_zip(datasets_zip, academic_dir):
             datasets_zip.unlink(missing_ok=True)
 
-    # Extract sample_checkpoints.zip if present
+    # 若 sample_checkpoints.zip 存在则解压
     checkpoints_zip = academic_dir / "sample_checkpoints.zip"
     if checkpoints_zip.exists():
         if extract_zip(checkpoints_zip, academic_dir):
             checkpoints_zip.unlink(missing_ok=True)
 
-    # Download additional files (SDF time series, etc.)
+    # 下载 SDF 时间序列等补充文件
     print("\nDownloading additional academic data files...")
     download_additional_files(academic_dir)
 
-    # Verify, then convert RetChar.csv -> parquet splits
+    # 校验后将 RetChar.csv 转换为 parquet splits
     found, missing = verify_files(academic_dir)
     if not missing:
         print("\n[OK] Download and extraction complete!")
         return 0 if convert_to_parquet(data_dir) else 1
 
-    # Method 2: Fall back to single-file download
+    # 方法 2：回退到逐文件下载
     print("\nFolder download incomplete, trying single-file download...")
     zip_path = academic_dir / "data.zip"
     if download_from_gdrive(GDRIVE_FILES["data.zip"], zip_path) and extract_zip(
@@ -350,12 +349,12 @@ def main():
 
 
 def convert_to_parquet(data_dir: Path) -> bool:
-    """Convert RetChar.csv to parquet format with train/test splits.
+    """将 RetChar.csv 转换为带 train/test split 的 parquet。
 
-    Split boundaries match Chen-Pelger-Zhu paper:
-    - train: 1967-1989 (~70%)
-    - valid: 1990-1999 (~15%) - merged into test for simplicity
-    - test: 2000-2016 (~15%)
+    split 边界与 Chen-Pelger-Zhu 论文一致：
+    - train：1967-1989，约占 70%；
+    - valid：1990-1999，约占 15%；为简化使用并入 test；
+    - test：2000-2016，约占 15%。
     """
     import polars as pl
 
@@ -370,26 +369,26 @@ def convert_to_parquet(data_dir: Path) -> bool:
     print("\nConverting RetChar.csv to parquet format...")
     print(f"  Reading {retchar_path}...")
 
-    # Read CSV - has columns: DATE, RET, and 46 characteristic columns
+    # 读取 CSV，字段包括 DATE、RET 与 46 项特征
     df = pl.read_csv(retchar_path)
     print(f"  Loaded {len(df):,} rows, {len(df.columns)} columns")
 
-    # Date is in YYYYMMDD format (integer)
+    # 日期以 YYYYMMDD 整数格式保存
     df = df.with_columns(
         pl.col("Date").cast(pl.Utf8).str.to_date("%Y%m%d").alias("date"),
         pl.col("Date").cast(pl.Utf8).str.slice(0, 4).cast(pl.Int32).alias("year"),
     )
 
-    # Create splits
+    # 创建 splits
     train_df = df.filter(pl.col("year") < 1990)
     test_df = df.filter(pl.col("year") >= 2000)
 
-    # Drop helper columns
+    # 删除辅助字段
     train_df = train_df.drop(["Date", "year"])
     test_df = test_df.drop(["Date", "year"])
     all_df = df.drop(["Date", "year"])
 
-    # Save parquet files
+    # 保存 parquet 文件
     output_dir.mkdir(parents=True, exist_ok=True)
 
     train_path = output_dir / "firm_characteristics_train.parquet"

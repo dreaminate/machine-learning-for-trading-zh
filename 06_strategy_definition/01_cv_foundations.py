@@ -14,33 +14,33 @@
 # ---
 
 # %% [markdown]
-# # Cross-Validation for Financial Machine Learning
+# # 金融机器学习中的交叉验证
 #
-# **ML4T Third Edition — Chapter 6: Strategy Definition**
+# **ML4T 第三版 - 第 6 章：策略定义**
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# This notebook builds cross-validation from first principles for time series:
+# 本 notebook 从一阶原理出发，构建适用于时间序列的交叉验证方法：
 #
-# 1. **Decision-time admissibility** — the central design constraint
-# 2. **Three dataset roles** — train, validation, and holdout test
-# 3. **K-fold CV** — and why random shuffling fails for time series
-# 4. **Walk-forward CV** — expanding and rolling windows
-# 5. **Label buffer (purging)** — preventing forward-looking label leakage
-# 6. **Feature buffer (embargo)** — preventing backward-looking feature leakage
-# 7. **Calendar-aware CV** — trading days vs calendar days
-# 8. **Nested walk-forward** — retuning across multiple test years
-# 9. **Combinatorial purged CV (CPCV)** — multiple backtest paths
-# 10. **Putting it together** — from config to protocol
+# 1. **决策时点可用性**：最核心的设计约束
+# 2. **数据集的三种角色**：训练集、验证集与留出测试集
+# 3. **K-fold CV**：为什么随机打乱不适用于时间序列
+# 4. **Walk-forward CV**：扩展窗口与滚动窗口
+# 5. **Label buffer（purging）**：防止前瞻标签泄漏
+# 6. **Feature buffer（embargo）**：防止回看特征泄漏
+# 7. **日历感知 CV**：交易日与自然日的区别
+# 8. **Nested walk-forward**：跨多个测试年度重新调参
+# 9. **Combinatorial purged CV（CPCV）**：生成多条回测路径
+# 10. **整合应用**：从配置到评估协议
 #
-# **Book Reference**: Section 6.5 (Evaluation Protocol for Time Series)
+# **对应正文**：第 6.5 节（时间序列评估协议）
 #
-# **References**:
+# **参考文献**：
 # - López de Prado (2018). *Advances in Financial Machine Learning*, Ch. 7
 # - Bailey, Borwein, López de Prado, and Zhu (2014). "The Probability of Backtest Overfitting"
 
 # %%
-"""Cross-validation foundations for Chapter 6."""
+"""第 6 章交叉验证基础。"""
 
 import warnings
 from math import comb
@@ -73,9 +73,9 @@ set_global_seeds(SEED)
 # %% [markdown]
 # ---
 #
-# ## Data Setup
+# ## 数据准备
 #
-# We use 12 years of NYSE trading sessions (2014–2025) throughout.
+# 下文统一使用 2014-2025 年共 12 年的 NYSE 交易时段。
 
 # %%
 nyse = xcals.get_calendar("XNYS")
@@ -87,12 +87,12 @@ print(f"NYSE sessions 2014–2025: {len(dates):,}")
 
 
 # %% [markdown]
-# ### Visualization Helper
+# ### 可视化辅助函数
 
 
 # %%
 def plot_splits(splits, dates, *, title="", figsize=(12, 3.5)):
-    """Plot walk-forward splits as horizontal bars with real dates."""
+    """按真实日期将 walk-forward 切分绘制为水平条形图。"""
     n_folds = len(splits)
     fig, ax = plt.subplots(figsize=figsize)
 
@@ -101,7 +101,7 @@ def plot_splits(splits, dates, *, title="", figsize=(12, 3.5)):
         tr_start, tr_end = dates[tr[0]], dates[tr[-1]]
         va_start, va_end = dates[va[0]], dates[va[-1]]
 
-        # Detect purge gap (more than 1 index between train end and val start)
+        # 检测 purge gap（训练集末端与验证集起点之间相隔不止一个索引）
         gap = va[0] - tr[-1]
 
         ax.barh(y, tr_end - tr_start, left=tr_start, height=0.6, color="0.75", edgecolor="0.5")
@@ -139,46 +139,43 @@ def plot_splits(splits, dates, *, title="", figsize=(12, 3.5)):
 # %% [markdown]
 # ---
 #
-# ## 1. Decision-Time Admissibility
+# ## 1. 决策时点可用性
 #
-# The central question behind every CV design choice:
+# 设计任何 CV 方案时都要先回答一个核心问题：
 #
-# > **At decision time $t$, which labeled samples were actually available?**
+# > **在决策时点 $t$，哪些带标签样本当时确实已经可用？**
 #
-# Any sample whose label, feature, or selection criterion depends on
-# information unavailable at $t$ must be excluded from training.
-# Section 6.5 identifies five channels through which future information can
-# leak into past decisions:
+# 如果样本的标签、特征或筛选标准依赖时点 $t$ 尚不可得的信息，就必须将其排除在训练集之外。
+# 第 6.5 节列出未来信息泄漏到历史决策中的五条渠道：
 #
-# | Leakage Channel | Example | Prevention |
+# | 泄漏渠道 | 示例 | 防范方法 |
 # |---|---|---|
-# | **Label leakage** | 21-day forward return overlaps validation | Label buffer (purging) |
-# | **Standardization leakage** | Z-scoring with full-sample mean/std | Expanding-window transforms |
-# | **Threshold leakage** | Percentile labels from full sample | Rolling percentile thresholds |
-# | **Survivorship leakage** | Training only on surviving firms | Rebalance universe per period |
-# | **Point-in-time leakage** | Fundamentals reported after decision | Conservative publication lag |
+# | **标签泄漏** | 21 日前瞻收益与验证期重叠 | Label buffer（purging） |
+# | **标准化泄漏** | 使用全样本均值和标准差计算 Z-score | 扩展窗口变换 |
+# | **阈值泄漏** | 按全样本分位数生成标签 | 滚动分位数阈值 |
+# | **幸存者偏差** | 只使用最终存续的公司训练 | 每期重新确定 universe |
+# | **时点数据泄漏** | 使用决策后才公布的基本面数据 | 采用保守的发布时间滞后 |
 #
-# The CV schemes in this notebook operationalize the first channel (label
-# leakage via the **label buffer**) and flag where the others apply.
+# 本 notebook 的 CV 方案具体处理第一类风险，即通过 **label buffer** 防止标签泄漏；
+# 同时会指出其余风险可能出现的位置。
 
 # %% [markdown]
 # ---
 #
-# ## 2. Three Dataset Roles
+# ## 2. 数据集的三种角色
 #
-# Before any experiment, partition data into three disjoint sets:
+# 开始实验前，应先把数据划分为三个互不重叠的集合：
 #
-# | Dataset | Role | When Accessed |
+# | 数据集 | 作用 | 使用阶段 |
 # |---|---|---|
-# | **Training** | Fit model parameters | During training |
-# | **Validation** | Select hyperparameters, compare models | During development |
-# | **Holdout Test** | Final unbiased performance estimate | Once, at the end |
+# | **训练集** | 拟合模型参数 | 训练阶段 |
+# | **验证集** | 选择超参数、比较模型 | 研发阶段 |
+# | **留出测试集** | 最终无偏表现估计 | 全部研发结束后使用一次 |
 #
-# The **holdout test set is sealed** from the start. Using it for any
-# development decision contaminates the final estimate.
+# **留出测试集从一开始就应封存**。任何研发决策一旦使用该数据，最终估计便会受到污染。
 
 # %%
-# Partition: Train 5Y | Validation 5Y | Holdout 2Y
+# 划分方案：训练 5 年 | 验证 5 年 | 留出测试 2 年
 train_end = pd.Timestamp("2018-12-31", tz="UTC")
 val_end = pd.Timestamp("2023-12-31", tz="UTC")
 
@@ -201,17 +198,15 @@ partition_df = pd.DataFrame(
 partition_df
 
 # %% [markdown]
-# **Rule**: The holdout test set is NEVER used for model selection,
-# hyperparameter tuning, or any development decision.
+# **规则**：绝不使用留出测试集进行模型选择、超参数调优或其他研发决策。
 
 # %% [markdown]
 # ---
 #
-# ## 3. K-Fold Cross-Validation
+# ## 3. K-Fold 交叉验证
 #
-# Standard k-fold CV shuffles samples randomly and rotates the held-out fold.
-# This works for i.i.d. data but **destroys temporal structure** in time series:
-# the model trains on future data to predict the past.
+# 标准 k-fold CV 会随机打乱样本，并轮换留出的 fold。该方法适用于 i.i.d. 数据，
+# 但会**破坏时间序列结构**：模型会用未来数据训练，再预测过去。
 
 # %%
 n_samples = 100
@@ -246,24 +241,24 @@ fig.tight_layout()
 fig.show()
 
 # %% [markdown]
-# In Fold 1, the model trains on samples from the future (indices 80–100) to
-# predict the past. This violates decision-time admissibility.
+# 在 Fold 1 中，模型使用未来样本（索引 80-100）训练，再预测过去，
+# 因而违反决策时点可用性原则。
 
 # %% [markdown]
 # ---
 #
-# ## 4. Walk-Forward Cross-Validation
+# ## 4. Walk-Forward 交叉验证
 #
-# **Walk-forward CV** respects temporal ordering: training always **precedes**
-# validation. Two variants — **expanding** and **rolling** windows.
+# **Walk-forward CV** 保持时间顺序：训练期始终位于验证期**之前**。
+# 常用形式有**扩展窗口**和**滚动窗口**两种。
 #
-# We use `WalkForwardCV` from `ml4t.diagnostic.splitters` to generate the
-# actual folds on NYSE trading sessions.
+# 这里使用 `ml4t.diagnostic.splitters` 中的 `WalkForwardCV`，
+# 按 NYSE 交易时段生成实际 folds。
 
 # %% [markdown]
-# ### Expanding Window
+# ### 扩展窗口
 #
-# Training grows with each fold — uses all available history.
+# 训练集随 fold 逐步扩大，始终使用当时全部可用历史。
 
 # %%
 cv_exp = WalkForwardCV(n_splits=5, test_size=252, expanding=True)
@@ -273,13 +268,13 @@ fig = plot_splits(splits_exp, dates, title="Expanding Window Walk-Forward CV")
 fig.show()
 
 # %% [markdown]
-# **Advantage**: Uses all available data. **Disadvantage**: Training set size
-# varies, which can affect model behavior.
+# **优点**：充分使用全部历史数据。**缺点**：各 fold 的训练集规模不同，
+# 可能影响模型行为。
 
 # %% [markdown]
-# ### Rolling Window
+# ### 滚动窗口
 #
-# Fixed training window — old data drops off as we move forward.
+# 训练窗口长度固定；窗口向前推进时，最早的数据随之退出。
 
 # %%
 cv_roll = WalkForwardCV(n_splits=5, test_size=252, train_size=1260, expanding=False)
@@ -289,24 +284,24 @@ fig = plot_splits(splits_roll, dates, title="Rolling Window Walk-Forward CV")
 fig.show()
 
 # %% [markdown]
-# **Advantage**: Consistent training size; stale data doesn't influence the model.
-# **Disadvantage**: Discards data. Choose expanding if older data is still
-# relevant, rolling if you believe regimes change.
+# **优点**：训练集规模一致，陈旧数据不会持续影响模型。
+# **缺点**：会丢弃历史样本。如果早期数据仍有代表性，应采用扩展窗口；
+# 如果认为市场 regime 会变化，则更适合滚动窗口。
 
 # %% [markdown]
 # ---
 #
-# ## 5. Label Buffer (Purging)
+# ## 5. 标签缓冲区（Label Buffer / Purging）
 #
-# Walk-forward CV respects temporal order, but there's a subtler problem:
-# **labels take time to materialize**. A 21-day forward return label computed
-# at time $t$ uses prices from $t$ to $t+21$. If validation starts at $t+10$,
-# the training label has "seen" 11 validation-period prices.
+# Walk-forward CV 虽然保持了时间顺序，但还存在一个更隐蔽的问题：
+# **标签需要经过一段时间才能完全实现**。时点 $t$ 的 21 日前瞻收益标签会使用
+# $t$ 至 $t+21$ 的价格。如果验证期从 $t+10$ 开始，该训练标签实际已经使用了
+# 验证期内 11 天的价格。
 #
-# This is **label leakage** — the most common form of look-ahead bias.
+# 这就是**标签泄漏**，也是最常见的前视偏差形式。
 
 # %% [markdown]
-# ### Visualizing the Overlap Problem
+# ### 标签重叠问题的可视化
 
 # %%
 fig = go.Figure()
@@ -353,10 +348,10 @@ fig.update_layout(
 fig.show()
 
 # %% [markdown]
-# ### The Solution: Label Buffer (Purge Gap)
+# ### 解决办法：标签缓冲区（Label Buffer / Purge Gap）
 #
-# End training at least $h$ samples before validation starts, where $h$ is the
-# label horizon. López de Prado (2018) calls this **purging**.
+# 设标签期限为 $h$，训练期至少应在验证期开始前 $h$ 个样本处结束。
+# López de Prado（2018）将这一处理称为 **purging**。
 #
 # $$\text{Training End} \leq \text{Validation Start} - h$$
 
@@ -412,13 +407,13 @@ fig.update_layout(
 fig.show()
 
 # %% [markdown]
-# ### Walk-Forward CV with Label Buffer
+# ### 带标签缓冲区的 Walk-Forward CV
 #
-# `WalkForwardCV` implements label buffer via the `label_horizon` parameter.
-# With `calendar='XNYS'`, the gap is counted in **NYSE trading days**.
+# `WalkForwardCV` 通过 `label_horizon` 参数实现 label buffer。
+# 设置 `calendar='XNYS'` 后，间隔按 **NYSE 交易日**计算。
 
 # %%
-# Expanding with 21-day label buffer
+# 扩展窗口，设置 21 日 label buffer
 cv_purge_exp = WalkForwardCV(
     n_splits=5,
     test_size=252,
@@ -434,7 +429,7 @@ fig = plot_splits(
 fig.show()
 
 # %%
-# Rolling with 21-day label buffer
+# 滚动窗口，设置 21 日 label buffer
 cv_purge_roll = WalkForwardCV(
     n_splits=5,
     test_size=252,
@@ -451,39 +446,36 @@ fig = plot_splits(
 fig.show()
 
 # %% [markdown]
-# The hatched regions are **label buffer gaps**: 21 NYSE trading days where
-# training labels would overlap with validation. These samples are excluded
-# from training but not used for validation — they are simply discarded.
+# 阴影区域为 **label buffer gap**：这 21 个 NYSE 交易日内的训练标签会与验证期重叠。
+# 这些样本既不进入训练集，也不用于验证，而是直接剔除。
 
 # %% [markdown]
 # ---
 #
-# ## 6. Feature Buffer (Embargo)
+# ## 6. 特征缓冲区（Feature Buffer / Embargo）
 #
-# The label buffer prevents **forward-looking** leakage: training labels that
-# peek into the validation period. But there is a second leakage channel:
-# **backward-looking features** computed from validation data that bleed into
-# training.
+# Label buffer 用来防止**前瞻**泄漏，即训练标签使用验证期信息。
+# 另一条泄漏渠道来自**回看型特征**：特征计算使用了验证期数据，
+# 随后又进入训练集。
 #
-# This matters in **CPCV** and **k-fold** schemes where a training block can
-# appear *after* a validation block in calendar time. A 60-day rolling feature
-# computed for the first training sample after the validation block uses 60 days
-# of validation-period prices.
+# 这个问题在 **CPCV** 和 **k-fold** 方案中尤为重要，因为按日历顺序看，
+# 训练区块可能位于验证区块*之后*。例如，验证区块之后首个训练样本的 60 日滚动特征，
+# 会使用验证期内 60 天的价格。
 #
-# López de Prado (2018) calls this the **embargo**.
+# López de Prado（2018）将这一处理称为 **embargo**。
 #
-# | Buffer | Direction | Protects Against | When It Matters |
+# | Buffer | 信息方向 | 防范对象 | 适用场景 |
 # |---|---|---|---|
-# | **Label buffer** (purge) | Forward-looking | Training labels peeking into validation | Always |
-# | **Feature buffer** (embargo) | Backward-looking | Training features using validation data | CPCV, k-fold |
+# | **Label buffer**（purge） | 前瞻 | 训练标签使用验证期信息 | 始终适用 |
+# | **Feature buffer**（embargo） | 回看 | 训练特征使用验证期数据 | CPCV、k-fold |
 #
-# In pure walk-forward CV (training always precedes validation), the feature
-# buffer is **zero** because no training sample follows a validation block.
+# 在纯 walk-forward CV 中，训练期始终位于验证期之前，因此不存在验证区块之后的训练样本，
+# feature buffer 可以设为**零**。
 
 # %%
 fig, axes = plt.subplots(1, 2, figsize=(13, 3.5))
 
-# Panel (a): Label buffer — forward-looking
+# 面板 (a)：Label buffer，处理前瞻泄漏
 ax = axes[0]
 ax.barh(1, 5, left=0, height=0.6, color="0.75", edgecolor="0.5")
 ax.barh(1, 1.5, left=5, height=0.6, color="0.9", edgecolor="0.7", hatch="//", linewidth=0.5)
@@ -506,7 +498,7 @@ ax.legend(
     loc="upper right",
 )
 
-# Panel (b): Feature buffer — backward-looking (CPCV scenario)
+# 面板 (b)：Feature buffer，处理回看泄漏（CPCV 场景）
 ax = axes[1]
 ax.barh(1, 3, left=0, height=0.6, color="0.35", edgecolor="0.2")
 ax.barh(1, 1.5, left=3, height=0.6, color="0.9", edgecolor="0.7", hatch="\\\\", linewidth=0.5)
@@ -533,34 +525,33 @@ fig.tight_layout()
 fig.show()
 
 # %% [markdown]
-# **(a)** In walk-forward, training precedes validation. The label buffer
-# removes training samples whose labels extend into the validation period.
+# **(a)** 在 walk-forward 中，训练期位于验证期之前。Label buffer 会剔除
+# 标签期限延伸到验证期内的训练样本。
 #
-# **(b)** In CPCV, a training block can follow a validation block. The feature
-# buffer removes training samples whose backward-looking features use
-# validation data.
+# **(b)** 在 CPCV 中，训练区块可能位于验证区块之后。Feature buffer 会剔除
+# 回看型特征使用了验证期数据的训练样本。
 
 # %% [markdown]
 # ---
 #
-# ## 7. Calendar-Aware Cross-Validation
+# ## 7. 日历感知交叉验证
 #
-# A **critical subtlety**: financial markets don't trade every calendar day.
-# The NYSE has ~252 trading days per year, not 365. When we specify a label
-# horizon of 21 days for monthly forward returns, we mean **21 trading days**.
+# 一个容易被忽略但非常关键的问题是：金融市场并非每个自然日都交易。
+# NYSE 每年约有 252 个交易日，而不是 365 天。月度前瞻收益的标签期限设为 21 天时，
+# 指的是 **21 个交易日**。
 
 # %% [markdown]
-# ### The Problem: Naive Calendar-Day Purging
+# ### 问题：按自然日直接执行 Purging
 #
-# January 2024 has 31 calendar days but only 21 NYSE trading days.
-# A naive 21-calendar-day purge before February 1 only removes 15 trading
-# days — allowing 6 trading days of leakage.
+# 2024 年 1 月有 31 个自然日，但只有 21 个 NYSE 交易日。
+# 如果在 2 月 1 日前仅按 21 个自然日执行 purge，实际只会剔除 15 个交易日，
+# 仍留下 6 个交易日的泄漏窗口。
 
 # %%
 fig, ax = plt.subplots(figsize=(12, 4))
 
 jan_dates = pd.date_range("2024-01-01", "2024-01-31", freq="D")
-holidays = pd.to_datetime(["2024-01-01", "2024-01-15"])  # New Year's, MLK Day
+holidays = pd.to_datetime(["2024-01-01", "2024-01-15"])  # 元旦、马丁·路德·金纪念日
 
 for i, d in enumerate(jan_dates):
     is_weekend = d.dayofweek >= 5
@@ -573,7 +564,7 @@ for i, d in enumerate(jan_dates):
     ax.add_patch(rect)
     ax.text(i + 0.45, 0.45, str(d.day), ha="center", va="center", fontsize=7)
 
-# Naive purge region (Jan 11-31 = 21 calendar days before Feb 1)
+# 直接按自然日计算的 purge 区域（1 月 11-31 日，即 2 月 1 日前 21 个自然日）
 for i in range(10, 31):
     rect = Rectangle(
         (i, 0),
@@ -587,7 +578,7 @@ for i in range(10, 31):
     )
     ax.add_patch(rect)
 
-# Correct additional purge (Jan 2-10)
+# 正确方法还需额外剔除 1 月 2-10 日
 for i in range(1, 10):
     rect = Rectangle(
         (i, 0),
@@ -630,17 +621,17 @@ ax.legend(
 fig.show()
 
 # %% [markdown]
-# **Rule**: Always count purge gaps in **trading days**, not calendar days.
-# `WalkForwardCV` handles this automatically when given a `calendar` parameter.
+# **规则**：purge gap 必须按**交易日**而非自然日计算。
+# 为 `WalkForwardCV` 提供 `calendar` 参数后，程序会自动完成这一处理。
 
 # %% [markdown]
-# ### Calendar-Aware Splits in Practice
+# ### 日历感知切分的实际应用
 #
-# Passing `calendar='XNYS'` ensures `WalkForwardCV` counts the label buffer
-# in NYSE trading days, skipping weekends and holidays.
+# 传入 `calendar='XNYS'` 后，`WalkForwardCV` 会跳过周末和休市日，
+# 按 NYSE 交易日计算 label buffer。
 
 # %%
-# Calendar-aware splits: 21 trading-day label buffer
+# 日历感知切分：21 个交易日的 label buffer
 cv_nyse = WalkForwardCV(
     n_splits=3, test_size=252, expanding=True, label_horizon=21, calendar="XNYS"
 )
@@ -656,32 +647,30 @@ for i, (tr, va) in enumerate(splits_nyse):
     print(f"          gap = {gap_sessions} trading days ({gap_calendar} calendar days)")
 
 # %% [markdown]
-# Each fold's label buffer spans 22 trading sessions, which covers ~30 calendar
-# days due to weekends and holidays. A naive implementation that counts 21
-# *calendar* days would only purge ~15 trading days — leaving 6 days of label
-# leakage. The `calendar='XNYS'` parameter ensures the gap is measured in
-# actual trading days.
+# 每个 fold 的 label buffer 跨越 22 个交易时段；计入周末和休市日后，
+# 对应约 30 个自然日。若直接按 21 个*自然日*计算，只能剔除约 15 个交易日，
+# 留下 6 个交易日的标签泄漏。`calendar='XNYS'` 可确保间隔按实际交易日计量。
 
 # %% [markdown]
 # ---
 #
-# ## 8. Nested Walk-Forward
+# ## 8. 嵌套 Walk-Forward
 #
-# Standard walk-forward CV tunes hyperparameters on one validation period
-# (e.g., 2019–2023), then tests once on the holdout (2024–2025). By the time
-# we reach 2025, those hyperparameters may be stale.
+# 标准 walk-forward CV 在一个验证期（如 2019-2023 年）调优超参数，
+# 随后在留出期（2024-2025 年）进行一次测试。到 2025 年时，
+# 这组超参数可能已经失效。
 #
-# **Nested walk-forward** adds an **outer loop** that rolls the test window
-# forward, retuning hyperparameters at each step.
+# **Nested walk-forward** 增加一层向前滚动测试窗口的**外层循环**，
+# 每次推进时都重新调优超参数。
 #
-# - **Inner loop**: Walk-forward CV selects hyperparameters $\lambda^*$
-# - **Outer loop**: Advances the test window and reruns the inner loop
+# - **内层循环**：通过 walk-forward CV 选择超参数 $\lambda^*$
+# - **外层循环**：向前推进测试窗口，并重新运行内层循环
 #
-# This produces **multiple test points**, each with freshly tuned
-# hyperparameters — capturing tuning instability over time.
+# 由此可得到**多个测试时点**，每个时点都使用最新调优的超参数，
+# 从而观察调参结果随时间变化的不稳定性。
 
 # %%
-# Two outer folds: test on 2024 (tune on 2019-2023), test on 2025 (tune on 2020-2024)
+# 两个外层 fold：2019-2023 年调参、2024 年测试；2020-2024 年调参、2025 年测试
 nested_folds = []
 
 for fold in range(5):
@@ -711,10 +700,10 @@ for fold in range(5):
 pd.DataFrame(nested_folds)
 
 # %% [markdown]
-# ### Nested Walk-Forward Timeline
+# ### 嵌套 Walk-Forward 时间线
 #
-# Each outer fold runs a full inner walk-forward CV to select
-# $\lambda^*$, then evaluates on its test year.
+# 每个外层 fold 都先运行完整的内层 walk-forward CV 来选择
+# $\lambda^*$，再在对应测试年度进行评估。
 
 # %%
 fig, ax = plt.subplots(figsize=(13, 4.5))
@@ -727,7 +716,7 @@ outer_folds = [
 y = 0
 outer_boundaries = []
 for oi, outer in enumerate(outer_folds):
-    # Inner folds
+    # 内层 folds
     for fi, val_yr in enumerate(outer["val_years"]):
         y += 1
         train_s = pd.Timestamp("2014-01-02", tz="UTC")
@@ -738,7 +727,7 @@ for oi, outer in enumerate(outer_folds):
         ax.barh(y, train_e - train_s, left=train_s, height=0.5, color="0.8", edgecolor="0.6")
         ax.barh(y, val_e - val_s, left=val_s, height=0.5, color="0.5", edgecolor="0.3")
 
-    # Test bar (spans all inner folds visually)
+    # 测试区间条（在图中覆盖全部内层 folds）
     test_s = pd.Timestamp(f"{outer['test_year']}-01-02", tz="UTC")
     test_e = pd.Timestamp(f"{outer['test_year']}-12-31", tz="UTC")
     y_mid = y - len(outer["val_years"]) / 2 + 0.5
@@ -762,7 +751,7 @@ for oi, outer in enumerate(outer_folds):
         color="white",
     )
 
-    # Outer-fold group label (left of training bars)
+    # 外层 fold 分组标签（位于训练区间条左侧）
     ax.text(
         pd.Timestamp("2013-04-01", tz="UTC"),
         y_mid,
@@ -775,11 +764,11 @@ for oi, outer in enumerate(outer_folds):
     )
 
     outer_boundaries.append(y + 0.5)
-    # Separator between outer folds
+    # 外层 folds 之间的分隔
     if oi < len(outer_folds) - 1:
         y += 1.0
 
-# Draw horizontal dividers between outer folds
+# 绘制外层 folds 之间的水平分隔线
 for boundary in outer_boundaries[:-1]:
     ax.axhline(boundary + 0.5, color="0.5", linestyle="--", linewidth=0.8, alpha=0.7)
 
@@ -799,27 +788,25 @@ fig.tight_layout()
 fig.show()
 
 # %% [markdown]
-# Each outer fold produces test predictions with freshly selected $\lambda^*$.
-# If $\lambda^*_1 \neq \lambda^*_2$, that signals hyperparameter instability —
-# a red flag for production deployment.
+# 每个外层 fold 都使用新选择的 $\lambda^*$ 生成测试预测。
+# 如果 $\lambda^*_1 \neq \lambda^*_2$，说明超参数存在不稳定性，
+# 实盘部署时应将其视为风险信号。
 
 # %% [markdown]
 # ---
 #
-# ## 9. Combinatorial Purged CV (CPCV)
+# ## 9. 组合式净化交叉验证（Combinatorial Purged CV，CPCV）
 #
-# Walk-forward CV produces **one backtest path** — a single sequence of
-# out-of-sample predictions. That path might reflect luck.
+# Walk-forward CV 只生成**一条回测路径**，即一组连续的样本外预测，
+# 该路径的结果可能受到偶然性影响。
 #
-# **CPCV** divides time into $N$ contiguous blocks, holds out $k$ blocks for
-# validation, trains on the remaining $N - k$ (with purging at boundaries),
-# and repeats for all $\binom{N}{k}$ combinations. The validation predictions
-# are then assembled into **multiple complete backtest paths**, each covering
-# every time block exactly once.
+# **CPCV** 把时间划分为 $N$ 个连续区块，每次留出 $k$ 个区块用于验证，
+# 使用其余 $N-k$ 个区块训练（并在边界执行 purging），遍历全部
+# $\binom{N}{k}$ 种组合。随后把验证预测重新组合为**多条完整回测路径**，
+# 每条路径都恰好覆盖每个时间区块一次。
 #
-# Each path is a complete out-of-sample backtest — one prediction per block,
-# assembled from different splits so no block's prediction depends on its own
-# training data.
+# 每条路径都是完整的样本外回测，每个区块对应一个预测；预测来自不同切分，
+# 因此任何区块的预测都不依赖以该区块自身为训练数据的模型。
 
 # %%
 N, K = 6, 2
@@ -829,7 +816,7 @@ n_paths = (K * n_splits) // N  # = 5
 print(f"N={N} blocks, k={K} held out → {n_splits} splits, {n_paths} backtest paths")
 
 # %%
-# Visualize first 4 splits
+# 可视化前 4 个 splits
 set_global_seeds(SEED)
 X_viz = np.random.randn(N_VIZ, 5)
 y_viz = np.random.randn(N_VIZ)
@@ -877,35 +864,34 @@ fig.update_yaxes(title_standoff=8)
 fig.show()
 
 # %% [markdown]
-# Gray regions are samples removed by the label buffer (purge) and feature
-# buffer (embargo) at block boundaries. With $N=6$, $k=2$: 15 splits produce
-# 5 independent backtest paths.
+# 灰色区域是在区块边界处由 label buffer（purge）和 feature buffer（embargo）
+# 剔除的样本。当 $N=6$、$k=2$ 时，15 个 splits 可组成 5 条独立回测路径。
 #
-# If all paths show similar Sharpe ratios → robust. If they vary wildly →
-# path-dependent (possibly overfit). Bailey et al. (2014) formalize this into
-# the **Probability of Backtest Overfitting (PBO)** — the fraction of paths
-# whose in-sample rank doesn't hold out-of-sample. We return to PBO in
-# Chapter 17 when assembling full backtest results.
+# 如果各路径的 Sharpe ratio 接近，说明结果较稳健；如果差异很大，
+# 说明结果依赖特定路径，可能存在过拟合。Bailey 等（2014）据此提出
+# **回测过拟合概率（Probability of Backtest Overfitting, PBO）**，
+# 衡量样本内排名无法延续到样本外的路径占比。第 17 章汇总完整回测结果时
+# 会进一步讨论 PBO。
 
 # %% [markdown]
 # ---
 #
-# ## 10. Putting It Together
+# ## 10. 综合应用
 #
-# ### CV Method Comparison
+# ### CV 方法比较
 #
-# | Method | Paths | Label Buffer | Feature Buffer | When to Use |
+# | 方法 | 路径数 | Label Buffer | Feature Buffer | 适用场景 |
 # |---|---|---|---|---|
-# | Walk-Forward | 1 | Yes | No (train < val) | Standard evaluation |
-# | Nested Walk-Forward | 1 per test year | Yes | No | Multi-year test with retuning |
-# | CPCV | Multiple | Yes | Yes | Robustness testing (Ch17) |
+# | Walk-Forward | 1 | 是 | 否（train < val） | 标准评估 |
+# | Nested Walk-Forward | 每个测试年度 1 条 | 是 | 否 | 逐年重新调参的多年测试 |
+# | CPCV | 多条 | 是 | 是 | 稳健性检验（第 17 章） |
 
 # %% [markdown]
-# ### From Config to Protocol
+# ### 从配置生成评估协议
 #
-# `WalkForwardConfig` encodes all CV design decisions in a single object.
-# Each case study's `config/setup.yaml` stores these commitments; downstream
-# notebooks load them via `get_cv_config()`.
+# `WalkForwardConfig` 将全部 CV 设计决策集中编码在一个对象中。
+# 每个案例研究的 `config/setup.yaml` 保存这些约定，后续 notebooks
+# 通过 `get_cv_config()` 加载。
 
 # %%
 config = WalkForwardConfig(
@@ -926,10 +912,10 @@ config_table = pd.DataFrame(
 config_table
 
 # %% [markdown]
-# ### Loading a Case Study Protocol
+# ### 加载案例研究的评估协议
 #
-# Each case study stores its CV protocol in `case_studies/{id}/config/setup.yaml`.
-# The `get_cv_config()` function loads it into a `WalkForwardConfig`.
+# 每个案例研究都在 `case_studies/{id}/config/setup.yaml` 中保存 CV 协议。
+# `get_cv_config()` 函数会将其加载为 `WalkForwardConfig`。
 
 # %%
 etf_config = get_cv_config("etfs")
@@ -939,44 +925,41 @@ for k, v in etf_config.model_dump().items():
     print(f"  {k}: {v}")
 
 # %% [markdown]
-# This protocol specifies 8 walk-forward splits with 10-year rolling
-# training windows, 1-year test windows, and a 21-trading-day label buffer
-# (matching the 1-month forward return labels). The holdout period
-# (2024–2025) is sealed for final confirmation.
+# 该协议包含 8 个 walk-forward splits，使用 10 年滚动训练窗口、1 年测试窗口，
+# 并设置 21 个交易日的 label buffer（与 1 个月前瞻收益标签一致）。
+# 2024-2025 年留出期保持封存，只用于最终确认。
 
 # %% [markdown]
 # ---
 #
-# ## Key Takeaways
+# ## 要点
 #
-# ### Decision-Time Admissibility
-# - The central constraint: only information available at decision time $t$
-#   can enter training for predictions at $t$
-# - Five leakage channels: label, standardization, threshold, survivorship,
-#   point-in-time
+# ### 决策时点可用性
+# - 核心约束：预测时点 $t$ 时，只有当时已经可得的信息才能进入训练过程
+# - 五类泄漏渠道：标签、标准化、阈值、幸存者偏差与时点数据
 #
-# ### Walk-Forward CV
-# - Training always precedes validation (respects temporal order)
-# - Expanding (all history) vs rolling (fixed window) — depends on regime beliefs
+# ### Walk-Forward 交叉验证
+# - 训练期始终位于验证期之前，保持时间顺序
+# - 扩展窗口使用全部历史，滚动窗口固定长度；选择取决于对市场 regime 的判断
 #
-# ### Label Buffer (Purging)
-# - Forward-looking labels can leak validation data into training
-# - Remove training samples within one label horizon of validation start
-# - Count in **trading days** using a proper market calendar
+# ### 标签缓冲区（Label Buffer / Purging）
+# - 前瞻标签可能把验证期数据泄漏到训练过程
+# - 剔除距离验证期起点不足一个标签期限的训练样本
+# - 使用正确的市场日历，按**交易日**计算间隔
 #
-# ### Feature Buffer (Embargo)
-# - Backward-looking features can leak validation data into training
-# - Matters in CPCV / k-fold where training follows validation in time
-# - Zero in pure walk-forward (training always precedes validation)
+# ### 特征缓冲区（Feature Buffer / Embargo）
+# - 回看型特征可能把验证期数据泄漏到训练过程
+# - 适用于训练区块在时间上位于验证区块之后的 CPCV / k-fold
+# - 纯 walk-forward 中训练期始终早于验证期，因此可设为零
 #
-# ### Nested Walk-Forward
-# - Outer loop advances test window; inner loop retunes hyperparameters
-# - Captures tuning instability — $\lambda^*$ should be stable across periods
+# ### 嵌套 Walk-Forward
+# - 外层循环推进测试窗口，内层循环重新调优超参数
+# - 用于识别调参不稳定性，$\lambda^*$ 应在不同时期保持相对稳定
 #
-# ### Combinatorial Purged CV
-# - Multiple backtest paths from the same data reveal robustness
-# - Connects to Probability of Backtest Overfitting (Bailey et al. 2014)
-# - Full treatment in Chapter 17
+# ### 组合式净化交叉验证（Combinatorial Purged CV）
+# - 用同一数据生成多条回测路径，以检验结果稳健性
+# - 与 Bailey 等（2014）提出的回测过拟合概率相联系
+# - 第 17 章将完整讨论
 #
-# **Next**: See `case_studies/*/01_feasibility_analysis.py` for applying these concepts
-# to real trading strategies.
+# **下一步**：阅读 `case_studies/*/01_feasibility_analysis.py`，了解这些方法
+# 如何用于实际交易策略。

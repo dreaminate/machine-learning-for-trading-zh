@@ -1,9 +1,9 @@
-"""Cross-dataset analytics for case study insights notebooks.
+"""案例研究 insights notebooks 的跨数据集分析工具。
 
-Replaces per-notebook JSON-loading patterns with direct registry queries.
-Each function returns a Polars DataFrame ready for analysis and visualization.
+使用直接 registry 查询替代各 notebook 自行加载 JSON 的模式。
+每个函数都返回可直接用于分析和可视化的 Polars DataFrame。
 
-Usage::
+用法::
 
     from case_studies.utils.analytics import (
         CASE_STUDY_IDS, PRIMARY_LABELS, SHORT_NAMES, DATASET_META,
@@ -57,7 +57,7 @@ DISPLAY_NAMES = {k: v["display_name"] for k, v in CASE_STUDY_META.items()}
 CHAPTER_TRACKS = {k: v["chapter_track"] for k, v in CASE_STUDY_META.items()}
 
 # ---------------------------------------------------------------------------
-# Canonical metadata (single source — replaces duplicated dicts in notebooks)
+# Canonical metadata：单一来源，替代 notebooks 中重复的字典。
 # ---------------------------------------------------------------------------
 
 CASE_STUDY_IDS = list(CASE_STUDY_META.keys())
@@ -112,12 +112,12 @@ CADENCE_MAP = {
 
 
 # ---------------------------------------------------------------------------
-# Internal helpers
+# 内部辅助函数。
 # ---------------------------------------------------------------------------
 
 
 def _cs_dir(case_study: str | None = None) -> Path:
-    """Resolve case study root, respecting ML4T_OUTPUT_DIR for test isolation."""
+    """解析案例研究根目录，并遵守 ML4T_OUTPUT_DIR 以隔离测试。"""
     import os
 
     output_dir = os.environ.get("ML4T_OUTPUT_DIR")
@@ -133,7 +133,7 @@ def _registry_path(case_study: str) -> Path:
 
 
 def _query(db_path: Path, sql: str, params: tuple = ()) -> pl.DataFrame:
-    """Execute SQL on a registry and return a Polars DataFrame."""
+    """在 registry 上执行 SQL，并返回 Polars DataFrame。"""
     if not db_path.exists():
         return pl.DataFrame()
     conn = sqlite3.connect(str(db_path))
@@ -148,7 +148,7 @@ def _query(db_path: Path, sql: str, params: tuple = ()) -> pl.DataFrame:
 
 
 # ---------------------------------------------------------------------------
-# Model IC queries
+# 模型 IC 查询。
 # ---------------------------------------------------------------------------
 
 
@@ -158,21 +158,21 @@ def load_model_ic(
     split: str = "validation",
     case_studies: list[str] | None = None,
 ) -> pl.DataFrame:
-    """Load IC metrics across case studies for specified model families.
+    """加载指定模型族在各案例研究中的 IC 指标。
 
-    Returns a DataFrame with columns:
+    返回的 DataFrame 包含以下列：
         case_study, family, config_name, label, split,
         checkpoint_value, ic_mean, ic_std
 
-    Parameters
-    ----------
+    参数
+    ----
     families : str or list of str, optional
-        Filter to specific families (e.g. "linear", ["gbm", "deep_learning"]).
-        None returns all families.
+        可选。筛选指定模型族，例如 "linear" 或 ["gbm", "deep_learning"]。
+        None 表示全部模型族。
     split : str
-        Prediction split to filter by ("validation" or "holdout").
+        用于筛选的预测 split，可为 "validation" 或 "holdout"。
     case_studies : list of str, optional
-        Case studies to query. None = all.
+        可选的案例研究列表。None 表示全部。
     """
     if isinstance(families, str):
         families = [families]
@@ -213,7 +213,7 @@ def load_model_ic(
         """
         df = _query(db_path, sql, tuple(params))
         if len(df) > 0:
-            # Cast columns to expected types (handles Null-type columns from empty aggregates)
+            # 转为预期类型，处理空聚合产生的 Null 类型列。
             col_types = {"checkpoint_value": pl.Int64, "ic_mean": pl.Float64, "ic_std": pl.Float64}
             casts = [
                 pl.col(c).cast(t, strict=False) for c, t in col_types.items() if c in df.columns
@@ -234,21 +234,20 @@ def resolve_best_prediction(
     family: str = "gbm",
     split: str = "validation",
 ) -> dict:
-    """Return rank-1 prediction-set metadata for (case_study, label, family).
+    """返回 `(case_study, label, family)` 的 rank-1 预测集 metadata。
 
-    Resolves the best-IC prediction set from `prediction_metrics` (sorted by
-    `ic_mean` descending). Useful for downstream notebooks (Ch16/17) that need
-    to consume registered upstream predictions without baking in a hash.
+    从 `prediction_metrics` 中解析 IC 最佳的预测集，按 `ic_mean` 降序排列。
+    第 16/17 章等下游 notebooks 可以借此使用已登记上游预测，而无需硬编码 hash。
 
-    Returns
-    -------
+    返回
+    ----
     dict
-        Keys: prediction_hash, config_name, ic_mean, ic_std, family, label, split.
+        键包括：prediction_hash, config_name, ic_mean, ic_std, family, label, split。
 
-    Raises
-    ------
+    异常
+    ----
     RuntimeError
-        If no prediction set matches (case_study, label, family, split).
+        没有预测集匹配 `(case_study, label, family, split)` 时抛出。
     """
     df = (
         load_model_ic([family], split=split, case_studies=[case_study])
@@ -271,9 +270,9 @@ def load_classification_metrics(
     split: str = "validation",
     case_studies: list[str] | None = None,
 ) -> pl.DataFrame:
-    """Load classification metrics (AUC-ROC, accuracy, etc.) from registries.
+    """从 registries 加载 AUC-ROC、accuracy 等分类指标。
 
-    Returns a DataFrame with columns:
+    返回的 DataFrame 包含以下列：
         case_study, family, config_name, label, split,
         ic_mean, auc_roc, accuracy, balanced_accuracy, log_loss, brier_score, auc_pr
     """
@@ -334,9 +333,9 @@ def load_best_ic_per_family(
     case_studies: list[str] | None = None,
     use_primary_label: bool = True,
 ) -> pl.DataFrame:
-    """Best IC per family per case study (one row per family-case_study pair).
+    """返回各案例、各模型族的最佳 IC，每个 family-case_study 对应一行。
 
-    Returns: case_study, display_name, family, config_name, label, ic_mean
+    返回：case_study, display_name, family, config_name, label, ic_mean。
     """
     all_ic = load_model_ic(families, split=split, case_studies=case_studies)
     if all_ic.is_empty():
@@ -358,7 +357,7 @@ def load_best_ic_per_family(
         .select("case_study", "family", "config_name", "label", "ic_mean")
     )
 
-    # Add display names
+    # 增加展示名称。
     name_rows = [{"case_study": k, "display_name": v} for k, v in SHORT_NAMES.items()]
     name_df = pl.DataFrame(name_rows)
     best = best.join(name_df, on="case_study", how="left")
@@ -367,7 +366,7 @@ def load_best_ic_per_family(
 
 
 # ---------------------------------------------------------------------------
-# Backtest queries
+# 回测查询。
 # ---------------------------------------------------------------------------
 
 
@@ -386,23 +385,23 @@ def load_chapter_backtests(
     case_studies: list[str] | None = None,
     metrics: list[str] | None = None,
 ) -> pl.DataFrame:
-    """Load backtest results for a pipeline stage across case studies.
+    """加载各案例研究在指定 pipeline 阶段的回测结果。
 
-    Returns a DataFrame with columns:
+    返回的 DataFrame 包含以下列：
         case_study, display_name, backtest_hash, prediction_hash,
         family, config_name, label, spec_json,
-        plus one column per metric (sharpe, sortino, etc.)
+        并为 sharpe、sortino 等每项指标提供一列。
 
-    Parameters
-    ----------
+    参数
+    ----
     chapter : str
-        Legacy chapter tag (e.g. "ch16"). Mapped to stage automatically.
+        旧版章节标签，例如 "ch16"；自动映射到 stage。
     stage : str, optional
-        Pipeline stage to filter by. Overrides chapter mapping.
+        可选的 pipeline 阶段；传入后覆盖 chapter 映射。
     case_studies : list of str, optional
-        Case studies to query. None = all.
+        可选的案例研究列表。None 表示全部。
     metrics : list of str, optional
-        Metrics to pivot. None = all available.
+        可选的待透视指标列表。None 表示全部可用指标。
     """
     cs_list = case_studies or CASE_STUDY_IDS
     resolved_stage = stage or _CHAPTER_TO_STAGE.get(chapter, chapter)
@@ -413,7 +412,7 @@ def load_chapter_backtests(
         if not db_path.exists():
             continue
 
-        # Prefer stage column; fall back to spec_json LIKE for un-migrated DBs
+        # 优先使用 stage 列；对尚未迁移的数据库回退到 spec_json LIKE。
         sql = """
             SELECT
                 b.backtest_hash,
@@ -438,9 +437,9 @@ def load_chapter_backtests(
 
     result = pl.concat(frames, how="diagonal_relaxed")
 
-    # Filter to requested metrics (select only those columns)
+    # 只选择请求的指标列。
     if metrics:
-        # Keep meta columns + requested metric columns
+        # 保留 metadata 列与请求的指标列。
         meta_cols = [
             "case_study",
             "backtest_hash",
@@ -454,12 +453,12 @@ def load_chapter_backtests(
         keep += [c for c in metrics if c in result.columns]
         result = result.select(keep)
 
-    # Drop internal columns from bm.* join
+    # 删除 bm.* 连接产生的内部列。
     drop_cols = [c for c in ["computed_at"] if c in result.columns]
     if drop_cols:
         result = result.drop(drop_cols)
 
-    # Add display names
+    # 增加展示名称。
     name_rows = [{"case_study": k, "display_name": v} for k, v in SHORT_NAMES.items()]
     name_df = pl.DataFrame(name_rows)
     result = result.join(name_df, on="case_study", how="left")
@@ -468,69 +467,63 @@ def load_chapter_backtests(
 
 
 # ---------------------------------------------------------------------------
-# Spec parsing helpers
+# Spec 解析辅助函数。
 # ---------------------------------------------------------------------------
 
 
 def parse_backtest_spec(spec_json: str) -> dict:
-    """Parse a backtest spec_json string into a dict."""
+    """将回测 spec_json 字符串解析为字典。"""
     return json.loads(spec_json)
 
 
 def extract_cost_bps(spec_json: str) -> float:
-    """Extract total cost (commission + slippage) in bps from a backtest spec."""
+    """从回测 spec 提取以 bps 计的总成本，即佣金加滑点。"""
     spec = parse_backtest_spec(spec_json)
     costs = cost_view(spec)
     return float(costs.get("commission_bps", 0.0)) + float(costs.get("slippage_bps", 0.0))
 
 
 def extract_allocator(spec_json: str) -> str:
-    """Extract allocation method from a backtest spec."""
+    """从回测 spec 提取资产配置方法。"""
     spec = parse_backtest_spec(spec_json)
     allocation = strategy_view(spec).get("allocation") or {}
     return allocation.get("method", "unknown")
 
 
-# nasdaq100_microstructure deploys the cost-feasible *ensemble* carrier
-# (developed in 20.4). resolve_canonical_rank1_lineage returns the
-# non-deployed full-universe val-max gbm instead, so the ensemble's training
-# hash and validation backtest are pinned here. See agents
-# UNCERTAINTY_ARCHITECTURE / Ch20 audit.
+# nasdaq100_microstructure 部署的是第 20.4 节开发的 cost-feasible *ensemble* carrier。
+# resolve_canonical_rank1_lineage 返回的是未部署、完整投资范围的 val-max GBM，
+# 因此这里固定 ensemble 的 training hash 和 validation 回测。详见 agents
+# UNCERTAINTY_ARCHITECTURE / 第 20 章审计。
 _NASDAQ_ENSEMBLE_TRAINING_HASH = "a9f04b886b9a"
 _NASDAQ_ENSEMBLE_VAL_HASH = "4e939dee0a5f"
 
 
 def _strategy_signature(spec_json: str) -> str:
-    """Identity of a backtest's signal + allocation config, ignoring cost.
+    """返回回测的“信号 + 资产配置”身份，不计成本。
 
-    The cost sweep holds the strategy fixed and varies only commission +
-    slippage, so every cost-grid run for one carrier shares this signature.
-    A single training hash can host more than one carrier (e.g. a signal-only
-    eq-weight series alongside an allocator series); matching the signature
-    selects the deployed one rather than a sibling.
+    成本扫描固定策略，只改变佣金与滑点，因此同一 carrier 的全部成本网格运行共享该
+    signature。单个 training hash 可能包含多个 carrier，例如纯信号等权序列与 allocator
+    序列并存；按 signature 匹配可以选择已部署版本，而不是同级兄弟版本。
     """
     sv = strategy_view(parse_backtest_spec(spec_json))
     return json.dumps([sv.get("signal"), sv.get("allocation")], sort_keys=True)
 
 
 def load_carrier_cost_curves(case_studies: list[str] | None = None) -> pl.DataFrame:
-    """Cost-sensitivity curves for each case study's *deployed carrier*.
+    """返回各案例研究*已部署 carrier*的成本敏感性曲线。
 
-    The carrier is the highest-validation-Sharpe configuration across the
-    signal, allocation, and risk-overlay stages, resolved via
-    ``resolve_canonical_rank1_lineage``. The cost sweep (Ch18) holds that
-    carrier's signal and allocation fixed while varying commission +
-    slippage, so the breakeven implied here is the carrier's own cost
-    survival — not that of whichever allocator happened to be best at zero
-    cost (which need not be the deployed strategy). Rows are matched to the
-    carrier's exact strategy signature, so a sibling series sharing the
-    training hash (e.g. a signal-only eq-weight run) is excluded.
+    Carrier 由 ``resolve_canonical_rank1_lineage`` 解析，是 signal、allocation 与
+    risk-overlay 阶段中 validation Sharpe 最高的配置。第 18 章成本扫描固定该 carrier
+    的信号与资产配置，只改变佣金和滑点，因此这里推导的盈亏平衡点表示 carrier 自身
+    的成本存活能力，而不是零成本下偶然最佳的 allocator；后者未必是部署策略。
+    记录按 carrier 的精确策略 signature 匹配，因此共享 training hash 的兄弟序列，
+    例如纯信号等权运行，会被排除。
 
-    Returns tidy rows ``[case_study, display_name, cadence, label,
-    allocator, cost_bps, sharpe, total_return, max_drawdown]`` on the
-    validation split, sorted by ``cost_bps`` within each case study.
+    返回 validation split 的 tidy rows：``[case_study, display_name, cadence, label,
+    allocator, cost_bps, sharpe, total_return, max_drawdown]``，并在各案例内部按
+    ``cost_bps`` 排序。
     """
-    # Lazy import avoids a module-load cycle (strategy_analysis is heavier).
+    # 延迟导入可避免模块加载循环；strategy_analysis 更重。
     from case_studies.utils.strategy_analysis import resolve_canonical_rank1_lineage
 
     cs_list = case_studies or CASE_STUDY_IDS
@@ -550,7 +543,7 @@ def load_carrier_cost_curves(case_studies: list[str] | None = None) -> pl.DataFr
         if not db_path.exists():
             continue
 
-        # Resolve the deployed carrier's training hash and its strategy spec.
+        # 解析已部署 carrier 的 training hash 与策略 spec。
         if cs_id == "nasdaq100_microstructure":
             training_hash = _NASDAQ_ENSEMBLE_TRAINING_HASH
             spec_df = _query(
@@ -600,8 +593,8 @@ def load_carrier_cost_curves(case_studies: list[str] | None = None) -> pl.DataFr
         return pl.DataFrame()
 
     result = pl.concat(frames, how="diagonal_relaxed")
-    # A signature-matched carrier should be one row per cost level, but guard
-    # against any residual duplicate deterministically (keep best Sharpe).
+    # Signature 匹配的 carrier 在每个成本水平应只有一行；若仍有重复，
+    # 以确定性方式保留 Sharpe 最佳记录。
     result = result.sort(["case_study", "cost_bps", "sharpe"]).unique(
         subset=["case_study", "cost_bps"], keep="last", maintain_order=True
     )

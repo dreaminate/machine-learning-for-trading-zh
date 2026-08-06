@@ -1,89 +1,89 @@
-# Chapter 5: Strategy Definition - Codebase Analysis
+# 第 5 章：策略定义 - 代码库分析
 
-**Generated**: 2026-01-25
-**Analysis Type**: Deep Architecture & Pattern Review
-
----
-
-## Executive Summary
-
-Chapter 5 is a **mature, well-architected** educational codebase demonstrating strategy pre-specification. The code quality is high with consistent patterns, strong documentation, and proper separation of concerns. The architecture follows a **hypothesis-driven exploration** pattern rather than a production trading system pattern.
-
-**Overall Quality**: ★★★★☆ (4/5) - Publication-ready with minor improvements possible
+**生成日期**：2026-01-25
+**分析类型**：架构与模式审查
 
 ---
 
-## Architecture Overview
+## 执行摘要
+
+第 5 章面向策略预定义教学。代码模式一致，文档充分，职责划分清楚。整体采用**假设驱动的探索研究**模式，而不是生产交易系统模式。
+
+**总体质量**：★★★★☆（4/5）。已接近出版要求，仍有少量改进空间。
+
+---
+
+## 架构总览
 
 ```
 06_strategy_definition/
-├── chapter/                    # Book manuscript (section-based workflow)
-│   ├── draft.md               # Auto-generated from sections
-│   ├── summary.md             # Chapter scope definition
-│   ├── bibliography.md        # Academic references
-│   └── sections/              # 10 section files (ground truth)
+├── chapter/                    # 图书正文（按小节组织）
+│   ├── draft.md               # 根据各小节自动生成
+│   ├── summary.md             # 本章范围说明
+│   ├── bibliography.md        # 学术参考文献
+│   └── sections/              # 10 个小节文件（内容基准）
 │
-├── code/                      # 5 Jupytext notebooks (~4,500 LOC)
-│   ├── 01_etf_momentum.py     # ETF correlation, regime, rotation (858 lines)
-│   ├── 02_crypto_premium.py   # Funding rate mean reversion (792 lines)
-│   ├── 03_algoseek_intraday.py # Microstructure exploration (817 lines)
-│   ├── 04_aqr_factor_performance.py # Century of factor evidence (1,395 lines)
-│   └── 05_strategy_term_sheet_template.py # Python dataclasses (694 lines)
+├── code/                      # 5 个 Jupytext notebook（约 4,500 行代码）
+│   ├── 01_etf_momentum.py     # ETF 相关性、regime 与轮动（858 行）
+│   ├── 02_crypto_premium.py   # 资金费率均值回归（792 行）
+│   ├── 03_algoseek_intraday.py # 市场微观结构探索（817 行）
+│   ├── 04_aqr_factor_performance.py # 百年因子证据（1,395 行）
+│   └── 05_strategy_term_sheet_template.py # Python dataclass（694 行）
 │
-├── term_sheets/               # 8 completed strategy specifications
-├── catalog/                   # 5 notebook metadata JSON files
-├── figures/                   # Book figures (AI-generated + notebook)
-└── reviews/                   # Code review artifacts
+├── term_sheets/               # 8 份完整的策略说明书
+├── catalog/                   # 5 份 notebook 元数据 JSON 文件
+├── figures/                   # 图书插图（生成图与 notebook 图表）
+└── reviews/                   # 代码审查记录
 ```
 
-### Pattern: Hypothesis-Driven Exploration
+### 模式：假设驱动的探索研究
 
-The codebase follows a clear pedagogical pattern:
+代码库遵循清晰的教学模式：
 
 ```
-1. Data Contract (documented assumptions)
+1. 数据契约（记录假设）
       ↓
-2. Configuration Dataclass (frozen, versioned)
+2. 配置 Dataclass（冻结、版本化）
       ↓
-3. Exploratory Analysis (correlation, distribution, regime)
+3. 探索性分析（相关性、分布、regime）
       ↓
-4. Event Study (with cooldown, forward returns)
+4. 事件研究（含冷却期和前瞻收益）
       ↓
-5. Key Priors Summary (for Term Sheet)
+5. 关键先验汇总（用于策略说明书）
 ```
 
 ---
 
-## Code Quality Assessment
+## 代码质量评估
 
-### Strengths
+### 优势
 
-| Aspect | Score | Evidence |
+| 方面 | 评分 | 依据 |
 |--------|-------|----------|
-| **Documentation** | ★★★★★ | Every notebook has purpose, data contract, assumptions, limitations |
-| **Type Safety** | ★★★★☆ | Frozen dataclasses, type hints in key functions |
-| **Polars Usage** | ★★★★★ | Proper lazy API, `.over()` windows, no pandas except boundaries |
-| **Time Handling** | ★★★★★ | Time-based joins (not shifts), timezone-aware, tolerance parameters |
-| **Point-in-Time** | ★★★★☆ | Rolling z-scores, macro lag handling, clear look-ahead warnings |
+| **文档** | ★★★★★ | 每个 notebook 都说明目的、数据契约、假设与局限 |
+| **类型安全** | ★★★★☆ | 关键函数使用冻结 dataclass 和类型提示 |
+| **Polars 使用** | ★★★★★ | 正确使用 Lazy API 和 `.over()` 窗口；只在接口边界使用 pandas |
+| **时间处理** | ★★★★★ | 使用基于时间的 join 而非 shift；处理时区并设置容差参数 |
+| **时点正确性** | ★★★★☆ | 使用滚动 z-score、宏观数据滞后，并明确提示前视偏差 |
 
-### Patterns Observed
+### 观察到的模式
 
-#### 1. Configuration Dataclasses (Excellent)
+#### 1. 配置 Dataclass
 
 ```python
 @dataclass(frozen=True)
 class EtfExplorationConfig:
-    """Configuration for ETF momentum exploration (Chapter 2)."""
+    """ETF 动量探索配置（第 2 章）。"""
     start_date_str: str = "2007-01-01"
     trading_days_per_year: int = 252
-    momentum_formation_days: int = 126  # 6 months
-    skip_month_days: int = 21  # Skip most recent month
-    # ... etc
+    momentum_formation_days: int = 126  # 6 个月
+    skip_month_days: int = 21  # 跳过最近 1 个月
+    # 其余参数略
 ```
 
-**Benefit**: Immutable, documented, single source of truth for notebook parameters.
+**作用**：配置不可变且有文档说明，是 notebook 参数的单一事实来源。
 
-#### 2. Time-Based Forward Returns (Production-Quality)
+#### 2. 基于时间的前瞻收益
 
 ```python
 def _compute_forward_returns_hourly(
@@ -97,9 +97,9 @@ def _compute_forward_returns_hourly(
 ) -> pl.DataFrame:
 ```
 
-**Pattern**: Uses `join_asof` with tolerance instead of `.shift()` to handle gaps correctly.
+**模式**：使用带容差的 `join_asof`，而不是 `.shift()`，以正确处理时间缺口。
 
-#### 3. Event Study with Proper Cooldown
+#### 3. 带正确冷却期的事件研究
 
 ```python
 def event_study_with_cooldown(
@@ -109,9 +109,9 @@ def event_study_with_cooldown(
 ) -> pl.DataFrame:
 ```
 
-**Pattern**: Stateful thinning that compares to last KEPT event, not previous event.
+**模式**：采用有状态抽稀，与上一个保留事件比较，而不是与上一个原始事件比较。
 
-#### 4. Strategy Term Sheet as Python Dataclass
+#### 4. 使用 Python Dataclass 定义策略说明书
 
 ```python
 @dataclass
@@ -126,36 +126,36 @@ class StrategyTermSheet:
     validation: ValidationPlan
 ```
 
-**Benefit**: Enforces structure, enables JSON/YAML export, supports version control.
+**作用**：统一文档结构，支持导出 JSON/YAML，也便于版本控制。
 
 ---
 
-## Component Inventory
+## 组件清单
 
-### Notebooks (5)
+### Notebook（5 个）
 
-| Notebook | Purpose | Data Sources | Lines | Quality |
+| Notebook | 用途 | 数据来源 | 行数 | 质量 |
 |----------|---------|--------------|-------|---------|
-| `01_etf_momentum` | Correlation, regime, rotation | ETF Universe, FRED | 858 | ★★★★★ |
-| `02_crypto_premium` | Funding rate mean reversion | Binance Premium/OHLCV | 792 | ★★★★★ |
-| `03_algoseek_intraday` | Microstructure exploration | AlgoSeek NASDAQ100 | 817 | ★★★★☆ |
-| `04_aqr_factor_performance` | Century of factor evidence | AQR, Fama-French | 1,395 | ★★★★★ |
-| `05_strategy_term_sheet_template` | Interactive Term Sheet | None | 694 | ★★★★★ |
+| `01_etf_momentum` | 相关性、regime 与轮动 | ETF 标的池、FRED | 858 | ★★★★★ |
+| `02_crypto_premium` | 资金费率均值回归 | Binance Premium/OHLCV | 792 | ★★★★★ |
+| `03_algoseek_intraday` | 市场微观结构探索 | AlgoSeek NASDAQ100 | 817 | ★★★★☆ |
+| `04_aqr_factor_performance` | 百年因子证据 | AQR、Fama-French | 1,395 | ★★★★★ |
+| `05_strategy_term_sheet_template` | 交互式策略说明书 | 无 | 694 | ★★★★★ |
 
-### Term Sheets (8)
+### 策略说明书（8 份）
 
-| Term Sheet | Classification | Status |
+| 策略说明书 | 分类 | 状态 |
 |------------|----------------|--------|
-| `etf_momentum__rotational_momentum.md` | Price-Based | Complete |
-| `crypto_premium__premium_funding_reversal.md` | Structural | Complete |
-| `nasdaq100_reversal__intraday_orderflow_reversal.md` | Structural | Complete |
-| `us_factors__cross_sectional_factor_momentum.md` | Price-Based | Complete |
-| `futures_carry__term_structure_momentum.md` | Structural | Complete |
-| `fx_momentum__cross_sectional_momentum.md` | Price-Based | Complete |
-| `algoseek_sp500__options_volatility_alpha.md` | Structural | Complete |
-| `etf_momentum.md` | Price-Based | Legacy (use etf_momentum version) |
+| `etf_momentum__rotational_momentum.md` | 价格型 | 完成 |
+| `crypto_premium__premium_funding_reversal.md` | 结构型 | 完成 |
+| `nasdaq100_reversal__intraday_orderflow_reversal.md` | 结构型 | 完成 |
+| `us_factors__cross_sectional_factor_momentum.md` | 价格型 | 完成 |
+| `futures_carry__term_structure_momentum.md` | 结构型 | 完成 |
+| `fx_momentum__cross_sectional_momentum.md` | 价格型 | 完成 |
+| `algoseek_sp500__options_volatility_alpha.md` | 结构型 | 完成 |
+| `etf_momentum.md` | 价格型 | 旧版（改用 `etf_momentum__rotational_momentum.md`） |
 
-### Chapter Sections (10)
+### 章节小节（10 个）
 
 ```
 00_preamble.md
@@ -172,11 +172,11 @@ class StrategyTermSheet:
 
 ---
 
-## Data Flow Architecture
+## 数据流架构
 
 ```
                     ┌─────────────────┐
-                    │   Data Layer    │
+                    │     数据层      │
                     │ (utils, DATA_DIR)│
                     └────────┬────────┘
                              │
@@ -184,189 +184,192 @@ class StrategyTermSheet:
         │                    │                    │
         ▼                    ▼                    ▼
 ┌───────────────┐  ┌───────────────┐  ┌───────────────┐
-│  ETF Universe │  │ Crypto Premium│  │   AlgoSeek    │
-│   + FRED      │  │   + OHLCV     │  │  Minute Bars  │
+│   ETF 标的池   │  │  加密货币溢价  │  │   AlgoSeek    │
+│   + FRED      │  │   + OHLCV     │  │   分钟 Bar    │
 └───────┬───────┘  └───────┬───────┘  └───────┬───────┘
         │                  │                  │
         ▼                  ▼                  ▼
 ┌───────────────────────────────────────────────────┐
-│              Exploration Notebooks                │
-│  (correlation, regime, event study, statistics)   │
+│                  探索研究 Notebooks                │
+│          （相关性、regime、事件研究、统计）          │
 └───────────────────────┬───────────────────────────┘
                         │
                         ▼
 ┌───────────────────────────────────────────────────┐
-│               Strategy Term Sheets                │
-│    (hypothesis, blueprint, feasibility, validation)│
+│                    策略说明书                       │
+│           （假设、蓝图、可行性、验证方案）            │
 └───────────────────────────────────────────────────┘
                         │
                         ▼
-               Downstream Chapters
-           (Ch7 features, Ch17 backtest)
+                      后续章节
+              （第 7 章特征、第 17 章回测）
 ```
 
 ---
 
-## Statistical Methods Used
+## 使用的统计方法
 
-### Factor Analysis (04_aqr_factor_performance.py)
+### 因子分析（`04_aqr_factor_performance.py`）
 
-| Method | Implementation | Quality |
+| 方法 | 实现 | 质量 |
 |--------|----------------|---------|
-| Newey-West HAC t-stat | `calculate_mean_return_tstat()` | ★★★★★ |
-| Lo (2002) Sharpe SE | `calculate_sharpe_stats()` | ★★★★★ |
-| Max Drawdown | `calculate_max_drawdown()` | ★★★★☆ |
-| Rolling Correlation | `pl.rolling_corr()` native | ★★★★★ |
+| Newey-West HAC t 统计量 | `calculate_mean_return_tstat()` | ★★★★★ |
+| Lo（2002）Sharpe 标准误 | `calculate_sharpe_stats()` | ★★★★★ |
+| 最大回撤 | `calculate_max_drawdown()` | ★★★★☆ |
+| 滚动相关系数 | Polars 原生 `pl.rolling_corr()` | ★★★★★ |
 
-**Notable**: Proper distinction between Harvey et al. (2016) mean-return t-stat (for factor discovery) and Lo (2002) Sharpe ratio significance (for performance).
+这里要区分 Harvey 等（2016）的平均收益 t 统计量（用于因子发现），以及 Lo（2002）的 Sharpe ratio 显著性检验（用于绩效评估）。
 
-### Momentum Analysis (01_etf_momentum.py)
+### 动量分析（`01_etf_momentum.py`）
 
-| Method | Implementation | Quality |
+| 方法 | 实现 | 质量 |
 |--------|----------------|---------|
-| Cross-sectional quintile ranking | `.rank("ordinal").over("timestamp")` | ★★★★★ |
-| 6-1 Momentum (skip-month) | Vectorized with `.shift()` | ★★★★★ |
-| Yield curve regime filter | FRED data with 2-bday lag | ★★★★★ |
-| Rotation simulation | Month-by-month loop (pedagogical) | ★★★★☆ |
+| 横截面五分位排序 | `.rank("ordinal").over("timestamp")` | ★★★★★ |
+| 6-1 动量（跳过最近 1 个月） | 使用 `.shift()` 向量化实现 | ★★★★★ |
+| 收益率曲线 regime 筛选 | FRED 数据，滞后 2 个工作日 | ★★★★★ |
+| 轮动模拟 | 按月循环（用于教学） | ★★★★☆ |
 
-### Event Studies (02_crypto_premium.py, 03_algoseek_intraday.py)
+### 事件研究（`02_crypto_premium.py`、`03_algoseek_intraday.py`）
 
-| Method | Implementation | Quality |
+| 方法 | 实现 | 质量 |
 |--------|----------------|---------|
-| Rolling z-score | Point-in-time (168h window) | ★★★★★ |
-| Event cooldown | Stateful per-group thinning | ★★★★★ |
-| Forward returns | Time-based join with tolerance | ★★★★★ |
-| Winsorization | Global quantiles (exploration only) | ★★★★☆ |
+| 滚动 z-score | 符合时点要求（168 小时窗口） | ★★★★★ |
+| 事件冷却期 | 分组执行有状态抽稀 | ★★★★★ |
+| 前瞻收益 | 带容差的时间 join | ★★★★★ |
+| Winsorization | 全局分位数（仅用于探索） | ★★★★☆ |
 
 ---
 
-## Improvement Recommendations
+## 改进建议
 
-### Priority 1: Minor Code Improvements
+### 优先级 1：小型代码改进
 
-1. **Add `__all__` exports to notebooks** for potential module reuse:
+1. **为 notebook 添加 `__all__` 导出列表**，以支持潜在模块复用：
+
    ```python
    __all__ = ["EtfExplorationConfig", "calculate_momentum_score"]
    ```
 
-2. **Extract common utilities** to shared module:
-   - `_compute_forward_returns_*` functions appear in multiple notebooks
-   - `_event_cooldown_filter` is duplicated
-   - Could live in `utils/exploration.py`
+2. **把通用工具抽到共享模块**：
+   - `_compute_forward_returns_*` 函数出现在多个 notebook 中
+   - `_event_cooldown_filter` 存在重复
+   - 可以放入 `utils/exploration.py`
 
-3. **Add catalog entry for `etf_momentum.md` legacy term sheet** or remove:
-   - Currently `etf_momentum.md` exists alongside `etf_momentum__rotational_momentum.md`
-   - Confusing which is canonical
+3. **为旧版策略说明书 `etf_momentum.md` 添加 catalog 条目，或将其移除**：
+   - 当前 `etf_momentum.md` 与 `etf_momentum__rotational_momentum.md` 并存
+   - 容易混淆哪一份是规范版本
 
-### Priority 2: Documentation Enhancements
+### 优先级 2：文档增强
 
-1. **Add notebook execution order** to README.md:
+1. **在 README.md 中添加 notebook 执行顺序**：
+
    ```markdown
-   ## Execution Order
-   1. 01_etf_momentum.py (ETF data exploration)
-   2. 02_crypto_premium.py (crypto case study)
+   ## 执行顺序
+   1. 01_etf_momentum.py（ETF 数据探索）
+   2. 02_crypto_premium.py（加密货币案例研究）
    ...
    ```
 
-2. **Document term sheet naming convention**:
-   - Pattern: `{dataset}__{strategy_type}.md`
-   - Examples: `etf_momentum__rotational_momentum.md`, `crypto_premium__premium_funding_reversal.md`
+2. **记录策略说明书命名约定**：
+   - 格式：`{dataset}__{strategy_type}.md`
+   - 示例：`etf_momentum__rotational_momentum.md`、`crypto_premium__premium_funding_reversal.md`
 
-### Priority 3: Testing Coverage
+### 优先级 3：测试覆盖
 
-1. **Add unit tests for statistical functions**:
-   - `calculate_mean_return_tstat()` - verify against known values
-   - `calculate_sharpe_stats()` - test Lo (2002) SE calculation
-   - `_event_cooldown_filter()` - edge cases
+1. **为统计函数添加单元测试**：
+   - `calculate_mean_return_tstat()`：用已知值验证
+   - `calculate_sharpe_stats()`：检验 Lo（2002）标准误计算
+   - `_event_cooldown_filter()`：检验边界情况
 
-2. **Add data contract validation tests**:
-   - Verify parquet schemas match documented contracts
-   - Check for expected columns and dtypes
-
----
-
-## Risk Areas
-
-### Low Risk (Acceptable)
-
-| Area | Observation | Mitigation |
-|------|-------------|------------|
-| Pandas boundary | Matplotlib/scipy require pandas | Minimal, conversion at boundary only |
-| Global winsorization | Uses full-sample quantiles | Documented as exploration-only |
-| Loop in rotation sim | Month-by-month for clarity | Acceptable for pedagogy |
-
-### Medium Risk (Monitor)
-
-| Area | Observation | Mitigation |
-|------|-------------|------------|
-| Duplicate term sheets | `etf_momentum.md` vs `etf_momentum__*.md` | Clarify canonical version |
-| Hardcoded magic numbers | Some thresholds in notebook body | Move to config dataclass |
-| Missing type hints | Helper functions lack full typing | Add for production reuse |
+2. **添加数据契约验证测试**：
+   - 验证 Parquet schema 与文档中的契约一致
+   - 检查预期字段和数据类型
 
 ---
 
-## Dependency Analysis
+## 风险区域
 
-### External Dependencies
+### 低风险（可接受）
+
+| 范围 | 观察 | 应对方式 |
+|------|-------------|------------|
+| pandas 接口边界 | Matplotlib/scipy 需要 pandas | 只在接口边界做最小范围转换 |
+| 全局 Winsorization | 使用全样本分位数 | 已注明仅用于探索研究 |
+| 轮动模拟中的循环 | 为便于理解而按月循环 | 教学场景可以接受 |
+
+### 中等风险（需要关注）
+
+| 范围 | 观察 | 应对方式 |
+|------|-------------|------------|
+| 策略说明书重复 | `etf_momentum.md` 与 `etf_momentum__*.md` 并存 | 明确规范版本 |
+| 硬编码参数 | notebook 正文中存在部分阈值 | 移入配置 dataclass |
+| 类型提示不完整 | 辅助函数未完整标注类型 | 在生产复用前补齐 |
+
+---
+
+## 依赖分析
+
+### 外部依赖
 
 ```python
-# Core
-polars          # DataFrames (primary)
-numpy           # Numerical operations
-pandas          # Boundary conversions only
-plotly          # Visualization
+# 核心依赖
+polars          # 主要 DataFrame 工具
+numpy           # 数值运算
+pandas          # 仅用于接口边界转换
+plotly          # 可视化
 
-# Domain
-scipy.stats     # Statistical tests
-IPython.display # Jupyter rendering
+# 领域依赖
+scipy.stats     # 统计检验
+IPython.display # Jupyter 渲染
 
 # ML4T
-utils           # DATA_DIR, paths
+utils           # DATA_DIR、路径
 ml4t.data.providers  # AQR, Fama-French
 ```
 
-### Internal Dependencies
+### 内部依赖
 
 ```
 05_strategy_term_sheet_template.py
-    ↓ exports
-StrategyTermSheet (dataclass)
-    ↓ used by
-term_sheets/*.md (via to_markdown())
+    ↓ 导出
+StrategyTermSheet（dataclass）
+    ↓ 供以下文件使用
+term_sheets/*.md（通过 to_markdown() 生成）
 ```
 
 ---
 
-## Alignment with Book Standards
+## 与图书标准的对齐
 
-| Standard | Compliance | Notes |
+| 标准 | 符合程度 | 说明 |
 |----------|------------|-------|
-| Polars-first | ✅ Full | No pandas except visualization boundaries |
-| Frozen config dataclass | ✅ Full | All notebooks use this pattern |
-| Time-based joins | ✅ Full | No `.shift()` for forward returns |
-| Data contracts documented | ✅ Full | Every notebook has contract table |
-| Output to `figures/` only | ✅ Full | No ad-hoc file saves |
-| No code in chapter text | ✅ Full | References notebooks by name |
-| TEST mode support | ⚠️ Partial | Not all notebooks have explicit TEST guards |
+| Polars 优先 | ✅ 完全符合 | 除可视化接口边界外不使用 pandas |
+| 冻结配置 dataclass | ✅ 完全符合 | 所有 notebook 都使用该模式 |
+| 基于时间的 join | ✅ 完全符合 | 前瞻收益不使用 `.shift()` |
+| 数据契约文档 | ✅ 完全符合 | 每个 notebook 都有契约表 |
+| 只向 `figures/` 输出 | ✅ 完全符合 | 不临时保存其他文件 |
+| 章节正文不嵌入代码 | ✅ 完全符合 | 通过 notebook 名称引用 |
+| TEST 模式支持 | ⚠️ 部分符合 | 并非所有 notebook 都有显式 TEST guard |
 
 ---
 
-## Summary
+## 总结
 
-Chapter 5 demonstrates **exemplary educational code architecture**:
+第 5 章的教育型代码架构包括：
 
-1. **Clear separation**: Data contracts → Config → Analysis → Summary
-2. **Proper statistics**: Newey-West HAC, Lo Sharpe SE, time-based forward returns
-3. **Point-in-time discipline**: Rolling z-scores, macro lag handling
-4. **Versioned artifacts**: Term sheets as structured documents
+1. **职责清晰**：数据契约 -> 配置 -> 分析 -> 汇总
+2. **统计方法得当**：Newey-West HAC、Lo Sharpe 标准误、基于时间的前瞻收益
+3. **遵守时点纪律**：滚动 z-score、宏观数据滞后处理
+4. **产物可版本化**：策略说明书采用结构化文档
 
-**Recommended actions**:
-- Extract common utilities to reduce duplication
-- Clarify canonical term sheet naming
-- Add unit tests for statistical functions
+**建议动作**：
 
-**Overall**: Ready for publication with minor cleanup.
+- 抽取通用工具以减少重复
+- 澄清策略说明书的规范命名
+- 为统计函数添加单元测试
+
+**总体判断**：完成少量清理后即可出版。
 
 ---
 
-*Analysis performed by Claude Code /development:analyze*
+*分析记录：Claude Code `/development:analyze`*

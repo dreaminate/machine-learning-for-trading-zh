@@ -1,10 +1,10 @@
-"""Tests for calendar-aware backtest schedule resolution and execution delay mapping.
+"""测试交易日历感知的回测调度解析与执行延迟映射。
 
-These tests validate the fixes for:
-- Finding 1: Calendar-named cadences must use actual calendar dates, not elapsed time
-- Finding 2: Execution delay mapping must be explicit, not substring-based
-- Finding 3: Session enforcement must be enabled for CME
-- Finding 4: Vectorized path must use resolved schedule, not gather_every
+本文件验证以下修正：
+- 问题 1：以日历命名的调仓频率必须使用实际日期，不能按流逝时长近似。
+- 问题 2：执行延迟必须显式映射，不能依赖子字符串判断。
+- 问题 3：CME 回测必须启用交易时段约束。
+- 问题 4：向量化路径必须使用解析后的调度，不能使用 ``gather_every`` 抽样。
 """
 
 from datetime import datetime
@@ -13,28 +13,28 @@ import polars as pl
 import pytest
 
 # ---------------------------------------------------------------------------
-# resolve_rebalance_timestamps tests
+# resolve_rebalance_timestamps 测试
 # ---------------------------------------------------------------------------
 
 
 def _make_weekday_series(start: str, end: str) -> pl.Series:
-    """Create a daily timestamp series (weekdays only, simulating trading days)."""
+    """构造仅含工作日的日频时间戳序列，用于模拟交易日。"""
     dates = pl.date_range(
         pl.lit(datetime.strptime(start, "%Y-%m-%d")),
         pl.lit(datetime.strptime(end, "%Y-%m-%d")),
         interval="1d",
         eager=True,
     )
-    # Filter to weekdays (Mon=1..Fri=5 in Polars)
+    # 仅保留工作日（Polars 中周一为 1，周五为 5）
     df = pl.DataFrame({"ts": dates}).filter(pl.col("ts").dt.weekday() <= 5)
     return df["ts"].sort()
 
 
 class TestResolveRebalanceTimestamps:
-    """Test calendar-aware schedule resolution."""
+    """测试交易日历感知的调度解析。"""
 
     def test_monthly_month_end_returns_actual_month_ends(self):
-        """ETF scenario: monthly_month_end must return last session of each month."""
+        """ETF 场景下，``monthly_month_end`` 必须返回每月最后一个交易时段。"""
         from case_studies.utils.backtest_loaders import resolve_rebalance_timestamps
 
         ts = _make_weekday_series("2016-01-01", "2016-06-30")
@@ -47,7 +47,7 @@ class TestResolveRebalanceTimestamps:
             assert len(later) == 0, f"Month-end {dt} is not the last session in {year}-{month:02d}"
 
     def test_monthly_month_end_not_every_21_days(self):
-        """Regression: month-end should NOT produce evenly-spaced 21-day intervals."""
+        """回归检查：月末调仓不应生成等间隔的 21 天序列。"""
         from case_studies.utils.backtest_loaders import resolve_rebalance_timestamps
 
         ts = _make_weekday_series("2016-01-01", "2016-12-31")
@@ -60,34 +60,34 @@ class TestResolveRebalanceTimestamps:
         assert len(gap_values) > 1, "Month-end gaps should not all be identical"
 
     def test_weekly_friday_returns_end_of_week(self):
-        """CME/SP500 scenario: weekly_friday_close returns last session per ISO week."""
+        """CME/SP500 场景下，``weekly_friday_close`` 返回每个 ISO 周的最后交易时段。"""
         from case_studies.utils.backtest_loaders import resolve_rebalance_timestamps
 
         ts = _make_weekday_series("2018-08-01", "2018-10-31")
         result = resolve_rebalance_timestamps(ts, "weekly_friday_close")
 
-        # Exclude last week (may be incomplete if date range ends mid-week)
+        # 排除最后一周；如果日期区间在周中结束，该周可能不完整
         dates = result.to_list()
-        # All complete weeks should end on Friday
+        # 每个完整周都应结束于周五
         for dt in dates[:-1]:
             assert dt.weekday() == 4, f"Expected Friday, got {dt} (weekday={dt.weekday()})"
 
     def test_weekly_friday_holiday_fallback(self):
-        """If Friday is missing (holiday), should take Thursday of that week."""
+        """如果周五因节假日缺失，应回退到当周周四。"""
         from datetime import date
 
         from case_studies.utils.backtest_loaders import resolve_rebalance_timestamps
 
         ts = _make_weekday_series("2018-08-27", "2018-09-14")
-        # Remove Friday 2018-09-07 (simulate holiday)
-        # ts contains date objects, so compare with date
+        # 删除 2018-09-07（周五），模拟节假日
+        # ts 包含 date 对象，因此使用 date 比较
         friday_to_remove = date(2018, 9, 7)
         ts_list = [d for d in ts.to_list() if d != friday_to_remove]
         ts_filtered = pl.Series("ts", ts_list)
 
         result = resolve_rebalance_timestamps(ts_filtered, "weekly_friday_close")
 
-        # The week of Sep 3-7 should still have a rebalance, but on Thursday Sep 6
+        # 9 月 3 日至 7 日当周仍应调仓，但日期应为 9 月 6 日周四
         week_36_dates = [dt for dt in result.to_list() if dt.isocalendar()[1] == 36]
         assert len(week_36_dates) == 1
         assert week_36_dates[0] == date(2018, 9, 6), (
@@ -95,7 +95,7 @@ class TestResolveRebalanceTimestamps:
         )
 
     def test_daily_returns_all_timestamps(self):
-        """Daily cadence should return every available timestamp."""
+        """日频调度应返回全部可用时间戳。"""
         from case_studies.utils.backtest_loaders import resolve_rebalance_timestamps
 
         ts = _make_weekday_series("2020-01-01", "2020-01-31")
@@ -104,7 +104,7 @@ class TestResolveRebalanceTimestamps:
             assert len(result) == len(ts), f"{cadence}: expected all {len(ts)} dates"
 
     def test_eight_hour_returns_all_timestamps(self):
-        """8-hour funding cadence should return all timestamps."""
+        """8 小时资金费率调度应返回全部时间戳。"""
         from case_studies.utils.backtest_loaders import resolve_rebalance_timestamps
 
         dates = pl.datetime_range(
@@ -117,7 +117,7 @@ class TestResolveRebalanceTimestamps:
         assert len(result) == len(dates.unique())
 
     def test_empty_series(self):
-        """Empty input should return empty output."""
+        """空输入应返回空结果。"""
         from case_studies.utils.backtest_loaders import resolve_rebalance_timestamps
 
         ts = pl.Series("ts", [], dtype=pl.Datetime("us"))
@@ -126,12 +126,12 @@ class TestResolveRebalanceTimestamps:
 
 
 # ---------------------------------------------------------------------------
-# Execution delay mapping tests
+# 执行延迟映射测试
 # ---------------------------------------------------------------------------
 
 
 class TestExecutionDelayMapping:
-    """Test explicit execution delay -> ExecutionMode mapping."""
+    """测试执行延迟到 ``ExecutionMode`` 的显式映射。"""
 
     def test_next_bar_open_maps_to_next_bar(self):
         from ml4t.backtest import ExecutionMode
@@ -144,7 +144,7 @@ class TestExecutionDelayMapping:
         assert _resolve_execution_mode("next_bar_open") == ExecutionMode.NEXT_BAR
 
     def test_monday_open_maps_to_next_bar(self):
-        """Regression: monday_open must NOT fall through to SAME_BAR."""
+        """回归检查：``monday_open`` 不能错误回退为 ``SAME_BAR``。"""
         from ml4t.backtest import ExecutionMode
 
         from case_studies.utils.backtest_presets import (
@@ -174,7 +174,7 @@ class TestExecutionDelayMapping:
         assert _resolve_execution_mode("AT_FUNDING_TIMESTAMP") == ExecutionMode.SAME_BAR
 
     def test_unknown_token_raises_value_error(self):
-        """Unknown execution delay must raise, not silently degrade."""
+        """未知执行延迟必须抛出异常，不能静默降级。"""
         from case_studies.utils.backtest_presets import (
             resolve_execution_mode as _resolve_execution_mode,
         )
@@ -184,15 +184,15 @@ class TestExecutionDelayMapping:
 
 
 # ---------------------------------------------------------------------------
-# Vectorized thinning tests
+# 向量化稀疏抽样测试
 # ---------------------------------------------------------------------------
 
 
 class TestThinToRebalanceDates:
-    """Test that vectorized thinning uses calendar-aware schedule."""
+    """确认向量化稀疏抽样使用交易日历感知的调度。"""
 
     def test_weekly_friday_keeps_fridays_not_every_5th(self):
-        """Regression: sp500_options weekly_friday must keep actual Fridays."""
+        """回归检查：sp500_options 的 weekly_friday 必须保留实际周五。"""
         from case_studies.utils.backtest_loaders import thin_to_rebalance_dates
 
         dates = _make_weekday_series("2020-01-01", "2020-02-28")
@@ -206,16 +206,16 @@ class TestThinToRebalanceDates:
             }
         )
 
-        # fwd_ret_5d on weekly_friday schedule: step=1 (5d horizon <= 7d gap)
+        # fwd_ret_5d 采用 weekly_friday 调度：step=1（5 天标签期不超过 7 天间隔）
         result = thin_to_rebalance_dates(preds, cadence="weekly_friday", step=1)
 
         unique_dates = result["timestamp"].unique().sort()
-        # Exclude last date (may be incomplete week)
+        # 排除最后一个日期；其所在周可能不完整
         for dt in unique_dates.to_list()[:-1]:
             assert dt.weekday() in (3, 4), f"Expected Thu/Fri, got {dt} (weekday={dt.weekday()})"
 
     def test_monthly_month_end_keeps_month_ends(self):
-        """Regression: ETFs monthly_month_end must keep actual month-end sessions."""
+        """回归检查：ETF 的 monthly_month_end 必须保留实际月末交易时段。"""
         from case_studies.utils.backtest_loaders import thin_to_rebalance_dates
 
         dates = _make_weekday_series("2016-01-01", "2016-06-30")
@@ -230,7 +230,7 @@ class TestThinToRebalanceDates:
             }
         )
 
-        # fwd_ret_21d on monthly_month_end schedule: step=1 (21d horizon <= 30d gap)
+        # fwd_ret_21d 采用 monthly_month_end 调度：step=1（21 天标签期不超过 30 天间隔）
         result = thin_to_rebalance_dates(preds, cadence="monthly_month_end", step=1)
 
         unique_dates = result["timestamp"].unique().sort()
@@ -243,68 +243,66 @@ class TestThinToRebalanceDates:
 
 
 # ---------------------------------------------------------------------------
-# Rebalance-step lookup (declared in each case study's setup.yaml)
+# 查询调仓步长（在各案例的 setup.yaml 中声明）
 # ---------------------------------------------------------------------------
 
 
 class TestGetRebalanceStep:
-    """Verify that per-label thinning steps are read from setup.yaml.
+    """确认每个标签的稀疏抽样步长从 ``setup.yaml`` 读取。
 
-    Replaces the legacy regex-based implementation which silently returned
-    step=1 for any label without a digit-unit token (e.g., ``ret_to_expiry``),
-    producing 4-5× inflated Sharpe for overlapping-cohort strategies.
+    旧实现依赖正则表达式，遇到不含“数字+单位”的标签（如 ``ret_to_expiry``）时，
+    会静默返回 ``step=1``，使重叠 cohort 策略的 Sharpe 被高估 4 至 5 倍。
 
-    The step is now a design-time constant declared under
-    ``labels.rebalance_step`` in each case study's setup.yaml.
+    现在步长作为设计阶段常量，声明在各案例 ``setup.yaml`` 的
+    ``labels.rebalance_step`` 下。
     """
 
     def test_sp500_options_ret_to_expiry_is_5(self):
-        """Regression: ret_to_expiry must thin weekly_friday cohorts by 5.
+        """回归检查：ret_to_expiry 对 weekly_friday cohort 的稀疏步长必须为 5。
 
-        30-day DTE on a 7-day schedule -> ceil(30/7) = 5. Pre-fix this
-        silently returned 1 (overlapping 5-cohort double-counting).
+        30 天 DTE 配合 7 天调度时，``ceil(30/7) = 5``。修正前会静默返回 1，
+        导致 5 个重叠 cohort 被重复计入。
         """
         from case_studies.utils.backtest_loaders import get_rebalance_step
 
         assert get_rebalance_step("sp500_options", "ret_to_expiry") == 5
 
     def test_cme_fwd_ret_21d_is_3(self):
-        """cme_futures fwd_ret_21d on weekly_friday -> ceil(21/7) = 3."""
+        """cme_futures 的 fwd_ret_21d 采用 weekly_friday 时，步长为 ceil(21/7)=3。"""
         from case_studies.utils.backtest_loaders import get_rebalance_step
 
         assert get_rebalance_step("cme_futures", "fwd_ret_21d") == 3
 
     def test_us_firm_fwd_ret_1m_is_1(self):
-        """Monthly label on monthly schedule -> step=1."""
+        """月频标签配合月频调度时，``step=1``。"""
         from case_studies.utils.backtest_loaders import get_rebalance_step
 
         assert get_rebalance_step("us_firm_characteristics", "fwd_ret_1m") == 1
 
     def test_nasdaq100_fwd_ret_60m_is_4(self):
-        """nasdaq100 fwd_ret_60m on 15-minute schedule -> ceil(60/15) = 4."""
+        """nasdaq100 的 fwd_ret_60m 采用 15 分钟调度时，步长为 ceil(60/15)=4。"""
         from case_studies.utils.backtest_loaders import get_rebalance_step
 
         assert get_rebalance_step("nasdaq100_microstructure", "fwd_ret_60m") == 4
 
     def test_nasdaq100_fwd_ret_5m_is_1(self):
-        """Regression: fwd_ret_5m on 15-minute schedule must stay at 1.
+        """回归检查：fwd_ret_5m 采用 15 分钟调度时，步长必须保持为 1。
 
-        Pre-fix, the regex matched `(5, m)` and the old `n <= 12` branch
-        mis-read it as 5 MONTHS, computing step ~10,000 and collapsing
-        backtests to a handful of points.
+        修正前，正则会匹配 ``(5, m)``，旧版 ``n <= 12`` 分支将其误读为 5 个月，
+        算出约 10,000 的步长，使回测仅剩少量观测点。
         """
         from case_studies.utils.backtest_loaders import get_rebalance_step
 
         assert get_rebalance_step("nasdaq100_microstructure", "fwd_ret_5m") == 1
 
     def test_crypto_fwd_ret_24h_is_3(self):
-        """crypto 24h label on 8h schedule -> ceil(24/8) = 3."""
+        """加密资产 24 小时标签配合 8 小时调度时，步长为 ceil(24/8)=3。"""
         from case_studies.utils.backtest_loaders import get_rebalance_step
 
         assert get_rebalance_step("crypto_perps_funding", "fwd_ret_24h") == 3
 
     def test_unknown_label_raises(self):
-        """Unknown label must raise KeyError pointing at setup.yaml."""
+        """未知标签必须抛出指向 ``setup.yaml`` 的 ``KeyError``。"""
         from case_studies.utils.backtest_loaders import get_rebalance_step
 
         with pytest.raises(KeyError, match="rebalance_step"):
@@ -312,15 +310,15 @@ class TestGetRebalanceStep:
 
 
 # ---------------------------------------------------------------------------
-# Integration: engine schedule set membership
+# 集成检查：引擎调度集合的成员关系
 # ---------------------------------------------------------------------------
 
 
 class TestEngineScheduleIntegration:
-    """Verify the engine path builds correct schedule sets."""
+    """确认引擎路径构造正确的调度集合。"""
 
     def test_etf_monthly_schedule_matches_month_ends(self):
-        """ETF backtest should rebalance on actual month-end sessions."""
+        """ETF 回测应在实际月末交易时段调仓。"""
         from case_studies.utils.backtest_loaders import resolve_rebalance_timestamps
 
         dates = _make_weekday_series("2015-12-01", "2016-04-30")
@@ -333,10 +331,10 @@ class TestEngineScheduleIntegration:
             assert len(later) == 0, f"Rebalance {dt} is not month-end: later dates {later[:3]}"
 
     def test_cme_weekly_schedule_matches_fridays(self):
-        """CME backtest should rebalance on Friday sessions."""
+        """CME 回测应在周五交易时段调仓。"""
         from case_studies.utils.backtest_loaders import resolve_rebalance_timestamps
 
-        dates = _make_weekday_series("2018-08-01", "2018-10-26")  # End on a Friday
+        dates = _make_weekday_series("2018-08-01", "2018-10-26")  # 区间结束于周五
         schedule = resolve_rebalance_timestamps(dates, "weekly_friday_close")
 
         for dt in schedule.to_list():

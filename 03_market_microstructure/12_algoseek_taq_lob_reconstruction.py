@@ -14,51 +14,46 @@
 # ---
 
 # %% [markdown]
-# # TAQ LOB Reconstruction: Measuring Trade Aggression
+# # TAQ LOB 重建：衡量主动成交
 #
-# **Chapter 3: Market Microstructure**
+# **第 3 章：市场微观结构**
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
+# ## 目的
 #
-# Build a forward-filled NBBO timeline from AlgoSeek TAQ events, classify
-# each AAPL trade on 2020-03-16 with the Lee-Ready algorithm, and use the
-# resulting buy/sell stream to compute order-imbalance and trade-aggression
-# metrics that characterize the crash session.
+# 从 AlgoSeek TAQ 事件构建前向填充的 NBBO 时间线，使用 Lee-Ready 算法对 2020 年 3 月
+# 16 日的每笔 AAPL 成交分类，再利用由此得到的买卖成交序列计算订单不平衡和主动成交指标，
+# 描述该暴跌交易日。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# After completing this notebook, you will be able to:
-# - Interleave trade and quote events on a nanosecond timeline and use
-#   forward-fill to attach the prevailing NBBO to each trade.
-# - Apply the Lee-Ready quote-test + tick-test cascade and read out
-#   buy/sell ratios across the trading day.
-# - Generate cumulative-order-imbalance and effective-spread visualizations
-#   that quantify "the cost of immediacy during panic".
+# 完成本 Notebook 后，你将能够：
+# - 在纳秒时间线上交错排列成交与报价事件，并使用 forward-fill 为每笔成交附上当时有效的 NBBO。
+# - 应用 Lee-Ready 的 quote-test + tick-test 级联规则，读取全天的买卖比例。
+# - 生成累计订单不平衡和有效价差图，量化“恐慌期间即时成交的成本”。
 #
-# ## Book reference
+# ## 对应章节
 #
-# Section §3.2 (`Notebooks 15-16 analyze tick-level patterns during the
-# March 2020 crash`); §3.3 references the wider stylized-facts pattern.
+# §3.2（`Notebooks 15-16 analyze tick-level patterns during the March 2020 crash`）；
+# §3.3 引用更广泛的典型事实模式。
 #
-# ## Prerequisites
+# ## 前置条件
 #
-# - AlgoSeek TAQ parquets (AAPL, 2020-03-16) accessible via `load_nasdaq100_taq`.
+# - 可通过 `load_nasdaq100_taq` 读取 AlgoSeek TAQ parquet（AAPL，2020-03-16）。
 #
-# ## The Lee-Ready Algorithm
+# ## Lee-Ready 算法
 #
-# Lee and Ready (1991) proposed a simple rule:
+# Lee and Ready（1991）提出一条简单规则：
 #
-# 1. **Quote test**: If trade price > midpoint → buyer initiated; < midpoint → seller
-# 2. **Tick test**: If at midpoint, use price change: uptick → buy, downtick → sell
+# 1. **Quote test**：成交价高于中间价 -> 主动买入；低于中间价 -> 主动卖出
+# 2. **Tick test**：成交价等于中间价时，使用价格变化：uptick -> 买入，downtick -> 卖出
 #
-# Validated to ~94-95% accuracy on modern markets in
-# [`15_itch_lee_ready`](15_itch_lee_ready.ipynb) using DataBento's
-# ground-truth aggressor labels.
+# [`15_itch_lee_ready`](15_itch_lee_ready.ipynb) 使用 DataBento 的真实 aggressor 标签验证，
+# 在现代市场上的准确率约为 94-95%。
 
 # %%
-"""TAQ LOB Reconstruction — measuring trade aggression with Lee-Ready classification."""
+"""重建逐笔 NBBO 状态，并使用 Lee–Ready-style 规则估计主动成交方向。"""
 
 from datetime import time
 
@@ -81,14 +76,13 @@ COLORS = {
 
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产规模默认值；CI 通过 Papermill 注入覆盖参数。
 
 # %% [markdown]
-# ## 1. Load and Filter Data
+# ## 1. 加载并筛选数据
 #
-# We filter to regular trading hours (9:30 AM - 4:00 PM ET) to avoid pre-market
-# artifacts. During pre-market, thin liquidity creates artificially wide spreads
-# that would distort our analysis.
+# 为避免盘前数据造成的伪影，这里筛选美国东部时间 9:30–16:00 的常规交易时段。盘前
+# 流动性较低，会产生人为偏宽的价差，进而扭曲分析结果。
 
 # %%
 SYMBOL = "AAPL"
@@ -109,14 +103,13 @@ print(f"Raw events: {len(taq_raw):,}")
 print(f"Regular hours: {len(taq):,}")
 
 # %% [markdown]
-# ## 2. Build the NBBO Timeline
+# ## 2. 重建 NBBO 时间线
 #
-# For each trade, we need the prevailing NBBO. The challenge: quotes and trades
-# are interleaved in time. We use forward-fill to carry the last known bid/ask
-# to each trade timestamp.
+# 每笔成交都需要匹配当时有效的 NBBO。难点在于报价与成交在时间上交错出现。这里使用
+# forward-fill，把最后已知的买价与卖价传递到每个成交时间戳。
 
 # %%
-# Extract quote and trade events
+# 提取报价与成交事件
 bids = (
     taq.filter(pl.col("event_type") == "QUOTE BID")
     .select(["timestamp", pl.col("price").alias("bid"), pl.col("quantity").alias("bid_size")])
@@ -142,7 +135,7 @@ print(f"Ask quotes:  {len(asks):,}")
 print(f"Trades:      {len(trades):,}")
 
 # %%
-# Combine all events chronologically
+# 按时间顺序合并全部事件
 bids_marked = bids.with_columns(pl.lit("bid").alias("event"))
 asks_marked = asks.with_columns(pl.lit("ask").alias("event"))
 trades_marked = trades.with_columns(pl.lit("trade").alias("event"))
@@ -156,7 +149,7 @@ all_events = pl.concat(
     how="diagonal",
 ).sort("timestamp")
 
-# Forward-fill bid/ask to get NBBO at each point
+# 前向填充买卖报价，得到各时点的 NBBO
 nbbo_at_trades = (
     all_events.with_columns(
         pl.col("bid").forward_fill(),
@@ -173,19 +166,19 @@ nbbo_at_trades = (
         ),
         ((pl.col("bid") + pl.col("ask")) / 2).alias("midpoint"),
     )
-    .filter(pl.col("spread") > 0)  # Remove crossed/locked markets
+    .filter(pl.col("spread") > 0)  # 剔除交叉盘和锁盘
 )
 
 print(f"\nTrades with valid NBBO: {len(nbbo_at_trades):,}")
 
 # %% [markdown]
-# ## 3. Spread at Trade Time
+# ## 3. 成交时点的报价价差
 #
-# Before classifying trades, let's understand the spread environment they
-# executed in. The spread is the "toll" for crossing from passive to aggressive.
+# 在对成交分类前，先了解成交发生时的价差环境。价差是从被动交易转为主动交易时需要支付
+# 的“通行费”。
 
 # %%
-# Spread statistics at trade times
+# 统计成交时点的价差分布。
 spread_stats = nbbo_at_trades.select(
     pl.col("spread_bps").mean().alias("mean"),
     pl.col("spread_bps").median().alias("median"),
@@ -201,9 +194,9 @@ print(f"  Max:    {spread_stats['max'][0]:.1f} bps")
 print("\n  (Normal day: ~1-2 bps median)")
 
 # %%
-# Spread distribution
+# 绘制价差低于 50 bps 的主体分布，统计量仍基于上一步保留的全部样本。
 fig = px.histogram(
-    nbbo_at_trades.filter(pl.col("spread_bps") < 50).to_pandas(),  # Cap for visibility
+    nbbo_at_trades.filter(pl.col("spread_bps") < 50).to_pandas(),  # 仅限制图形显示范围。
     x="spread_bps",
     nbins=100,
     color_discrete_sequence=[COLORS["blue"]],
@@ -226,32 +219,31 @@ fig.update_layout(
 fig.show()
 
 # %% [markdown]
-# **Interpretation**: Most trades execute in a 2-5 bps spread environment, but
-# the long tail shows moments of stress where spreads widened to 20+ bps. These
-# are expensive trades - the aggressor pays a significant premium for immediacy.
+# **解释**：多数成交发生在 2-5 bps 的价差环境中，但长尾显示压力时刻的价差会扩大到
+# 20+ bps。这类成交代价高昂，主动方为即时成交支付了显著溢价。
 
 # %% [markdown]
-# ## 4. Lee-Ready Classification
+# ## 4. Lee–Ready 分类
 #
-# Now we apply Lee-Ready to classify each trade. The quote test handles ~90%
-# of trades; the tick test fills in when prices land exactly at midpoint.
+# 现在应用 Lee–Ready 对每笔成交进行分类。Quote test 可以处理约 90% 的成交；当成交价
+# 恰好位于中间价时，再使用 tick test 补充分类。
 
 # %%
-# Apply Lee-Ready
+# 应用 Lee–Ready 规则
 trades_classified = (
     nbbo_at_trades.with_columns(
-        # Quote test: compare to midpoint
+        # 报价检验：与中间价比较
         pl.when(pl.col("trade_price") > pl.col("midpoint"))
         .then(pl.lit(1))
         .when(pl.col("trade_price") < pl.col("midpoint"))
         .then(pl.lit(-1))
         .otherwise(pl.lit(0))
         .alias("quote_rule"),
-        # Tick test: direction of price change
+        # Tick 检验：使用价格变动方向
         pl.col("trade_price").diff().sign().fill_null(0).alias("tick_rule"),
     )
     .with_columns(
-        # Final classification
+        # 最终分类
         pl.when(pl.col("quote_rule") != 0)
         .then(pl.col("quote_rule"))
         .otherwise(pl.col("tick_rule"))
@@ -268,7 +260,7 @@ trades_classified = (
 )
 
 # %%
-# Classification breakdown
+# 按成交笔数和成交量汇总分类结果。
 classification = (
     trades_classified.group_by("direction")
     .agg(
@@ -290,7 +282,7 @@ for row in classification.iter_rows(named=True):
     )
 
 # %%
-# Visualize classification
+# 绘制成交笔数与成交量的方向分布。
 colors_map = {"BUY": COLORS["buy"], "SELL": COLORS["sell"], "UNKNOWN": COLORS["neutral"]}
 
 fig = make_subplots(
@@ -333,21 +325,18 @@ fig.update_layout(
 fig.show()
 
 # %% [markdown]
-# **What we see**: On this crash day, seller-initiated trades slightly dominate
-# both by count and volume. This confirms the intuition that March 16 was a
-# day of panic selling - the aggressive side was overwhelmingly sellers
-# demanding immediacy.
+# **观察结果**：在这个暴跌交易日，按笔数和成交量计算的主动卖出都略占优势。这验证了
+# 3 月 16 日发生恐慌抛售的直觉：卖方是压倒性的主动方，并要求立即成交。
 
 # %% [markdown]
-# ## 5. Order Imbalance Over Time
+# ## 5. 订单不平衡的时间变化
 #
-# Order imbalance = (Buy Volume - Sell Volume) / Total Volume
+# 订单不平衡 =（买入成交量 - 卖出成交量）/ 总成交量
 #
-# This signal captures the net direction of aggressive trading. Strong positive
-# imbalance indicates buying pressure; negative indicates selling.
+# 该信号描述主动交易的净方向。较强的正不平衡表示买入压力，负不平衡表示卖出压力。
 
 # %%
-# Compute minute-level order imbalance
+# 计算分钟级成交量不平衡、分钟收益与成交时点平均价差。
 minute_stats = (
     trades_classified.with_columns(
         (pl.col("trade_size") * pl.col("trade_sign")).alias("signed_volume"),
@@ -371,20 +360,18 @@ minute_stats = (
 print(f"Minute bars: {len(minute_stats)}")
 
 # %%
-# Correlation between imbalance and returns
+# 计算同一分钟内成交量不平衡与开收盘收益的 Pearson 相关系数。
 corr = minute_stats.select(pl.corr("imbalance", "return"))
 print(f"\nImbalance ↔ Return correlation: {corr[0, 0]:.3f}")
 
 # %% [markdown]
-# The Pearson correlation between minute-level imbalance and minute returns is
-# ~0.08 on this single AAPL day. The relationship is contemporaneous;
-# converting it into a tradeable signal requires predicting future imbalance
-# rather than reading the realized contemporaneous value.
+# 在这一单独 AAPL 交易日中，分钟级 imbalance 与分钟收益的 Pearson 相关系数约为 0.08。
+# 这种关系是同步的；要把它转化为可交易信号，需要预测未来 imbalance，而不是读取已经实现的
+# 同步值。
 
 # %%
-# Build three-panel figure: Price, Imbalance, Spread (single cell so the
-# figure is emitted once, fully populated — split-cell variants trigger
-# papermill's intermediate auto-display and leave the third panel empty).
+# 在同一单元格内构建价格、成交量不平衡和价差三联图，避免 Papermill 在图形尚未完整
+# 组装时提前显示中间结果，导致第三个 panel 缺失。
 fig = make_subplots(
     rows=3,
     cols=1,
@@ -445,18 +432,16 @@ fig.update_xaxes(title_text="Time (ET)", row=3, col=1)
 fig.show()
 
 # %% [markdown]
-# **Reading the panel**:
+# **图表解读**：
 #
-# - **Top (Price)**: The crash unfolds - gap down at open, circuit breaker halt,
-#   continued selling, then stabilization
-# - **Middle (Imbalance)**: Red bars dominate early (sell pressure), more mixed later
-# - **Bottom (Spread)**: Spikes during price dislocations, narrows when calm
+# - **上图（价格）**：市场崩跌过程，包括开盘跳空低开、熔断暂停、持续抛售，随后企稳；
+# - **中图（Imbalance）**：早盘以红色柱为主，表示卖压，随后买卖压力更为混合；
+# - **下图（Spread）**：价格错位时价差急升，市场平静时价差收窄。
 #
-# The three series are connected: when imbalance is strongly negative (selling),
-# price drops, and spreads widen as market makers retreat.
+# 三条序列相互关联：imbalance 明显为负、卖压较强时，价格下跌；做市商后撤，价差扩大。
 
 # %%
-# Scatter: imbalance vs return
+# 绘制成交量不平衡与同步分钟收益的散点图。
 fig = px.scatter(
     minute_stats.to_pandas(),
     x="imbalance",
@@ -466,7 +451,7 @@ fig = px.scatter(
     opacity=0.6,
 )
 
-# Regression line
+# 回归线
 x = minute_stats["imbalance"].to_numpy()
 y = minute_stats["return"].to_numpy()
 mask = ~(np.isnan(x) | np.isnan(y))
@@ -496,16 +481,14 @@ fig.update_layout(
 fig.show()
 
 # %% [markdown]
-# **The scatter shows a weak positive tilt**: consistent with the ~0.08
-# correlation, the cloud is diffuse rather than tight, but buy-dominated minutes
-# (imbalance > 0) lean toward positive returns and sell-dominated minutes toward
-# negative ones. The color shows that high-spread moments (yellow/red) are often
-# extreme imbalance/return events.
+# **散点图呈现较弱的正向倾斜**：与约 0.08 的相关系数一致，点云较分散而不紧密；
+# 买方主导的分钟（imbalance > 0）偏向正收益，卖方主导的分钟偏向负收益。颜色显示，
+# 高价差时刻（黄色/红色）往往对应极端 imbalance/return 事件。
 
 # %% [markdown]
-# ## 6. Intraday Imbalance Pattern
+# ## 6. 日内不平衡模式
 #
-# Does imbalance vary systematically through the day? Let's aggregate by hour.
+# 不平衡是否在日内呈现系统变化？下面按小时聚合。
 
 # %%
 hourly_imbalance = (
@@ -563,37 +546,29 @@ fig.update_yaxes(title_text="Avg Spread (bps)", secondary_y=True)
 fig.show()
 
 # %% [markdown]
-# **Selling pressure deepens into the afternoon**: the open (Hour 9) already
-# carries negative imbalance (-0.12) and wide spreads (~132 bps), but the
-# imbalance becomes *most* negative midday-to-afternoon, reaching -0.16 by
-# Hour 14, while the widest spread sits at Hour 12 (~137 bps). Spreads are
-# tightest mid-morning and late afternoon (~75 bps in Hours 10 and 14), so the
-# pattern is a worsening midday imbalance rather than a clean open-to-close
-# moderation.
+# **卖出压力在下午加深**：开盘时段（Hour 9）已经出现负不平衡（-0.12）和较宽价差
+# （约 132 bps），但不平衡在午间至下午最为负面，到 Hour 14 达到 -0.16；最宽价差出现在
+# Hour 12（约 137 bps）。价差在上午中段和下午后段最窄（Hour 10 和 14 约 75 bps），
+# 因此整体模式是午间不平衡恶化，而不是从开盘到收盘持续缓和。
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 核心结论
 #
-# **1. NBBO reconstruction is straightforward**: Forward-fill bid/ask to each
-# trade timestamp. This is the foundation for all trade classification.
+# **1. NBBO 重建很直接**：把 bid/ask 前向填充到每个成交时间戳。这是所有成交分类的基础。
 #
-# **2. Lee-Ready classification**: The quote test handles trades away from the
-# midpoint; the tick test fills the gap at the midpoint. On March 16, sellers
-# accounted for ~58% of classified volume.
+# **2. Lee-Ready 分类**：quote test 处理偏离中间价的成交，tick test 补足中间价成交。
+# 3 月 16 日，卖方约占已分类成交量的 58%。
 #
-# **3. Order imbalance co-moves with returns**: contemporaneous correlation of
-# ~0.08 at minute frequency for this single-day AAPL sample.
+# **3. 订单不平衡与收益同步变化**：在这个单日 AAPL 样本中，分钟频率同步相关约为 0.08。
 #
-# **4. Stress amplifies patterns**: The open was dominated by sell imbalance
-# and wide spreads; both moderated through the day.
+# **4. 压力会放大这些模式**：开盘由卖出不平衡和宽价差主导，随后两者逐步缓和。
 #
-# **5. The three metrics are connected**: Price, imbalance, and spread move
-# together - understanding one requires understanding all three.
+# **5. 三项指标相互关联**：价格、imbalance 和 spread 会共同变化，理解其中一项需要同时
+# 理解另外两项。
 #
-# ## Next Steps
+# ## 后续步骤
 #
-# - **Minute Bars**: [`13_algoseek_minute_bars_eda`](13_algoseek_minute_bars_eda.ipynb) - Pre-aggregated data
-#   for longer-horizon analysis
-# - **Feature Engineering (Ch8)**: Build microstructure features from signed
-#   trades for ML models
-# - **VPIN (Ch8)**: Volume-synchronized probability of informed trading
+# - **分钟 Bar**：[`13_algoseek_minute_bars_eda`](13_algoseek_minute_bars_eda.ipynb)，
+#   使用预聚合数据开展更长 horizon 的分析
+# - **特征工程（第 8 章）**：从 signed trade 构建供 ML 模型使用的微观结构特征
+# - **VPIN（第 8 章）**：Volume-Synchronized Probability of Informed Trading

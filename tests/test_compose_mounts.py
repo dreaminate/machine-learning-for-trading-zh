@@ -1,16 +1,14 @@
-"""Phase 2a — deterministic compose-mount contract (regression-lock for #361).
+"""阶段 2a：固定 compose 挂载契约，防止 #361 回归。
 
-The in-container free-data download bug (#361) was that ``docker-compose.yml``
-mounted the reader's data directory **read-only** (``:ro``), so every downloader
-failed with ``Read-only file system`` the moment it tried to write to
-``/data``. The functional container smoke (Phase 2b, ``container-smoke.yml``)
-catches that end-to-end, but a full 12 GB image pull is too heavy to run per PR.
+#361 的容器内免费数据下载问题源于 ``docker-compose.yml`` 把读者的数据目录以只读
+模式（``:ro``）挂载。下载器一旦尝试写入 ``/data``，就会报
+``Read-only file system``。阶段 2b 的容器冒烟测试 ``container-smoke.yml`` 能做
+端到端检查，但完整拉取 12 GB 镜像不适合在每个 PR 中运行。
 
-This test pins the exact compose contract behind that fix, statically, in
-milliseconds: the data volume is writable and ``ML4T_DATA_PATH`` points at the
-mount. No Docker, no network — just parse the compose file. If someone flips the
-mount back to ``:ro`` or repoints ``ML4T_DATA_PATH``, this fails on the PR that
-does it, not weeks later in a reader's terminal.
+本测试以静态方式在毫秒内固定修正后的 compose 契约：数据卷必须可写，且
+``ML4T_DATA_PATH`` 必须指向该挂载点。测试不需要 Docker 或网络，只解析 compose
+文件。如果挂载被改回 ``:ro``，或 ``ML4T_DATA_PATH`` 被指向别处，对应 PR 会立即
+失败，而不是数周后才在读者终端中暴露。
 """
 
 from __future__ import annotations
@@ -24,32 +22,31 @@ import yaml
 REPO_ROOT = Path(__file__).parent.parent
 COMPOSE_FILE = REPO_ROOT / "docker-compose.yml"
 
-# Services a reader actually runs the download workflow in. Benchmark/db-only
-# services don't mount /data for writes and are out of scope here.
+# 读者实际运行下载流程的服务。仅用于 benchmark 或数据库的服务不会挂载可写
+# ``/data``，不在本测试范围内。
 _WRITE_SERVICES = ("ml4t", "ml4t-gpu")
 
 
 def _load_compose() -> dict:
-    # SafeLoader resolves YAML anchors/aliases and ``<<`` merge keys, so each
-    # service dict already carries the merged ``x-common`` volumes/environment.
+    # SafeLoader 会解析 YAML anchor、alias 与 ``<<`` 合并键，因此各服务字典已包含
+    # 合并后的 ``x-common`` volumes 和 environment。
     return yaml.safe_load(COMPOSE_FILE.read_text())
 
 
-# Container target ``/data`` with an optional trailing mode. Anchored at the end
-# so an interpolated source like ``${ML4T_DATA_PATH:-./data}`` — which itself
-# contains ``:`` — can't be mistaken for the target/mode.
+# 匹配容器目标 ``/data`` 及可选的尾部 mode。正则锚定字符串末尾，避免把自身含有
+# ``:`` 的插值来源（如 ``${ML4T_DATA_PATH:-./data}``）误判为目标或 mode。
 _DATA_MOUNT_RE = re.compile(r":(?P<target>/data)(?::(?P<mode>[a-zA-Z]+))?$")
 
 
 def _data_mounts(service: dict) -> list[tuple[str, str]]:
-    """``(volume_string, mode)`` for every mount whose container target is ``/data``.
+    """返回容器目标为 ``/data`` 的全部挂载，格式为 ``(volume_string, mode)``。
 
-    ``mode`` is ``""`` when the entry omits an explicit rw/ro suffix.
+    挂载项未显式提供 rw/ro 后缀时，``mode`` 为 ``""``。
     """
     mounts = []
     for vol in service.get("volumes", []):
         if not isinstance(vol, str):
-            continue  # long-form mounts not used for /data here
+            continue  # 此处 /data 不使用长格式挂载
         m = _DATA_MOUNT_RE.search(vol)
         if m:
             mounts.append((vol, m.group("mode") or ""))
@@ -62,7 +59,7 @@ def test_compose_file_exists():
 
 @pytest.mark.parametrize("service_name", _WRITE_SERVICES)
 def test_data_mount_is_writable(service_name):
-    """The reader's /data mount must be read-write (the #361 fix)."""
+    """读者的 ``/data`` 挂载必须可读写，这是 #361 的修正契约。"""
     compose = _load_compose()
     service = compose["services"][service_name]
     mounts = _data_mounts(service)
@@ -80,15 +77,14 @@ def test_data_mount_is_writable(service_name):
 
 @pytest.mark.parametrize("service_name", _WRITE_SERVICES)
 def test_data_path_env_points_at_mount(service_name):
-    """ML4T_DATA_PATH inside the container must be the /data mount target.
+    """容器内的 ``ML4T_DATA_PATH`` 必须等于 ``/data`` 挂载目标。
 
-    Every downloader resolves its output root from ML4T_DATA_PATH; if it doesn't
-    equal the writable mount, files land somewhere the host mount can't see
-    (the ETF wrong-dir class of bug).
+    所有下载器都通过 ``ML4T_DATA_PATH`` 解析输出根目录。如果该值不指向可写挂载，
+    文件会写到宿主机挂载不可见的位置，重现 ETF 输出目录错误一类问题。
     """
     compose = _load_compose()
     env = compose["services"][service_name].get("environment", [])
-    # environment is a list of "KEY=VALUE" strings in this compose file.
+    # 该 compose 文件以 "KEY=VALUE" 字符串列表表示 environment
     env_map = {}
     for item in env:
         if isinstance(item, str) and "=" in item:
@@ -101,7 +97,7 @@ def test_data_path_env_points_at_mount(service_name):
 
 
 def test_no_service_mounts_data_readonly():
-    """Defensive: no service anywhere reintroduces a read-only /data mount."""
+    """防御性检查：任何服务都不得重新引入只读 ``/data`` 挂载。"""
     compose = _load_compose()
     offenders = []
     for name, service in compose.get("services", {}).items():

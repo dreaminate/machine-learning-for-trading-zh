@@ -1,4 +1,4 @@
-"""Data preparation utilities for latent factor case studies."""
+"""潜在因子案例的数据准备工具。"""
 
 from __future__ import annotations
 
@@ -20,11 +20,10 @@ def prepare_ragged_panel_data(
     eval_label_col: str | None = None,
     macro_panel: pl.DataFrame | None = None,
 ) -> dict[str, Any]:
-    """Build a dated cross-sectional panel with per-date observed assets only.
+    """构建带日期的截面 panel，每个日期只包含当日可观测资产。
 
-    The returned arrays are padded to the maximum cross-section size within the
-    input window. The slot axis is date-local and does not imply stable entity
-    identity across time.
+    返回数组会填充到输入窗口内的最大截面规模。slot 轴只在当前日期内有效，
+    不表示实体身份可以跨时间稳定对应。
     """
     df = _sort_panel_frame(dataset, date_col=date_col, entity_col=entity_col)
     if max_entities > 0:
@@ -86,7 +85,7 @@ def prepare_panel_data(
     eval_label_col: str | None = None,
     macro_panel: pl.DataFrame | None = None,
 ) -> dict[str, Any]:
-    """Build a persistent-entity panel for stable-ID models such as PCA."""
+    """为 PCA 等依赖稳定 ID 的模型构建持久实体 panel。"""
     df = _sort_panel_frame(dataset, date_col=date_col, entity_col=entity_col)
 
     n_dates_total = df[date_col].n_unique()
@@ -151,7 +150,7 @@ def prepare_panel_data(
 
 
 def rank_normalize_cross_section(chars: np.ndarray) -> np.ndarray:
-    """Rank-normalize each date's characteristics to the [-0.5, 0.5] interval."""
+    """将每个日期的特征按秩标准化到 [-0.5, 0.5] 区间。"""
     arr = np.asarray(chars, dtype=np.float32)
     original_ndim = arr.ndim
     if original_ndim == 2:
@@ -184,7 +183,7 @@ def compute_managed_portfolios(
     chars: np.ndarray,
     returns: np.ndarray,
 ) -> np.ndarray:
-    """Compute diagonal characteristic-managed portfolios for each date."""
+    """逐日期计算对角形式的特征管理组合。"""
     if chars.ndim != 3:
         raise ValueError(f"chars must be 3D (T, N, L); got shape {chars.shape}")
     if returns.ndim != 2:
@@ -224,7 +223,7 @@ def align_macro_to_dates(
     dates: Sequence[object],
     date_col: str = "timestamp",
 ) -> tuple[np.ndarray, list[str]]:
-    """Align macro features to case-study dates with backward as-of joins."""
+    """通过 backward as-of join 将宏观特征对齐到案例日期。"""
     macro = macro_panel.clone()
     if hasattr(macro[date_col].dtype, "time_zone") and macro[date_col].dtype.time_zone is not None:
         macro = macro.with_columns(pl.col(date_col).dt.replace_time_zone(None))

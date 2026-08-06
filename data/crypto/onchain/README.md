@@ -1,81 +1,68 @@
-# On-Chain / DeFi Metrics
+# 链上数据与 DeFi 指标
 
-Public-good on-chain metrics used by Chapter 4 to show how to evaluate
-"alternative" data for trading alpha. Two feeds, both key-free:
+第 4 章使用这些公共链上指标，说明如何评估可用于交易 alpha 的另类数据。数据来自两个
+无需 API key 的 feed：
 
-- **DefiLlama** — aggregate and per-chain Total Value Locked (TVL),
-  daily granularity, several-year history.
-- **CoinGecko** — daily coin prices + volumes (OHLCV-lite), bounded to
-  the free-tier 365-day window.
+- **DefiLlama**：总 TVL 与分链 TVL，日频，可追溯数年；
+- **CoinGecko**：币种日频价格与成交量，即简化 OHLCV，免费版最多回溯 365 天。
 
-## License / Cost
+## 许可与成本
 
-- **DefiLlama**: public API, no key, no rate limits advertised. Data
-  is released under the Open Database License (`ODbL-1.0`), per
-  https://defillama.com/docs/api — attribution "DefiLlama" is required
-  when using the data in published work.
-- **CoinGecko**: free-tier Public API. Free-tier terms cap history to
-  365 days and throughput to ~10-50 req/min. See
-  https://www.coingecko.com/en/api/terms for attribution requirements.
+- **DefiLlama**：公共 API，无需 key，未公布限流。根据 https://defillama.com/docs/api，数据以 Open Database License（`ODbL-1.0`）发布；公开使用时需要注明 DefiLlama 为来源。
+- **CoinGecko**：免费公共 API，历史窗口限制为 365 天，吞吐约每分钟 10-50 次请求。署名要求见 https://www.coingecko.com/en/api/terms。
 
-Disk footprint: under 5 MB total for the default pull (1 TVL total +
-4 chain TVLs + 1 ETH OHLCV file). Runtime: under 1 minute.
+默认下载结果低于 5 MB，包括 1 个总 TVL、4 个分链 TVL 和 1 个 ETH OHLCV 文件；
+运行时间少于 1 分钟。
 
-## Download
+## 下载
 
 ```bash
-# Default: total TVL + 4 major chains + ETH prices
+# 默认：总 TVL、4 条主要公链的 TVL 与 ETH 价格
 uv run python data/crypto/onchain/download.py
 
-# Just DefiLlama (total + chains)
+# 仅下载 DefiLlama 的总 TVL 与分链 TVL
 uv run python data/crypto/onchain/download.py --dataset defillama
 
-# Just ETH prices
+# 仅下载 ETH 价格
 uv run python data/crypto/onchain/download.py --dataset coingecko
 
-# Custom chain set
+# 自定义公链列表
 uv run python data/crypto/onchain/download.py --chains Ethereum,Solana,Arbitrum
 
-# Different coin (CoinGecko id, lowercase)
+# 不同 coin（CoinGecko id，小写）
 uv run python data/crypto/onchain/download.py --dataset coingecko --coins bitcoin
 ```
 
-Output under `$ML4T_DATA_PATH/crypto/onchain/`:
+`$ML4T_DATA_PATH/crypto/onchain/` 下的输出：
 
-| File | Source | Contents |
+| 文件 | 来源 | 内容 |
 | --- | --- | --- |
-| `defillama_tvl_total.parquet` | DefiLlama | Aggregate TVL across all chains |
-| `defillama_tvl_<chain>.parquet` | DefiLlama | Per-chain TVL (e.g. `ethereum`, `solana`) |
-| `coingecko_<coin>.parquet` | CoinGecko | Daily `price_usd`, `volume_usd` (365-day window) |
+| `defillama_tvl_total.parquet` | DefiLlama | 全链总 TVL |
+| `defillama_tvl_<chain>.parquet` | DefiLlama | 单链 TVL（例如 `ethereum`, `solana`） |
+| `coingecko_<coin>.parquet` | CoinGecko | 日频 `price_usd`, `volume_usd`（365 天窗口） |
 
-Canonical schema for all files: `timestamp` (Date), plus one or two
-value columns.
+所有文件采用统一数据结构：`timestamp`（Date）以及一至两个数值列。
 
-## Loading
+## 加载
 
 ```python
 from data import load_defillama_chain_tvl, load_coingecko_ohlcv
 
-total_tvl = load_defillama_chain_tvl()                # total across chains
+total_tvl = load_defillama_chain_tvl()                # 全链总 TVL
 eth_tvl   = load_defillama_chain_tvl("Ethereum")
-eth_px    = load_coingecko_ohlcv()                    # ETH, default
+eth_px    = load_coingecko_ohlcv()                    # 默认加载 ETH
 btc_px    = load_coingecko_ohlcv("bitcoin")
 ```
 
-If a requested parquet is missing, each loader raises
-`DataNotFoundError` with the exact command (including the right
-`--chains` / `--coins` flag) to produce it.
+如果请求的 parquet 缺失，loader 会抛出 `DataNotFoundError`，并给出对应的生成命令，
+其中包含正确的 `--chains` 或 `--coins` 参数。
 
-## Rate limits
+## 请求限流
 
-- **DefiLlama**: no documented cap; we download serially with no
-  artificial delay.
-- **CoinGecko**: free tier caps at ~10-50 requests/minute. The
-  downloader sleeps 2s between coins by default — fine for the handful
-  used by Ch4. Raise the limit (paid plan) or supply a demo API key if
-  you need more.
+- **DefiLlama**：未公布请求上限；本脚本串行下载，不额外等待；
+- **CoinGecko**：免费版约每分钟 10-50 次请求。脚本默认在不同币种之间等待 2 秒，足以覆盖第 4 章使用的少量币种。如需扩大标的池，应使用更高额度的付费方案或提供 demo API key。
 
-## Consumers
+## 使用方
 
-- Chapter 4 NB 09 — `09_onchain_fundamentals.py`
-- Chapter 4 NB 11 — `11_defi_tvl_evaluation.py` (evaluation case study)
+- 第 4 章 NB 09：`09_onchain_fundamentals.py`；
+- 第 4 章 NB 11：`11_defi_tvl_evaluation.py`，数据评估案例。

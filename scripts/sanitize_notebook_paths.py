@@ -1,22 +1,20 @@
-"""Strip machine-specific absolute paths from committed notebook outputs.
+"""从已提交 notebook 输出中清除机器相关的绝对路径。
 
-Notebooks executed on a contributor's machine bake absolute paths
-(``/home/<user>/ml4t/code/...``) into committed cell outputs and into the
-``papermill`` execution metadata. Readers should never see those. This tool
-rewrites them in place:
+在贡献者机器上执行 notebook 时，``/home/<user>/ml4t/code/...`` 等绝对路径会写入单元格
+输出和 Papermill metadata。读者不应看到这些本机信息。本工具原地改写：
 
-* repo-internal paths -> repo-relative (matching ``utils.paths.display_path``)
-* anything else under ``~/ml4t`` -> a ``~``-prefixed generic path
+* 仓库内部路径改为仓库相对路径，与 ``utils.paths.display_path`` 一致；
+* ``~/ml4t`` 下的其他路径改为以 ``~`` 开头的通用路径。
 
-It edits the raw ``.ipynb`` text (no JSON reserialization) so the only diff is
-the replaced substrings — formatting, key order and outputs are untouched.
+工具直接编辑 ``.ipynb`` 原始文本，不重新序列化 JSON，因此差异仅包含被替换的字符串；
+格式、key 顺序和输出保持不变。
 
-Idempotent: running twice is a no-op. A companion test
-(``tests/test_notebook_output_hygiene.py``) fails CI if any leak survives.
+操作幂等，重复运行不会继续改动。配套测试 ``tests/test_notebook_output_hygiene.py``
+会在仍有泄漏时使 CI 失败。
 
-Usage:
-    uv run python scripts/sanitize_notebook_paths.py            # rewrite in place
-    uv run python scripts/sanitize_notebook_paths.py --check    # report only, exit 1 if dirty
+用法：
+    uv run python scripts/sanitize_notebook_paths.py            # 原地改写
+    uv run python scripts/sanitize_notebook_paths.py --check    # 仅报告；存在问题时退出码为 1
 """
 
 from __future__ import annotations
@@ -28,16 +26,15 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# Applied in order; earlier (longer) rules win. The two repo-root prefixes map
-# to "" so paths become repo-relative. `third_edition/code` is a stale former
-# layout that still lingers in some papermill metadata. The ``/home/<user>/``
-# prefix is matched generically (not just one username) so any contributor's
-# or CI runner's path (e.g. /home/runner/...) is sanitized and CI-guarded.
+# 按顺序应用规则，前面的长匹配优先。两个仓库根前缀映射为空字符串，使路径变为仓库相对路径
+# `third_edition/code` 是旧目录结构，仍残留在部分 Papermill metadata 中
+# ``/home/<user>/`` 使用通用匹配而非指定用户名，因此贡献者或 CI runner 的路径，
+# 例如 /home/runner/...，都会被清理并纳入 CI 检查
 REPLACEMENTS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"/home/[^/]+/ml4t/third_edition/code/"), ""),
     (re.compile(r"/home/[^/]+/ml4t/code/"), ""),
-    # Docker container repo root: GPU notebooks (e.g. Ch12 02_gbm_comparison run
-    # in the ml4t-gpu image) bake the container working dir /app into outputs.
+    # Docker 容器仓库根目录：在 ml4t-gpu 镜像运行的 GPU notebook，
+    # 例如第 12 章 02_gbm_comparison，会把容器工作目录 /app 写入输出
     (re.compile(r"/app/"), ""),
     (re.compile(r"/home/[^/]+/ml4t/"), "~/ml4t/"),
     (re.compile(r"/home/[^/]+/"), "~/"),

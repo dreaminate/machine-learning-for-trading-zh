@@ -15,51 +15,51 @@
 # ---
 
 # %% [markdown]
-# # Text Feature Signal Evaluation
+# # 文本特征信号评估
 #
-# **Chapter 10: Text Feature Engineering**
-# **Section Reference**: See Section 10.5 for practitioner workflow and alpha factor design
+# **第 10 章：文本特征工程**
+# **对应小节**：实务流程与 Alpha 因子设计见第 10.5 节
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
-# This notebook evaluates **text-derived alpha signals** produced by
-# [`07_news_return_signals`](07_news_return_signals.ipynb) using standard factor diagnostics:
-# - Daily cross-sectional Information Coefficient (Spearman rank correlation)
-# - ICIR and t-stats for robustness
-# - Quintile and long-short (Q5 - Q1) spread analysis
+# ## 目的
+# 本 notebook 使用标准因子诊断方法，评估
+# [`07_news_return_signals`](07_news_return_signals.ipynb) 生成的**文本 Alpha 信号**：
+# - 日频截面信息系数，即 Spearman 秩相关
+# - 用于衡量稳健性的 ICIR 与 t-stat
+# - 五分位与多空（Q5-Q1）价差分析
 #
-# ## Data Contract
-# - **Input**: `output/fnspid/news_features.parquet` (from notebook 07)
-#   - Contains forward returns (fwd_ret_1d, fwd_ret_5d, fwd_ret_20d) already aligned
-#   - No additional price data or label computation needed
-# - **Output**: `output/text_evaluation/text_signal_summary.parquet`
+# ## 数据契约
+# - **输入**：notebook 07 生成的 `output/fnspid/news_features.parquet`
+#   - 包含已对齐的未来收益率：fwd_ret_1d、fwd_ret_5d、fwd_ret_20d
+#   - 无需额外价格数据，也无需重新计算标签
+# - **输出**：`output/text_evaluation/text_signal_summary.parquet`
 #
-# ## Learning Objectives
-# After completing this notebook, you will be able to:
-# - Evaluate NLP-derived alpha signals using standard factor analysis
-# - Compute daily IC, ICIR, and t-statistics for text signals
-# - Analyze quintile spreads and long-short returns
-# - Understand the predictive power of text-based factors
+# ## 学习目标
+# 完成本 notebook 后，你将能够：
+# - 使用标准因子分析评估 NLP Alpha 信号
+# - 计算文本信号的日频 IC、ICIR 与 t-stat
+# - 分析五分位价差与多空收益
+# - 判断文本因子的预测能力
 #
-# ## Prerequisites
-# - Section 10.5 of the chapter (alpha-factor evaluation: IC, ICIR, quintile spread).
-# - `news_features.parquet` produced by `07_news_return_signals.py`.
+# ## 前置内容
+# - 本章第 10.5 节：Alpha 因子评估，包括 IC、ICIR 与五分位价差
+# - `07_news_return_signals.py` 生成的 `news_features.parquet`
 #
-# ## Related Notebooks
-# - `07_news_return_signals.py` — produces the text features evaluated here.
-# - `09_filing_text_signals.py` — analogous IC analysis for 10-Q filing signals.
+# ## 相关 Notebooks
+# - `07_news_return_signals.py`：生成本节评估的文本特征
+# - `09_filing_text_signals.py`：对 10-Q 申报信号进行同类 IC 分析
 #
-# ## Signals Evaluated
-# | Signal | Description | Expected Effect |
-# |--------|-------------|-----------------|
-# | weighted_surprise | News surprise × sentiment direction | Positive (directional information) |
-# | sentiment_mean | Average daily sentiment | Positive (bullish → positive returns) |
-# | sentiment_momentum | Change in sentiment vs baseline | Positive (improving sentiment) |
-# | coverage_count | Article frequency | Ambiguous (attention effect) |
+# ## 待评估信号
+# | 信号 | 含义 | 预期影响 |
+# |------|------|----------|
+# | weighted_surprise | 新闻意外 × 情绪方向 | 正向，包含方向信息 |
+# | sentiment_mean | 日均情绪 | 正向，看涨 → 正收益 |
+# | sentiment_momentum | 相对于基准的情绪变化 | 正向，情绪改善 |
+# | coverage_count | 文章频率 | 方向不明确，注意力效应 |
 
 # %%
-"""Text Feature Signal Evaluation - Evaluate NLP-derived alpha signals."""
+"""文本特征信号评估：评估由 NLP 得到的 Alpha 信号。"""
 
 import json
 import warnings
@@ -81,36 +81,36 @@ SEED = 42
 MIN_ASSETS_PER_DAY = 5
 
 # %%
-# Reproducibility — set_global_seeds covers Python random / NumPy / Torch.
+# 可复现性：set_global_seeds 覆盖 Python random、NumPy 与 Torch
 set_global_seeds(SEED)
 
 
 @dataclass(frozen=True)
 class EvalConfig:
-    """Configuration for text signal evaluation."""
+    """文本信号评估配置。"""
 
     horizons: tuple[int, ...] = (1, 5, 20)
     min_assets_per_day: int = 20
     quantiles: int = 5
 
 
-# Paths using standard utilities
+# 使用标准工具获取路径
 TEXT_INPUT_DIR = get_output_dir(8, "fnspid")
 OUTPUT_DIR = get_output_dir(8, "text_evaluation")
 CONFIG = EvalConfig(min_assets_per_day=MIN_ASSETS_PER_DAY)
 
 # %% [markdown]
-# ## 1. Load Text Features from Notebook 07
+# ## 1. 加载 Notebook 07 生成的文本特征
 #
-# Notebook 07 produces a complete dataset with:
-# - Text signals (weighted_surprise, sentiment_mean, etc.)
-# - Forward returns (fwd_ret_1d, fwd_ret_5d, fwd_ret_20d) already computed
-# - Proper look-ahead bias handling (signals lag returns by 1 day)
+# Notebook 07 生成的完整数据集包括：
+# - 文本信号，如 weighted_surprise、sentiment_mean
+# - 已计算的未来收益率：fwd_ret_1d、fwd_ret_5d、fwd_ret_20d
+# - 正确的前视偏差处理，即信号相对于收益率滞后 1 日
 #
-# We do NOT recompute labels here—we use the dataset contract from notebook 07.
+# 本节不重新计算标签，而是直接使用 notebook 07 的数据契约。
 
 # %%
-# Load text-derived features
+# 加载文本特征
 text_features_path = TEXT_INPUT_DIR / "news_features.parquet"
 
 if not text_features_path.exists():
@@ -132,19 +132,19 @@ print(f"Columns: {text_features.columns}")
 
 
 # %%
-# Normalize schema from notebook 07
+# 标准化 notebook 07 的 schema
 
 
 def normalize_schema(df: pl.DataFrame) -> pl.DataFrame:
     """
-    Normalize the schema produced by notebook 07 to a canonical evaluation schema.
+    将 notebook 07 生成的 schema 标准化为规范评估 schema。
 
-    Canonical requirements:
-    - symbol: str (entity identifier)
-    - timestamp: pl.Date (tradable date)
-    - forward returns: fwd_ret_1d, fwd_ret_5d, fwd_ret_20d
+    规范要求：
+    - symbol：str，实体标识
+    - timestamp：pl.Date，可交易日期
+    - 未来收益率：fwd_ret_1d、fwd_ret_5d、fwd_ret_20d
     """
-    # Normalize entity column to 'symbol'
+    # 将实体列标准化为 symbol
     if "symbol" not in df.columns:
         for alt in ("ticker", "asset"):
             if alt in df.columns:
@@ -153,7 +153,7 @@ def normalize_schema(df: pl.DataFrame) -> pl.DataFrame:
         else:
             raise ValueError("Missing entity column. Expected 'symbol', 'ticker', or 'asset'.")
 
-    # Normalize time column to 'timestamp'
+    # 将时间列标准化为 timestamp
     if "timestamp" not in df.columns:
         for alt in ("date", "trade_date"):
             if alt in df.columns:
@@ -162,11 +162,11 @@ def normalize_schema(df: pl.DataFrame) -> pl.DataFrame:
         else:
             raise ValueError("Missing time column. Expected 'timestamp', 'date', or 'trade_date'.")
 
-    # Parse date string if needed
+    # 如有需要，解析日期字符串
     if df["timestamp"].dtype == pl.Utf8:
         df = df.with_columns(pl.col("timestamp").str.to_date().alias("timestamp"))
 
-    # Verify forward return columns exist
+    # 确认未来收益率列存在
     required_return_cols = {"fwd_ret_1d", "fwd_ret_5d", "fwd_ret_20d"}
     missing = required_return_cols - set(df.columns)
     if missing:
@@ -181,17 +181,17 @@ print(f"Unique assets: {text_features['symbol'].n_unique()}")
 text_features.head(10)
 
 # %% [markdown]
-# ## 2. Define Signal Evaluation Functions
+# ## 2. 定义信号评估函数
 #
-# We compute:
-# - **Daily IC**: Cross-sectional Spearman correlation between signal and forward return
-# - **ICIR**: IC mean / IC std (measures signal consistency)
-# - **t-stat**: Statistical significance of mean IC
-# - **Quintile returns**: Average return by signal quintile
-# - **Long-short spread**: Q5 - Q1 return
+# 计算以下指标：
+# - **日频 IC**：信号与未来收益率之间的截面 Spearman 相关
+# - **ICIR**：IC 均值 / IC 标准差，衡量信号一致性
+# - **t-stat**：平均 IC 的统计显著性
+# - **五分位收益率**：各信号五分位的平均收益率
+# - **多空价差**：Q5-Q1 收益率
 
 # %%
-# Signal evaluation utilities
+# 信号评估工具
 
 TEXT_SIGNALS = [
     "weighted_surprise",
@@ -211,20 +211,20 @@ print(f"Signals to evaluate: {AVAILABLE_SIGNALS}")
 RET_COL_BY_HORIZON = {1: "fwd_ret_1d", 5: "fwd_ret_5d", 20: "fwd_ret_20d"}
 
 # %% [markdown]
-# ### Date Grouping Utility
-# Helper to iterate over per-date cross-sections for IC computation.
+# ### 日期分组工具
+# 按日期迭代截面，供 IC 计算使用。
 
 
 # %%
 def iter_date_groups(df: pl.DataFrame) -> Iterator[pl.DataFrame]:
-    """Yield per-date groups for cross-sectional calculations."""
+    """逐个返回日期分组，供截面计算使用。"""
     for _, g in df.partition_by("timestamp", as_dict=True).items():
         yield g
 
 
 # %% [markdown]
-# ### Daily Information Coefficient
-# Compute daily cross-sectional Spearman IC for signal vs forward return.
+# ### 日频信息系数
+# 计算信号与未来收益率之间的日频截面 Spearman IC。
 
 
 # %%
@@ -234,7 +234,7 @@ def daily_ic(
     ret_col: str,
     min_assets: int,
 ) -> pl.DataFrame:
-    """Compute daily cross-sectional Spearman IC for signal vs forward return."""
+    """计算信号与未来收益率之间的日频截面 Spearman IC。"""
     records: list[dict[str, object]] = []
     for g in iter_date_groups(df.select(["timestamp", signal_col, ret_col]).drop_nulls()):
         if len(g) < min_assets:
@@ -247,13 +247,13 @@ def daily_ic(
 
 
 # %% [markdown]
-# ### IC Summary Statistics
-# Compute mean, std, ICIR, and t-stat from a daily IC series.
+# ### IC 汇总统计
+# 根据日频 IC 序列计算均值、标准差、ICIR 与 t-stat。
 
 
 # %%
 def summarize_ic(ic_df: pl.DataFrame) -> dict[str, float]:
-    """Summarize IC series with mean, std, ICIR, and t-stat."""
+    """汇总 IC 序列的均值、标准差、ICIR 与 t-stat。"""
     if len(ic_df) == 0:
         return {"ic_mean": np.nan, "ic_std": np.nan, "icir": np.nan, "t_stat": np.nan, "n": 0}
     values = ic_df["ic"].to_numpy()
@@ -265,8 +265,8 @@ def summarize_ic(ic_df: pl.DataFrame) -> dict[str, float]:
 
 
 # %% [markdown]
-# ### Quintile Long-Short Returns
-# Compute daily long-short returns (top minus bottom quantile) for a signal.
+# ### 五分位多空收益
+# 计算信号的日频多空收益，即最高分位减最低分位。
 
 
 # %%
@@ -277,10 +277,10 @@ def quintile_long_short(
     quantiles: int,
     min_assets: int,
 ) -> pl.DataFrame:
-    """Compute daily long-short returns (top minus bottom quantile) for a signal."""
+    """计算信号的日频多空收益，即最高分位减最低分位。"""
     d = df.select(["timestamp", "symbol", signal_col, ret_col]).drop_nulls()
 
-    # Rank within date, then bin into quantiles using rank percentiles.
+    # 日期内排名，再使用排名百分位分箱
     d = d.with_columns(
         (
             (pl.col(signal_col).rank(method="average").over("timestamp") - 1)
@@ -288,14 +288,14 @@ def quintile_long_short(
         ).alias("rank_pct")
     )
 
-    # Quantile index 1..Q
+    # 分位索引 1..Q
     d = d.with_columns(
         ((pl.col("rank_pct") * quantiles).floor().clip(0, quantiles - 1) + 1)
         .cast(pl.Int64)
         .alias("q")
     )
 
-    # Filter dates with insufficient cross-section
+    # 过滤截面资产数不足的日期
     d = d.join(
         d.group_by("timestamp")
         .agg(pl.len().alias("n"))
@@ -319,10 +319,10 @@ def quintile_long_short(
 
 
 # %% [markdown]
-# ## 3. Evaluate Signals Against Forward Returns
+# ## 3. 根据未来收益率评估信号
 
 # %%
-# Run evaluation for all signals and horizons
+# 对全部信号与持有期运行评估
 summary_rows: list[dict[str, object]] = []
 daily_ic_rows: list[pl.DataFrame] = []
 daily_ls_rows: list[pl.DataFrame] = []
@@ -358,10 +358,10 @@ print("=" * 80)
 print(summary_df)
 
 # %% [markdown]
-# ## 4. Visualization: IC and Long-Short Analysis
+# ## 4. 可视化：IC 与多空分析
 
 # %%
-# IC time series for the key signal (weighted_surprise, 1-day horizon)
+# 核心信号 weighted_surprise 在 1 日持有期上的 IC 时间序列
 key_signal = "weighted_surprise"
 key_horizon = 1
 
@@ -377,7 +377,7 @@ if key_signal in AVAILABLE_SIGNALS:
 
         fig, axes = plt.subplots(1, 2, figsize=(14, 4))
 
-        # IC time series
+        # IC 时间序列
         axes[0].plot(range(len(ic_df)), ic_vals, alpha=0.7, linewidth=0.5)
         axes[0].axhline(0, color="black", linestyle="-", linewidth=0.5)
         axes[0].axhline(ic_mean, color="red", linestyle="--", label=f"Mean IC: {ic_mean:.4f}")
@@ -394,7 +394,7 @@ if key_signal in AVAILABLE_SIGNALS:
         axes[0].set_title(f"Daily Cross-Sectional IC ({key_signal}, {key_horizon}d)")
         axes[0].legend()
 
-        # IC histogram
+        # IC 直方图
         axes[1].hist(ic_vals, bins=50, edgecolor="black", alpha=0.7)
         axes[1].axvline(0, color="black", linestyle="-", linewidth=0.5)
         axes[1].axvline(ic_mean, color="red", linestyle="--", label=f"Mean: {ic_mean:.4f}")
@@ -408,14 +408,14 @@ if key_signal in AVAILABLE_SIGNALS:
         plt.show()
 
 # %%
-# Quintile returns for key signal
+# 核心信号的五分位收益率
 if key_signal in AVAILABLE_SIGNALS:
-    # Compute quintile returns
+    # 计算五分位收益率
     d = text_features.select(
         ["timestamp", "symbol", key_signal, RET_COL_BY_HORIZON[key_horizon]]
     ).drop_nulls()
 
-    # Rank and assign quintiles
+    # 排名并分配五分位
     d = d.with_columns(
         (
             (pl.col(key_signal).rank(method="average").over("timestamp") - 1)
@@ -434,7 +434,7 @@ if key_signal in AVAILABLE_SIGNALS:
         .alias("quintile")
     )
 
-    # Average returns by quintile
+    # 各五分位平均收益率
     quintile_returns = (
         d.group_by("quintile")
         .agg(
@@ -450,14 +450,14 @@ if key_signal in AVAILABLE_SIGNALS:
     print(quintile_returns)
 
 # %%
-# Plot quintile returns
+# 绘制五分位收益率
 if key_signal in AVAILABLE_SIGNALS:
     fig, ax = plt.subplots(figsize=(8, 5))
 
     quintiles = quintile_returns["quintile"].to_list()
     returns_bps = [r * 10000 for r in quintile_returns["mean_ret"].to_list()]
 
-    # Sequential blue gradient for ordinal quintile encoding (greyscale-safe)
+    # 使用连续蓝色梯度编码有序五分位，同时兼容灰度显示
     quintile_colors = ["#cfe2f3", "#9fc5e8", "#6fa8dc", "#3d85c6", "#0b5394"]
     bars = ax.bar(quintiles, returns_bps, color=quintile_colors)
     ax.axhline(0, color="black", linestyle="-", linewidth=0.5)
@@ -465,7 +465,7 @@ if key_signal in AVAILABLE_SIGNALS:
     ax.set_ylabel(f"Average {key_horizon}-Day Forward Return (bps)")
     ax.set_title(f"Quintile Returns: {key_signal}")
 
-    # Add value labels
+    # 添加数值标签
     for bar, val in zip(bars, returns_bps, strict=False):
         ax.annotate(
             f"{val:.1f}",
@@ -480,25 +480,25 @@ if key_signal in AVAILABLE_SIGNALS:
     plt.show()
 
 # %% [markdown]
-# ## 5. Save Results
+# ## 5. 保存结果
 
 # %%
-# Create output directory
+# 创建输出目录
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-# Save summary
+# 保存摘要
 summary_path = OUTPUT_DIR / "text_signal_summary.parquet"
 summary_df.write_parquet(summary_path)
 print(f"Saved summary to: {summary_path}")
 
-# Save daily IC series
+# 保存日频 IC 序列
 if daily_ic_rows:
     daily_ic_df = pl.concat(daily_ic_rows, how="vertical_relaxed")
     daily_ic_path = OUTPUT_DIR / "daily_ic.parquet"
     daily_ic_df.write_parquet(daily_ic_path)
     print(f"Saved daily IC to: {daily_ic_path}")
 
-# Save daily long-short series
+# 保存日频多空序列
 if daily_ls_rows:
     daily_ls_df = pl.concat(daily_ls_rows, how="vertical_relaxed")
     daily_ls_path = OUTPUT_DIR / "daily_long_short.parquet"
@@ -506,42 +506,37 @@ if daily_ls_rows:
     print(f"Saved daily long-short to: {daily_ls_path}")
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# ### Measured signal performance on this evaluation set
-# 1. All four text signals produce 1-day cross-sectional ICIRs within ±0.005
-#    of zero (weighted_surprise 0.004, sentiment_mean 0.004,
-#    sentiment_momentum −0.0005, coverage_count −0.004; n≈1,260 dates).
-#    Per-signal t-stats are all in [−0.2, +0.2] at the 1-day horizon. The
-#    construction methodology is demonstrated here; the magnitudes do not
-#    support a ranking claim — none of the four signals is statistically
-#    distinguishable from zero on this sample.
-# 2. The weighted_surprise quintile sort on 1-day forward returns is
-#    non-monotonic and Q5 < Q1 (Q1 0.000998, Q2 0.000417, Q3 0.000604,
-#    Q4 0.000786, Q5 0.000221). The predicted bullish quintile (Q5) earns
-#    less than the predicted bearish quintile (Q1) — the bullish/bearish
-#    framing in NB07 is **not** confirmed.
-# 3. ICIR magnitudes here are an order of magnitude or more below the
-#    ICIR > 0.5 robustness threshold used in NB07's takeaway 4. The
-#    notebook does not establish tradeability for any of the four signals
-#    on the 2009-2017 FNSPID 50-ticker subset.
+# ### 本评估集上的实测信号表现
+# 1. 四个文本信号的 1 日截面 ICIR 均在零附近 ±0.005 内：weighted_surprise 0.004、
+#    sentiment_mean 0.004、sentiment_momentum -0.0005、coverage_count -0.004，
+#    约 1,260 个日期。1 日持有期上，各信号 t-stat 均位于 [-0.2, +0.2]。本节演示了
+#    构造方法，但这些量级不支持任何信号排名结论；在该样本上，四个信号在统计上都无法
+#    与零区分。
+# 2. `weighted_surprise` 按 1 日未来收益率进行的五分位排序并不单调，且 Q5 < Q1：
+#    Q1 0.000998、Q2 0.000417、Q3 0.000604、Q4 0.000786、Q5 0.000221。
+#    预测看涨的 Q5 收益低于预测看跌的 Q1，因此 NB07 中的看涨/看跌表述**未得到确认**。
+# 3. 本节 ICIR 绝对值比 NB07 要点 4 使用的 ICIR > 0.5 稳健性阈值低一个数量级以上。
+#    在 2009-2017 年、50 个 ticker 的 FNSPID 子集上，本 notebook 没有证明四个信号中
+#    任何一个具有可交易性。
 #
-# ### Evaluation Methodology
-# - We use the exact dataset from notebook 07 (no label recomputation)
-# - Forward returns are already aligned to tradable dates with proper lag
-# - Daily cross-sectional IC avoids temporal autocorrelation issues
+# ### 评估方法
+# - 直接使用 notebook 07 的数据集，不重新计算标签
+# - 未来收益率已经通过正确滞后对齐到可交易日期
+# - 日频截面 IC 避免时间自相关问题
 #
-# ### Limitations
-# 1. **Coverage bias**: Notebook 07 drops low-coverage tickers (see its takeaways)
-# 2. **Data sparsity**: News coverage is uneven across stocks and time
-# 3. **Decay**: Text signals may have shorter predictive horizons than momentum
+# ### 局限
+# 1. **覆盖偏差**：Notebook 07 剔除了低覆盖 ticker，见其要点
+# 2. **数据稀疏**：不同股票与时期的新闻覆盖不均匀
+# 3. **衰减**：文本信号的预测期可能短于动量信号
 #
-# ### Next Steps
-# - Chapter 12: Train ML models on combined feature set (text + price features)
-# - Chapter 17: Backtest text-enhanced strategies
+# ### 下一步
+# - 第 12 章：在文本特征与价格特征的组合上训练机器学习模型
+# - 第 17 章：回测加入文本特征的策略
 
 # %%
-# Save run metadata for reproducibility
+# 保存运行元数据，供可复现性验证
 run_metadata = {
     "horizons": list(CONFIG.horizons),
     "min_assets_per_day": CONFIG.min_assets_per_day,

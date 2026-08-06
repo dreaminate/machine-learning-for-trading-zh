@@ -14,28 +14,26 @@
 # ---
 
 # %% [markdown]
-# # Regime Detection with Hidden Markov Models
+# # 使用 Hidden Markov Model 识别市场状态
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# This notebook provides a thorough introduction to HMMs for financial regime
-# detection, from first principles through production considerations.
+# 本 notebook 从基本原理到生产应用，系统介绍如何使用 HMM 识别金融市场状态。
 #
-# **Learning Objectives**:
-# - Understand observable threshold baselines (VIX, moving average cross)
-# - Implement the forward algorithm on a toy example
-# - Compare filtered vs smoothed probabilities and identify look-ahead bias
-# - Address EM estimation pitfalls: local optima, initialization, model selection
-# - Prevent label switching across estimation windows
-# - Fit Markov-Switching AR and compare with HMM
+# **学习目标**：
+# - 理解基于 VIX、移动均线交叉等可观测阈值的基准方法
+# - 在简化示例上实现前向算法
+# - 比较滤波概率与平滑概率，并识别前视偏差
+# - 处理 EM 估计中的局部最优、初始化和模型选择问题
+# - 防止不同估计窗口之间发生标签切换
+# - 拟合 Markov-Switching AR，并与 HMM 比较
 #
-# **Book Reference**: Chapter 9, Section 9.5 (Regime Features)
+# **教材对应章节**：第 9 章第 9.5 节（市场状态特征）
 #
-# **Prerequisites**: `01_visual_diagnostics` for stationarity concepts;
-# basic probability and matrix operations.
+# **前置内容**：`01_visual_diagnostics` 中的平稳性概念，以及基础概率与矩阵运算。
 
 # %%
-"""Regime Detection with Hidden Markov Models — thorough tutorial."""
+"""使用 Hidden Markov Model 识别市场状态。"""
 
 import warnings
 
@@ -62,7 +60,7 @@ from utils.paths import get_case_study_dir
 from utils.reproducibility import set_global_seeds
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产环境默认值；CI 通过 Papermill 注入覆盖参数
 N_INITS = 10
 N_ITER = 200
 SEED = 42
@@ -71,7 +69,7 @@ SEED = 42
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ## Load Data
+# ## 加载数据
 
 # %%
 CASE_DIR = get_case_study_dir("etfs")
@@ -95,23 +93,21 @@ print(
 )
 
 # %% [markdown]
-# # Part 1 — Observable Threshold Baselines
+# # 第一部分：可观测阈值基准
 #
-# Before fitting latent-variable models, establish simple baselines using
-# observable quantities. These are widely used in practice because they are
-# transparent, deterministic, and free from estimation risk.
+# 拟合潜变量模型前，先使用可观测量建立简单基准。这类方法透明、确定且没有参数估计风险，
+# 因而在实际交易中应用广泛。
 
 # %% [markdown]
-# ### Baseline 1: VIX Threshold
+# ### 基准一：VIX 阈值
 #
-# VIX > 20 is the classic "fear threshold." It requires no estimation and is
-# available in real time from CBOE.
+# VIX > 20 是经典的“恐慌阈值”。该方法无需估计，且可以从 CBOE 实时获得数据。
 
 # %%
 macro = load_macro()
 vix = macro.select(["timestamp", "vixcls"]).drop_nulls().rename({"vixcls": "vix"}).sort("timestamp")
 
-# Merge VIX into SPY data
+# 将 VIX 合并到 SPY 数据
 vix_pd = vix.to_pandas().set_index("timestamp")
 vix_pd.index = pd.DatetimeIndex(vix_pd.index)
 spy_pd = spy_pd.join(vix_pd, how="left").ffill()
@@ -122,10 +118,10 @@ pct_high = spy_pd["vix_regime"].mean()
 print(f"VIX > 20: {pct_high:.1%} of trading days classified as high-vol")
 
 # %% [markdown]
-# ### Baseline 2: 200-Day Moving Average Cross
+# ### 基准二：200 日移动均线交叉
 #
-# Price above 200-day MA = uptrend; below = downtrend. A trend/momentum
-# regime indicator used by CTAs and systematic macro funds.
+# 价格高于 200 日移动均线表示上升趋势，低于该均线表示下降趋势。这是 CTA 与系统化
+# 宏观基金常用的趋势/动量状态指标。
 
 # %%
 spy_pd["ma_200"] = spy_pd["close"].rolling(200).mean()
@@ -171,51 +167,48 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# **Takeaway**: Observable baselines are transparent and require zero estimation.
-# They serve as the benchmark that any statistical model should beat.
+# **结论**：可观测基准透明且无需估计。任何统计模型都应先与这类基准比较。
 
 # %% [markdown]
-# # Part 2 — HMM Tutorial: Forward Algorithm
+# # 第二部分：HMM 教程，前向算法
 #
-# Before fitting HMMs to financial data, we work through the mechanics on a
-# small toy example. This builds intuition for what the model is actually
-# computing.
+# 在金融数据上拟合 HMM 前，先通过一个简化示例梳理计算过程，理解模型实际在计算什么。
 
 # %% [markdown]
-# ### HMM Setup
+# ### HMM 设定
 #
-# An HMM has:
-# - $K$ hidden states (e.g., bull/bear)
-# - Transition matrix $A$ where $A_{ij} = P(\text{state}_t = j \mid \text{state}_{t-1} = i)$
-# - Emission parameters: $P(\text{observation} \mid \text{state})$
-# - Initial state distribution $\pi$
+# HMM 包含：
+# - $K$ 个隐藏状态，例如牛市/熊市
+# - 转移矩阵 $A$，其中 $A_{ij} = P(\text{state}_t = j \mid \text{state}_{t-1} = i)$
+# - 发射参数：$P(\text{observation} \mid \text{state})$
+# - 初始状态分布 $\pi$
 #
-# The **forward algorithm** computes $P(\text{state}_t \mid \text{observations}_{1:t})$
-# — the filtered probability given *only past and current* observations.
+# **前向算法**计算 $P(\text{state}_t \mid \text{observations}_{1:t})$，即只使用*过去与
+# 当前*观测得到的滤波概率。
 
 # %%
-# Toy HMM: 2 states, 10 observations
-# State 0: "Calm" (low vol, positive mean)
-# State 1: "Stressed" (high vol, negative mean)
+# 简化 HMM：2 个状态，10 个观测
+# 状态 0：“平静”，低波动、正均值
+# 状态 1：“压力”，高波动、负均值
 K = 2
 T_toy = 10
 
-# Transition matrix: states are sticky
+# 转移矩阵：状态具有持续性
 A = np.array(
     [
-        [0.95, 0.05],  # Calm → Calm: 95%, Calm → Stressed: 5%
+        [0.95, 0.05],  # 平静 → 平静：95%，平静 → 压力：5%
         [0.10, 0.90],
     ]
-)  # Stressed → Calm: 10%, Stressed → Stressed: 90%
+)  # 压力 → 平静：10%，压力 → 压力：90%
 
-# Emission parameters (Gaussian)
-means = np.array([0.05, -0.10])  # Calm: +5 bps, Stressed: -10 bps
-stds = np.array([0.01, 0.03])  # Calm: low vol, Stressed: high vol
+# 发射参数，采用 Gaussian 分布
+means = np.array([0.05, -0.10])  # 平静：+5 bps，压力：-10 bps
+stds = np.array([0.01, 0.03])  # 平静：低波动，压力：高波动
 
-# Initial distribution
+# 初始分布
 pi = np.array([0.8, 0.2])
 
-# Generate observations from the true HMM (seeded globally in the preamble)
+# 根据真实 HMM 生成观测；随机种子已在开头全局设置
 true_states = np.zeros(T_toy, dtype=int)
 observations = np.zeros(T_toy)
 
@@ -230,34 +223,33 @@ print("True states: ", true_states)
 print("Observations:", np.round(observations, 4))
 
 # %% [markdown]
-# ### Forward Algorithm Implementation
+# ### 实现前向算法
 #
-# The forward variable $\alpha_t(k) = P(\text{obs}_{1:t}, \text{state}_t = k)$
-# is computed recursively:
+# 前向变量 $\alpha_t(k) = P(\text{obs}_{1:t}, \text{state}_t = k)$ 通过递推计算：
 #
 # $$\alpha_1(k) = \pi_k \cdot b_k(o_1)$$
 # $$\alpha_t(k) = b_k(o_t) \sum_{j=1}^{K} \alpha_{t-1}(j) \cdot A_{jk}$$
 #
-# where $b_k(o_t) = P(o_t \mid \text{state} = k)$ is the emission probability.
+# 其中，$b_k(o_t) = P(o_t \mid \text{state} = k)$ 为发射概率。
 
 
 # %%
 def forward_algorithm(
     obs: np.ndarray, A: np.ndarray, means: np.ndarray, stds: np.ndarray, pi: np.ndarray
 ) -> np.ndarray:
-    """Compute forward probabilities (filtered) for a Gaussian HMM.
+    """计算 Gaussian HMM 的前向概率，即滤波概率。
 
-    Returns alpha[t, k] = P(obs_{1:t}, state_t = k).
+    返回 alpha[t, k] = P(obs_{1:t}, state_t = k)。
     """
     T = len(obs)
     K = len(pi)
     alpha = np.zeros((T, K))
 
-    # Initialization
+    # 初始化
     for k in range(K):
         alpha[0, k] = pi[k] * stats.norm.pdf(obs[0], means[k], stds[k])
 
-    # Recursion
+    # 递推
     for t in range(1, T):
         for k in range(K):
             emission = stats.norm.pdf(obs[t], means[k], stds[k])
@@ -268,7 +260,7 @@ def forward_algorithm(
 
 alpha = forward_algorithm(observations, A, means, stds, pi)
 
-# Normalize to get filtered probabilities P(state_t | obs_{1:t})
+# 归一化，得到滤波概率 P(state_t | obs_{1:t})
 filtered_probs = alpha / alpha.sum(axis=1, keepdims=True)
 
 print("=== Forward Algorithm Results ===")
@@ -285,27 +277,26 @@ accuracy = (np.argmax(filtered_probs, axis=1) == true_states).mean()
 print(f"\nFiltered accuracy: {accuracy:.1%}")
 
 # %% [markdown]
-# ### Filtered vs Smoothed Probabilities
+# ### 滤波概率与平滑概率
 #
-# The **filtered** probability $P(\text{state}_t \mid \text{obs}_{1:t})$ uses only
-# past and current data — it is **causal** and safe for trading.
+# **滤波概率** $P(\text{state}_t \mid \text{obs}_{1:t})$ 只使用过去与当前数据，满足
+# **因果性**要求，可用于交易。
 #
-# The **smoothed** probability $P(\text{state}_t \mid \text{obs}_{1:T})$ uses the
-# entire sample including *future* data — it has **look-ahead bias**.
+# **平滑概率** $P(\text{state}_t \mid \text{obs}_{1:T})$ 使用包含*未来*数据的完整样本，
+# 因而存在**前视偏差**。
 #
-# Using smoothed probabilities as features in a backtest is a common mistake
-# that inflates performance.
+# 在回测中将平滑概率作为特征，是一种常见错误，会夸大策略表现。
 
 # %%
-# Compute smoothed probabilities using hmmlearn for comparison
+# 使用 hmmlearn 计算平滑概率，作为比较
 toy_hmm = GaussianHMM(n_components=2, covariance_type="diag", n_iter=1)
-# Set parameters manually to match our toy model
+# 手工设置参数，使其与简化模型一致
 toy_hmm.startprob_ = pi
 toy_hmm.transmat_ = A
 toy_hmm.means_ = means.reshape(-1, 1)
 toy_hmm.covars_ = (stds**2).reshape(-1, 1)
 
-# hmmlearn's predict_proba returns smoothed by default
+# hmmlearn 的 predict_proba 默认返回平滑概率
 obs_2d = observations.reshape(-1, 1)
 smoothed_probs = toy_hmm.predict_proba(obs_2d)
 
@@ -318,14 +309,13 @@ ax.plot(t_range, filtered_probs[:, 0], "b-o", label="Filtered P(Calm)", markersi
 ax.plot(t_range, smoothed_probs[:, 0], "r--s", label="Smoothed P(Calm)", markersize=6)
 ax.set_title("Filtered vs Smoothed Probabilities — Toy Example")
 ax.set_ylabel("P(Calm)")
-# Pin to [0, 1] and turn off the scientific-notation offset that matplotlib
-# auto-applies when both series saturate near 1.0 — the +1 offset makes the
-# probability differences look like ~1e-5 noise.
+# 将纵轴固定在 [0, 1]，并关闭 matplotlib 在两条序列均接近 1.0 时自动采用的科学计数
+# 偏移；+1 偏移会让概率差看起来只有约 1e-5 的噪声
 ax.set_ylim(-0.05, 1.05)
 ax.ticklabel_format(useOffset=False, axis="y")
 ax.legend()
 
-# Highlight look-ahead bias
+# 突出显示前视偏差
 ax = axes[1]
 bias = smoothed_probs[:, 0] - filtered_probs[:, 0]
 ax.bar(t_range, bias, color=["red" if b > 0.01 else "green" if b < -0.01 else "gray" for b in bias])
@@ -341,16 +331,15 @@ print(f"Mean absolute bias: {np.mean(np.abs(bias)):.4f}")
 print("Smoothed probabilities use future data → look-ahead bias in backtests!")
 
 # %% [markdown]
-# # Part 3 — HMM on Financial Data
+# # 第三部分：在金融数据上应用 HMM
 #
-# Now we apply HMMs to SPY returns, addressing practical challenges:
-# initialization, model selection, and label switching.
+# 下面将 HMM 应用于 SPY 收益率，并处理初始化、模型选择与标签切换等实际问题。
 
 # %% [markdown]
-# ### Multiple Random Initializations
+# ### 多次随机初始化
 #
-# EM is sensitive to initialization. Running multiple starts and selecting
-# the best log-likelihood reduces the risk of local optima.
+# EM 对初始化较敏感。运行多个起点并选择对数似然最高的结果，可以降低陷入局部最优的
+# 风险。
 
 # %%
 X = spy_pd[["returns", "volatility"]].dropna().values
@@ -381,16 +370,15 @@ print(f"Range: {max(log_likelihoods) - min(log_likelihoods):.1f}")
 print(f"Best: {best_ll:.1f} (seed {np.argmax(log_likelihoods)})")
 
 # %% [markdown]
-# ### K-Means Seeded Initialization
+# ### 使用 K-Means 设置初值
 #
-# Instead of random initialization, use k-means clustering to provide
-# better starting values for the emission parameters.
+# 不采用随机初始化，而是使用 K-Means 聚类为发射参数提供更合理的初值。
 
 
 # %%
 def fit_hmm_kmeans_init(X: np.ndarray, n_states: int, random_state: int = 42) -> GaussianHMM:
-    """Fit HMM with k-means-seeded initialization."""
-    # K-means for initial emission parameters
+    """使用 K-Means 初值拟合 HMM。"""
+    # 使用 K-Means 生成发射参数初值
     kmeans = KMeans(n_clusters=n_states, random_state=random_state, n_init=10)
     kmeans.fit(X)
 
@@ -399,10 +387,10 @@ def fit_hmm_kmeans_init(X: np.ndarray, n_states: int, random_state: int = 42) ->
         covariance_type="full",
         n_iter=N_ITER,
         random_state=random_state,
-        init_params="st",  # Only init startprob and transmat
+        init_params="st",  # 只初始化 startprob 与 transmat
     )
 
-    # Set emission parameters from k-means
+    # 根据 K-Means 结果设置发射参数
     model.means_ = kmeans.cluster_centers_
     model.covars_ = np.array(
         [np.cov(X[kmeans.labels_ == k].T) + np.eye(X.shape[1]) * 1e-6 for k in range(n_states)]
@@ -418,15 +406,15 @@ print(f"K-means init log-likelihood: {ll_kmeans:.1f}")
 print(f"Best random init log-likelihood: {best_ll:.1f}")
 print(f"K-means {'better' if ll_kmeans > best_ll else 'worse'} by {abs(ll_kmeans - best_ll):.1f}")
 
-# Use the better model
+# 使用表现更好的模型
 hmm2 = hmm_kmeans if ll_kmeans > best_ll else best_model
 assert hmm2 is not None
 
 # %% [markdown]
-# ### BIC for Number of States
+# ### 使用 BIC 选择状态数
 #
-# Compare 2, 3, and 4 states using BIC (Bayesian Information Criterion).
-# More states always improve log-likelihood but may overfit.
+# 使用 BIC（Bayesian Information Criterion）比较 2、3、4 个状态。增加状态数通常能
+# 提高对数似然，但也可能过拟合。
 
 # %%
 bic_results = []
@@ -437,10 +425,11 @@ for k in [2, 3, 4]:
     ll = model.score(X)
 
     # BIC = -2*LL + n_params * log(n_obs)
-    # model.score(X) returns the TOTAL log-likelihood, not per-sample
+    # model.score(X) 返回总对数似然，而不是单样本对数似然
     n_obs = len(X)
     d = X.shape[1]
-    # Parameters: (k-1) initial + k*(k-1) transition + k*d means + k*d*(d+1)/2 covariances
+    # 参数数：(k-1) 个初始概率 + k*(k-1) 个转移参数 + k*d 个均值
+    # + k*d*(d+1)/2 个协方差参数
     n_params = (k - 1) + k * (k - 1) + k * d + k * d * (d + 1) // 2
     bic = -2 * ll + n_params * np.log(n_obs)
 
@@ -448,57 +437,53 @@ for k in [2, 3, 4]:
     models[k] = model
     print(f"K={k}: LL={ll:.1f}, params={n_params}, BIC={bic:.0f}")
 
-# Select best by BIC
+# 按 BIC 选择最佳状态数
 best_k = min(bic_results, key=lambda x: x["BIC"])["K"]
 print(f"\nBest K by BIC: {best_k}")
 
 # %% [markdown]
-# BIC decreases monotonically through K=4, suggesting the data supports more
-# than two states in-sample. However, BIC is known to over-select states for
-# HMMs on long financial series — more states always capture more volatility
-# clustering patterns, but these additional regimes often fail to persist
-# out-of-sample. We proceed with **K=2** (calm/stressed) for interpretability
-# and robustness, consistent with the common finding that equity returns are
-# well-described by two volatility regimes.
+# BIC 随 K 增至 4 单调下降，说明样本内数据支持两个以上状态。然而，在较长金融序列的
+# HMM 中，BIC 已知可能选择过多状态。增加状态数总能拟合更多波动率聚集模式，但这些
+# 额外状态经常无法在样本外保持稳定。为兼顾可解释性与稳健性，后续采用 **K=2**，即
+# 平静/压力两种状态；这也符合股票收益率通常可以由两种波动率状态较好描述的经验。
 
 # %% [markdown]
-# ### Label Switching Prevention
+# ### 防止标签切换
 #
-# HMM states are unordered — "State 0" might be high-vol in one estimation
-# and low-vol in another. Sort states by a consistent property (variance)
-# to prevent label switching.
+# HMM 状态没有天然顺序：“状态 0”可能在一次估计中表示高波动，在另一次估计中表示
+# 低波动。应按方差等一致属性排序，防止标签切换。
 
 
 # %%
 def sort_states_by_variance(model: GaussianHMM) -> np.ndarray:
-    """Sort HMM states by variance (ascending) for consistent labeling.
+    """按方差升序排列 HMM 状态，以保持标签一致。
 
-    Returns (sorted_means, sorted_covars, state_order).
+    返回 (sorted_means, sorted_covars, state_order)。
     """
-    # Compute total variance for each state
+    # 计算各状态的总方差
     variances = np.array([np.trace(model.covars_[k]) for k in range(model.n_components)])
-    order = np.argsort(variances)  # Low vol first
+    order = np.argsort(variances)  # 低波动状态在前
 
     return order
 
 
 # %%
 def relabel_states(states: np.ndarray, probs: np.ndarray, order: np.ndarray) -> tuple:
-    """Relabel states according to the given order."""
+    """按给定顺序重新标记状态。"""
     inv_order = np.argsort(order)
     new_states = inv_order[states]
     new_probs = probs[:, order]
     return new_states, new_probs
 
 
-# Apply to 2-state model
+# 应用于两状态模型
 order_2 = sort_states_by_variance(hmm2)
 states_2 = hmm2.predict(X)
 probs_2 = hmm2.predict_proba(X)
 
 states_sorted, probs_sorted = relabel_states(states_2, probs_2, order_2)
 
-# Verify: State 0 should have lower volatility
+# 验证：状态 0 应具有较低波动率
 for k in range(2):
     mask = states_sorted == k
     label = "Low-Vol" if k == 0 else "High-Vol"
@@ -508,23 +493,21 @@ for k in range(2):
     print(f"State {k} ({label}): {pct:.1%} of time, mean ret={mean_ret:.3f}%, vol={mean_vol:.1f}%")
 
 # %% [markdown]
-# ### Filtered Probabilities for Production
+# ### 生产环境使用滤波概率
 #
-# In production, use **filtered** (not smoothed) probabilities to avoid
-# look-ahead bias. hmmlearn's `predict_proba` returns smoothed by default.
-# We implement the forward algorithm directly using hmmlearn's internal
-# `_compute_log_likelihood` for per-observation emission probabilities.
-# This is a private API — if it changes between hmmlearn versions, the
-# forward pass logic itself (below) remains correct with any emission source.
+# 生产环境应使用**滤波概率**而非平滑概率，以避免前视偏差。hmmlearn 的
+# `predict_proba` 默认返回平滑概率。这里直接实现前向算法，并通过 hmmlearn 内部的
+# `_compute_log_likelihood` 获取逐观测发射概率。这是私有 API；即使不同版本的接口
+# 发生变化，下方前向计算逻辑仍可与其他发射概率来源配合使用。
 
 
 # %%
 def compute_filtered_probs(model: GaussianHMM, X: np.ndarray) -> np.ndarray:
-    """Compute filtered probabilities P(state_t | obs_{1:t}).
+    """计算滤波概率 P(state_t | obs_{1:t})。
 
-    Uses the forward algorithm internally, then normalizes.
+    内部运行前向算法后进行归一化。
     """
-    # hmmlearn provides _compute_log_likelihood for emissions
+    # hmmlearn 通过 _compute_log_likelihood 提供发射概率
     framelogprob = model._compute_log_likelihood(X)
 
     n_samples = X.shape[0]
@@ -533,20 +516,20 @@ def compute_filtered_probs(model: GaussianHMM, X: np.ndarray) -> np.ndarray:
     log_startprob = np.log(model.startprob_ + 1e-300)
     log_transmat = np.log(model.transmat_ + 1e-300)
 
-    # Forward pass (log-domain for numerical stability)
+    # 前向计算；在对数域中运行以提高数值稳定性
     fwdlattice = np.zeros((n_samples, n_components))
 
-    # Initialization
+    # 初始化
     fwdlattice[0] = log_startprob + framelogprob[0]
 
-    # Recursion
+    # 递推
     for t in range(1, n_samples):
         for j in range(n_components):
             fwdlattice[t, j] = framelogprob[t, j] + np.logaddexp.reduce(
                 fwdlattice[t - 1] + log_transmat[:, j]
             )
 
-    # Normalize to get probabilities
+    # 归一化得到概率
     log_normalizer = np.logaddexp.reduce(fwdlattice, axis=1, keepdims=True)
     filtered = np.exp(fwdlattice - log_normalizer)
 
@@ -556,15 +539,14 @@ def compute_filtered_probs(model: GaussianHMM, X: np.ndarray) -> np.ndarray:
 filtered = compute_filtered_probs(hmm2, X)
 smoothed = hmm2.predict_proba(X)
 
-# Apply label sorting
+# 应用标签排序
 filtered_sorted = filtered[:, order_2]
 smoothed_sorted = smoothed[:, order_2]
 
 # %% [markdown]
-# ### Filtered vs Smoothed on Real Data
+# ### 真实数据上的滤波概率与平滑概率
 #
-# The difference is most visible around regime transitions — smoothed
-# probabilities "know" the transition is coming before it happens.
+# 两者在市场状态切换附近的差异最明显：平滑概率会在切换实际发生之前“知道”它即将到来。
 
 # %%
 fig, axes = plt.subplots(3, 1, figsize=(14, 10), sharex=True)
@@ -583,7 +565,7 @@ ax.set_title("High-Vol State Probability: Filtered vs Smoothed")
 ax.set_ylabel("Probability")
 ax.legend()
 
-# Show bias in a focused window around COVID
+# 在 COVID 前后的局部窗口中展示偏差
 ax = axes[2]
 covid_mask = (dates >= "2019-06-01") & (dates <= "2020-12-31")
 if covid_mask.sum() > 0:
@@ -604,30 +586,30 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# # Part 4 — Regime Features
+# # 第四部分：市场状态特征
 #
-# Extract features from the fitted HMM for downstream ML models.
+# 从拟合后的 HMM 提取特征，供下游机器学习模型使用。
 
 # %%
 spy_pd["hmm_state"] = states_sorted[: len(spy_pd)]
 spy_pd["regime_prob_high"] = filtered_sorted[: len(spy_pd), 1]
 spy_pd["regime_prob_low"] = filtered_sorted[: len(spy_pd), 0]
 
-# Transition probabilities as features
+# 将转移概率作为特征
 transmat = hmm2.transmat_[order_2][:, order_2]
 spy_pd["transition_low_to_high"] = transmat[0, 1]
 spy_pd["transition_high_to_low"] = transmat[1, 0]
 
-# Expected duration in current state
-# E[duration in state k] = 1 / (1 - A_{kk})
+# 当前状态的预期持续时间
+# E[状态 k 的持续时间] = 1 / (1 - A_{kk})
 spy_pd["expected_duration"] = np.where(
     spy_pd["hmm_state"] == 0,
     1 / (1 - transmat[0, 0]),
     1 / (1 - transmat[1, 1]),
 )
 
-# Regime entropy: uncertainty about current state
-# High entropy = uncertain, low entropy = confident
+# 状态熵：当前状态的不确定程度
+# 高熵表示不确定，低熵表示置信度较高
 eps = 1e-10
 p = filtered_sorted[: len(spy_pd)]
 spy_pd["regime_entropy"] = -np.sum(p * np.log(p + eps), axis=1)
@@ -641,12 +623,12 @@ print(f"  Low-vol regime:  {1 / (1 - transmat[0, 0]):.0f} days")
 print(f"  High-vol regime: {1 / (1 - transmat[1, 1]):.0f} days")
 
 # %% [markdown]
-# # Part 5 — Markov-Switching AR (Hamilton)
+# # 第五部分：Markov-Switching AR（Hamilton）
 #
-# MS-AR provides a complementary approach with different advantages:
-# - Explicitly models AR dynamics within each regime
-# - Provides maximum likelihood with analytical gradients
-# - Includes regime-specific AR coefficients and variances
+# MS-AR 是一种互补方法，具有以下特点：
+# - 显式建模每种状态内部的 AR 动态
+# - 使用解析梯度进行最大似然估计
+# - 包含状态特定的 AR 系数和方差
 
 # %%
 returns_clean = spy_pd["returns"].dropna()
@@ -664,15 +646,15 @@ print("=== MS-AR(1) Model ===")
 print(f"Regime 0 variance: {msar_result.params['sigma2[0]']:.4f}")
 print(f"Regime 1 variance: {msar_result.params['sigma2[1]']:.4f}")
 
-# Extract both filtered and smoothed probabilities
-# Filtered: point-in-time correct (production-safe)
-# Smoothed: uses full sample (for diagnostics/comparison only)
+# 同时提取滤波概率与平滑概率
+# 滤波概率：满足时点一致性，可用于生产
+# 平滑概率：使用完整样本，只用于诊断与比较
 msar_filtered_0 = msar_result.filtered_marginal_probabilities[0]
 msar_filtered_1 = msar_result.filtered_marginal_probabilities[1]
 msar_smoothed_0 = msar_result.smoothed_marginal_probabilities[0]
 msar_smoothed_1 = msar_result.smoothed_marginal_probabilities[1]
 
-# Align indices — MS-AR drops observations due to AR lag
+# 对齐索引；MS-AR 会因 AR 滞后丢弃部分观测
 spy_pd["msar_filtered_0"] = np.nan
 spy_pd["msar_filtered_1"] = np.nan
 spy_pd["msar_smoothed_0"] = np.nan
@@ -684,21 +666,18 @@ spy_pd.loc[common_idx, "msar_filtered_1"] = msar_filtered_1.loc[common_idx].valu
 spy_pd.loc[common_idx, "msar_smoothed_0"] = msar_smoothed_0.loc[common_idx].values
 spy_pd.loc[common_idx, "msar_smoothed_1"] = msar_smoothed_1.loc[common_idx].values
 
-# Identify which MS-AR regime is high-vol
+# 识别 MS-AR 中的高波动状态
 var_0 = msar_result.params["sigma2[0]"]
 var_1 = msar_result.params["sigma2[1]"]
 high_vol_regime = 0 if var_0 > var_1 else 1
 print(f"High-vol regime: {high_vol_regime} (σ²={max(var_0, var_1):.4f})")
 
 # %% [markdown]
-# **Filtered vs smoothed MS-AR**: Like HMMs, MS-AR provides both filtered and
-# smoothed marginal probabilities. The filtered probabilities use only past and
-# current observations — these are the production-safe features. Smoothed
-# probabilities incorporate the full sample and are useful only for historical
-# analysis.
+# **MS-AR 的滤波概率与平滑概率**：与 HMM 一样，MS-AR 同时提供两类边际概率。滤波
+# 概率只使用过去与当前观测，可作为生产特征；平滑概率使用完整样本，只适合历史分析。
 
 # %% [markdown]
-# ### Method Comparison
+# ### 方法比较
 
 # %%
 fig, axes = plt.subplots(4, 1, figsize=(14, 12), sharex=True)
@@ -729,7 +708,7 @@ plt.tight_layout()
 plt.show()
 
 # %%
-# Agreement analysis
+# 一致性分析
 valid = spy_pd[["vix_regime", "regime_prob_high"]].dropna()
 hmm_high = (valid["regime_prob_high"] > 0.5).astype(int)
 vix_high = valid["vix_regime"]
@@ -737,7 +716,7 @@ vix_high = valid["vix_regime"]
 agreement = (hmm_high == vix_high).mean()
 print(f"HMM vs VIX agreement: {agreement:.1%}")
 
-# Confusion analysis
+# 混淆分析
 tp = ((hmm_high == 1) & (vix_high == 1)).sum()
 fp = ((hmm_high == 1) & (vix_high == 0)).sum()
 fn = ((hmm_high == 0) & (vix_high == 1)).sum()
@@ -748,23 +727,19 @@ print(f"  True Positive:  {tp:>5}  False Positive: {fp:>5}")
 print(f"  False Negative: {fn:>5}  True Negative:  {tn:>5}")
 
 # %% [markdown]
-# **Interpretation**: HMM and VIX-based regimes agree on most days but diverge
-# meaningfully at transitions. False positives (HMM detects stress that VIX
-# misses) often correspond to elevated realized volatility before VIX catches up.
-# False negatives (VIX elevated but HMM calm) may reflect VIX overshooting
-# during event-driven spikes. Neither is "correct" — they measure different
-# aspects of the volatility regime.
+# **解释**：HMM 与基于 VIX 的状态在多数交易日一致，但在转换期会出现明显差异。假阳性
+# （HMM 识别到压力而 VIX 未识别）经常对应 VIX 上升前已实现波动率已经升高的阶段。
+# 假阴性（VIX 升高但 HMM 仍为平静）可能反映事件驱动冲击中 VIX 的过度上升。两者都
+# 不能视为唯一“正确”标准，它们衡量的是波动率状态的不同方面。
 
 # %% [markdown]
-# # Part 6 — Indicator-Based Regime Detection (ml4t-engineer)
+# # 第六部分：基于指标的状态识别（ml4t-engineer）
 #
-# HMMs are probabilistic and data-driven — they learn regime structure from
-# the data. An alternative approach uses **deterministic indicators** from
-# technical analysis that classify regime based on fixed rules applied to
-# price dynamics.
+# HMM 属于概率化、数据驱动方法，从数据中学习状态结构。另一种方法使用技术分析中的
+# **确定性指标**，按应用于价格动态的固定规则分类市场状态。
 #
-# `ml4t-engineer` provides five regime indicators as Polars expressions,
-# plus a composite `market_regime_classifier` that combines them.
+# `ml4t-engineer` 提供五种以 Polars 表达式实现的状态指标，以及组合这些指标的
+# `market_regime_classifier`。
 
 # %%
 spy_indicators = spy.with_columns(
@@ -781,19 +756,16 @@ for col in ["chop", "hurst", "fractal_eff", "trend_intensity", "regime"]:
     print(f"  {col:<18}: mean={vals.mean():.3f}, std={vals.std():.3f}")
 
 # %% [markdown]
-# ### HMM vs Indicator Comparison
+# ### HMM 与指标方法比较
 #
-# We compare the HMM high-volatility state with indicator-based regimes.
-# These capture **different concepts**: the HMM identifies volatility regimes
-# (calm vs stressed) from return dynamics, while `market_regime_classifier`
-# produces trend regimes (bearish/range-bound = -1, neutral = 0, bullish = 1)
-# from price structure. High volatility and bearish trend often co-occur
-# during sell-offs but can diverge — recovery rallies are high-vol + bullish,
-# and slow grinds can be low-vol + bearish. The comparison measures overlap,
-# not equivalence.
+# 比较 HMM 高波动状态与基于指标的状态。两者刻画的是**不同概念**：HMM 根据收益率动态
+# 识别波动率状态（平静/压力）；`market_regime_classifier` 根据价格结构识别趋势状态
+# （看跌或区间震荡 = -1，中性 = 0，看涨 = 1）。市场下跌时，高波动与看跌趋势往往
+# 同时出现，但两者也会分离：修复性反弹可能是高波动加看涨，缓慢下行可能是低波动加
+# 看跌。因此，这里的比较衡量重合程度，不表示两者等价。
 
 # %%
-# Align indicator regimes with HMM period
+# 将指标状态与 HMM 时期对齐
 ind_pd = (
     spy_indicators.select(
         ["timestamp", "chop", "hurst", "fractal_eff", "trend_intensity", "regime"]
@@ -803,10 +775,10 @@ ind_pd = (
 )
 ind_pd.index = pd.DatetimeIndex(ind_pd.index)
 
-# Align to common dates
+# 对齐共同日期
 common = spy_pd.index.intersection(ind_pd.index)
 hmm_high_vol = (spy_pd.loc[common, "regime_prob_high"] > 0.5).astype(int)
-ind_bearish = (ind_pd.loc[common, "regime"] == -1).astype(int)  # -1 = bearish/range-bound
+ind_bearish = (ind_pd.loc[common, "regime"] == -1).astype(int)  # -1 表示看跌或区间震荡
 
 agreement = (hmm_high_vol == ind_bearish).mean()
 print(f"HMM high-vol vs Indicator bearish overlap: {agreement:.1%}")
@@ -844,37 +816,34 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# **Comparison**: HMM captures regime switches through latent-state inference —
-# it adapts to the data but requires estimation and is sensitive to initialization.
-# Indicator-based regimes are transparent and deterministic but use fixed rules
-# that may not adapt to structural changes. In practice, combining both (e.g.,
-# using indicators as additional HMM features) often works best.
+# **比较**：HMM 通过潜在状态推断识别状态切换，能够适应数据，但需要估计且对初始化敏感。
+# 基于指标的状态透明、确定，却依赖固定规则，可能无法适应结构变化。实际应用通常组合
+# 两者，例如把技术指标作为 HMM 的额外特征。
 
 # %% [markdown]
-# ## Save Regime Features
+# ## 保存市场状态特征
 #
-# Save regime states for downstream chapters (Ch12 GBM, Ch18 portfolio).
-# The cross-join below broadcasts SPY-derived regime states to all symbols
-# in the case study universe — a simplification appropriate for market-level
-# regime features. Per-asset regime models would require individual HMM fits.
+# 保存市场状态供后续章节使用，包括第 12 章 GBM 与第 18 章投资组合。下方 cross join
+# 将根据 SPY 得到的市场状态广播至案例标的池中的全部标的；作为市场层面状态特征，
+# 这种简化可以接受。若需要资产特定状态，则必须为每项资产单独拟合 HMM。
 
 # %%
 MODEL_DIR = CASE_DIR / "models" / "time_series"
 MODEL_DIR.mkdir(parents=True, exist_ok=True)
 
-# 3-state HMM for richer regime information
+# 使用三状态 HMM 提供更丰富的状态信息
 hmm3 = fit_hmm_kmeans_init(X, n_states=3)
 order_3 = sort_states_by_variance(hmm3)
 states_3 = hmm3.predict(X)
 probs_3 = hmm3.predict_proba(X)
 states_3_sorted, probs_3_sorted = relabel_states(states_3, probs_3, order_3)
 
-# Compute filtered probabilities for 3-state model
+# 计算三状态模型的滤波概率
 filtered_3 = compute_filtered_probs(hmm3, X)
 filtered_3_sorted = filtered_3[:, order_3]
 
 # %%
-# Build output with all symbols
+# 构造包含全部标的的输出
 all_symbols = load_etfs().select("symbol").unique().sort("symbol").get_column("symbol")
 
 vol_regime_map = {0: "low", 1: "normal", 2: "high"}
@@ -911,25 +880,19 @@ regime_df.write_parquet(output_path)
 print(f"Saved regime states: {regime_df.shape}")
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# 1. **Observable baselines** (VIX > 20, 200-day MA) are transparent and
-#    require no estimation — they set the bar any statistical model must clear
-# 2. **The forward algorithm** computes filtered probabilities using only past
-#    data — essential for avoiding look-ahead bias in trading
-# 3. **Smoothed probabilities use future data** — never use them as features
-#    in a backtest or live trading system
-# 4. **EM is sensitive to initialization** — use multiple random starts or
-#    k-means seeding to find better optima
-# 5. **BIC selects the number of states** — more states always improve fit
-#    but risk overfitting; 2-3 states usually suffice for financial data
-# 6. **Sort states by variance** to prevent label switching across
-#    estimation windows
-# 7. **Regime probabilities are better features than hard classifications** —
-#    they preserve uncertainty and degrade gracefully
-# 8. **Indicator-based regime detection** (choppiness, Hurst, fractal efficiency)
-#    via ml4t-engineer provides transparent, deterministic alternatives to HMM —
-#    combine both approaches for robust regime features
+# 1. **可观测基准**（VIX > 20、200 日均线）透明且无需估计，是统计模型首先需要超过的
+#    基准
+# 2. **前向算法**只使用历史数据计算滤波概率，是交易中避免前视偏差的关键
+# 3. **平滑概率使用未来数据**，不得作为回测或实盘交易系统的特征
+# 4. **EM 对初始化敏感**，应使用多个随机起点或 K-Means 初值寻找更优解
+# 5. **BIC 用于选择状态数**；更多状态总能改善样本内拟合，却会提高过拟合风险，
+#    金融数据通常使用 2-3 个状态即可
+# 6. **按方差排序状态**，防止不同估计窗口之间的标签切换
+# 7. **状态概率通常优于硬分类特征**，因为它保留不确定性，错误时也能平缓退化
+# 8. **ml4t-engineer 的指标状态识别**，包括 choppiness、Hurst 与 fractal efficiency，
+#    为 HMM 提供透明、确定的替代；组合两类方法可构造更稳健的状态特征
 #
-# **Next**: See `12_wasserstein_regimes` for distribution-based clustering
-# and `13_regime_as_feature` for integrating regime features into ML pipelines.
+# **下一步**：`12_wasserstein_regimes` 介绍基于分布的聚类，
+# `13_regime_as_feature` 介绍如何将市场状态特征接入机器学习流水线。

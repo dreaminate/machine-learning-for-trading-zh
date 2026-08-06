@@ -1,12 +1,11 @@
-"""Registry completeness checks and skip-if-exists logic.
+"""Registry 完整性检查与已存在时跳过的逻辑。
 
-Provides a single entry point for "should I train this config?" decisions
-across all model families (linear, gbm, tabular_dl, deep_learning,
-latent_factors, causal_dml) and for backtests.
+为所有模型族（linear、gbm、tabular_dl、deep_learning、latent_factors、
+causal_dml）及回测提供统一入口，用于判断“是否需要训练该配置”。
 
-Contract
---------
-Every training notebook should guard each config:
+约定
+----
+每个训练 notebook 都应逐配置执行以下检查：
 
     spec = build_training_spec(...)
     status = training_run_status(CASE_STUDY_ID, spec)
@@ -15,37 +14,34 @@ Every training notebook should guard each config:
         continue
     if status.partial:
         print(f"  {cfg['config_name']}: RETRAIN — {status.summary()}")
-    # ... train and register
+    # ... 训练并登记
 
-Every backtest sweep should guard each variant:
+每个回测 sweep 都应逐变体执行以下检查：
 
     strategy_spec = build_backtest_spec(...)
     status = backtest_run_status(CASE_STUDY_ID, pred_hash, strategy_spec)
     if status.complete and not FORCE_REBACKTEST:
         print(f"  {variant_name}: SKIP — backtest already complete")
         continue
-    # ... run backtest
+    # ... 运行回测
 
-Rationale
----------
-Large sweeps (GBM on 9.2M-row us_equities_panel, nasdaq100 microstructure,
-DL families) can take hours. Re-running from scratch after a correctness
-fix, partial interruption, or added configs wastes compute. Re-running
-training where the training_hash already has complete artifacts is pure
-waste — the hash IS the identity. If the hash exists and has all expected
-artifacts, the result is reproducible and can be reused.
+原因
+----
+大型 sweep 可能运行数小时，例如在 920 万行 us_equities_panel 上训练 GBM、
+nasdaq100 市场微观结构案例或深度学习模型族。正确性修复、任务中断或新增配置后
+若从头重跑，会浪费计算资源。training_hash 已有完整工件时再次训练没有意义，
+因为 hash 本身就是身份。若 hash 存在且预期工件齐全，结果可复现并可直接复用。
 
-The only legitimate reasons to retrain:
-1. The fix or config change produces a NEW hash (handled automatically).
-2. The existing artifacts are corrupt or partially written.
-3. FORCE_RETRAIN=True (explicit opt-in for debugging).
+只有以下情况需要重训：
+1. 修复或配置变化生成新的 hash，系统会自动处理。
+2. 现有工件损坏或只写入了一部分。
+3. 设置 FORCE_RETRAIN=True，显式选择调试重训。
 
-Partial state handling
-----------------------
-If some artifacts exist but not all (e.g., training_runs row but no
-predictions.parquet), report the partial state and retrain. We NEVER
-silently reuse a partial state because the result would be misleading
-(the ic_mean might exist while the predictions are gone).
+部分状态处理
+------------
+若只有部分工件存在，例如已有 training_runs 行但没有 predictions.parquet，
+则报告部分状态并重训。不得静默复用部分状态，否则结果会产生误导，例如 ic_mean
+仍存在，但预测文件已经丢失。
 """
 
 from __future__ import annotations
@@ -63,32 +59,32 @@ from .store import (
 )
 
 # ---------------------------------------------------------------------------
-# Dataclasses
+# 数据类
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class TrainingRunStatus:
-    """Completeness status of a training run in the registry.
+    """Registry 中训练运行的完整性状态。
 
-    Fields
-    ------
+    字段
+    ----
     training_hash : str
-        Canonical identity hash from the spec.
+        根据 spec 生成的规范身份 hash。
     exists : bool
-        True if the training_runs row exists.
+        training_runs 行存在时为 True。
     has_predictions : bool
-        True if at least one prediction_sets row exists.
+        至少存在一行 prediction_sets 时为 True。
     has_predictions_file : bool
-        True if at least one predictions.parquet file exists on disk.
+        磁盘上至少存在一个 predictions.parquet 文件时为 True。
     has_metrics : bool
-        True if the prediction has an ic_mean value.
+        预测结果含 ic_mean 值时为 True。
     complete : bool
-        True if all required artifacts are present.
+        所有必需工件齐全时为 True。
     partial : bool
-        True if the run exists but some artifacts are missing.
+        运行存在但部分工件缺失时为 True。
     missing : tuple[str, ...]
-        Names of missing artifacts.
+        缺失工件名称。
     """
 
     training_hash: str
@@ -116,7 +112,7 @@ class TrainingRunStatus:
 
 @dataclass(frozen=True)
 class BacktestRunStatus:
-    """Completeness status of a backtest run in the registry."""
+    """Registry 中回测运行的完整性状态。"""
 
     backtest_hash: str
     exists: bool
@@ -141,7 +137,7 @@ class BacktestRunStatus:
 
 
 # ---------------------------------------------------------------------------
-# Training run completeness
+# 训练运行完整性
 # ---------------------------------------------------------------------------
 
 
@@ -153,25 +149,24 @@ def training_run_status(
     require_predictions_file: bool = True,
     case_dir: Path | None = None,
 ) -> TrainingRunStatus:
-    """Inspect the registry for a training run matching the given spec.
+    """在 registry 中检查与给定 spec 匹配的训练运行。
 
-    Parameters
-    ----------
+    参数
+    ----
     case_study : str
-        Case study id.
+        案例 ID。
     spec : dict
-        Complete training spec (same structure build_training_spec produces).
+        完整训练 spec，结构与 build_training_spec 的输出一致。
     require_metrics : bool
-        Whether ic_mean must be non-NULL for the run to count as complete.
-        Default True. Causal DML runs are tracked in `causal_runs`, not
-        through this path.
+        是否要求 ic_mean 非 NULL 才将运行视为完整。默认为 True。因果 DML 运行
+        记录在 `causal_runs` 中，不经过该路径。
     require_predictions_file : bool
-        Whether predictions.parquet must exist on disk. Default True.
+        是否要求磁盘上存在 predictions.parquet。默认为 True。
     case_dir : Path, optional
-        Override case study directory.
+        覆盖案例目录。
 
-    Returns
-    -------
+    返回
+    ----
     TrainingRunStatus
     """
     if case_dir is None:
@@ -196,7 +191,7 @@ def training_run_status(
                 missing=("training_run",),
             )
 
-        # Prediction sets
+    # 预测集
         pred_hashes = [
             r[0]
             for r in db.execute(
@@ -206,10 +201,10 @@ def training_run_status(
         ]
         has_predictions = len(pred_hashes) > 0
 
-        # Metrics on the prediction(s)
+        # 预测指标
         has_metrics = False
         if has_predictions:
-            # Get any prediction with non-null ic_mean
+            # 读取任一 ic_mean 非 null 的预测
             q = (
                 f"SELECT prediction_hash FROM prediction_metrics "
                 f"WHERE prediction_hash IN ({','.join('?' * len(pred_hashes))}) "
@@ -220,7 +215,7 @@ def training_run_status(
     finally:
         db.close()
 
-    # Check predictions.parquet files on disk
+    # 检查磁盘上的 predictions.parquet 文件
     has_predictions_file = False
     if has_predictions:
         for ph in pred_hashes:
@@ -255,16 +250,14 @@ def skip_training_if_complete(
     verbose: bool = True,
     **kwargs,
 ) -> TrainingRunStatus:
-    """Convenience wrapper for the "should I train?" decision.
+    """用于判断“是否需要训练”的便捷包装函数。
 
-    Returns the status. Caller should check ``status.complete`` and
-    ``force_retrain`` to decide whether to skip.
+    返回状态。调用方应检查 ``status.complete`` 与 ``force_retrain``，决定是否跳过。
 
-    When ``verbose=True``, prints a one-line status for partial/complete runs
-    so interactive runs get visible feedback.
+    ``verbose=True`` 时，为部分或完整运行打印一行状态，使交互式运行能够看到反馈。
 
-    Example
-    -------
+    示例
+    ----
         status = skip_training_if_complete(CASE_STUDY_ID, spec,
                                           force_retrain=FORCE_RETRAIN)
         if status.complete and not FORCE_RETRAIN:
@@ -274,14 +267,14 @@ def skip_training_if_complete(
     status = training_run_status(case_study, spec, **kwargs)
     if verbose:
         if status.complete and not force_retrain:
-            return status  # caller prints
+            return status  # 由调用方输出
         if status.partial:
             print(f"  WARNING: partial run detected, will retrain: {status.summary()}")
     return status
 
 
 # ---------------------------------------------------------------------------
-# Backtest run completeness
+# 回测运行完整性
 # ---------------------------------------------------------------------------
 
 
@@ -294,7 +287,7 @@ def backtest_run_status(
     require_returns_file: bool = True,
     case_dir: Path | None = None,
 ) -> BacktestRunStatus:
-    """Inspect the registry for a backtest run matching prediction_hash + strategy_spec."""
+    """检查与 prediction_hash + strategy_spec 匹配的 registry 回测运行。"""
     if case_dir is None:
         case_dir = _case_dir(case_study)
 
@@ -326,7 +319,7 @@ def backtest_run_status(
     finally:
         db.close()
 
-    # Check returns.parquet on disk
+    # 检查磁盘上的 returns.parquet
     has_returns = (_backtest_dir(case_dir, b_hash) / "daily_returns.parquet").exists()
 
     missing = []
@@ -353,10 +346,10 @@ def skip_backtest_if_complete(
     verbose: bool = True,
     **kwargs,
 ) -> BacktestRunStatus:
-    """Convenience wrapper for the "should I backtest?" decision.
+    """用于判断“是否需要回测”的便捷包装函数。
 
-    Example
-    -------
+    示例
+    ----
         status = skip_backtest_if_complete(CASE_STUDY_ID, pred_hash, spec,
                                           force_rebacktest=FORCE_REBACKTEST)
         if status.complete and not FORCE_REBACKTEST:

@@ -14,55 +14,52 @@
 # ---
 
 # %% [markdown]
-# # File-Format Storage Benchmark
+# # 文件格式存储基准测试
 #
-# **Docker image**: `benchmark`
+# **Docker 镜像**：`benchmark`
 #
-# **Purpose**: Compare CSV, Parquet, Feather (Arrow IPC), and HDF5 on the same
-# 1 M-row OHLCV panel along three axes — write time, read time (with forced
-# materialization), and on-disk size — so the trade-offs in §2.4 are
-# reproducible end to end.
+# **目的**：在同一个含 100 万行记录的 OHLCV 面板上，从写入时间、读取时间
+# （强制物化后）和磁盘占用三个维度比较 CSV、Parquet、Feather（Arrow IPC）与
+# HDF5，使 §2.4 讨论的取舍可以完整复现。
 #
-# **Learning objectives**:
-# 1. Generate a deterministic OHLCV benchmark panel at the L scale that
-#    chapter §2.4 cites (100 symbols × 10,000 daily rows = 1,000,000 rows).
-# 2. Time write and read for each format with `gc.collect()` between runs.
-# 3. Force materialization on Feather / HDF5 reads so memory-mapped or lazy
-#    reads don't masquerade as instant.
-# 4. Quantify the columnar-projection win (read 2 columns vs 9).
-# 5. Render a 3-panel comparison (read time / write time / file size).
+# **学习目标**：
+# 1. 生成 §2.4 所采用的确定性 L 规模 OHLCV 基准面板
+#    （100 个标的 × 每个标的 10,000 条日频记录 = 1,000,000 行）。
+# 2. 分别测量各格式的写入与读取时间，并在每轮测试之间调用 `gc.collect()`。
+# 3. 强制物化 Feather / HDF5 的读取结果，避免将内存映射或惰性读取误判为即时完成。
+# 4. 量化列投影的性能收益（读取 2 列与读取全部 9 列相比）。
+# 5. 绘制包含读取时间、写入时间和文件大小的三联比较图。
 #
-# **Book reference**: §2.4 — file-based storage benchmarks.
+# **对应章节**：§2.4，文件存储基准测试。
 #
-# **Prerequisites**: PyTables (HDF5 backend) is only present in the
-# `benchmark` Docker image. Run locally with `uv run`, or via
-# `docker compose --profile benchmark run --rm benchmark python …`.
+# **前置条件**：PyTables（HDF5 后端）仅包含在 `benchmark` Docker 镜像中。
+# 本地可使用 `uv run` 运行，也可执行
+# `docker compose --profile benchmark run --rm benchmark python …`。
 
 # %% [markdown]
-# ## Setup
+# ## 环境准备
 
 # %%
-"""File-format storage benchmark — CSV / Parquet / Feather / HDF5 at L scale."""
+"""在 L 规模数据上比较 CSV、Parquet、Feather 与 HDF5 的存储性能。"""
 
 import gc
 import os
 import time
 
 # %% tags=["parameters"]
-# Production scale follows chapter §2.4 prose ("L scale, ~1 M OHLCV rows,
-# 100 MB in-memory"). Override via Papermill for CI: BENCHMARK_SCALE = "S".
+# 生产基准沿用 §2.4 的 L 规模设定：约 100 万行 OHLCV，内存占用约 100 MB。
+# CI 中可通过 Papermill 将 `BENCHMARK_SCALE` 覆盖为 `"S"`。
 BENCHMARK_SCALE = "L"
 
 # %%
-# storage_benchmarks reads BENCHMARK_SCALE at import time, so the env var
-# must be set before the import below.
+# `storage_benchmarks` 会在导入时读取 `BENCHMARK_SCALE`，因此必须先设置环境变量。
 os.environ["BENCHMARK_SCALE"] = BENCHMARK_SCALE
 
 import pandas as pd
 import plotly.graph_objects as go
 import polars as pl
 
-# PyTables is the HDF5 backend; raise loudly if the image is wrong.
+# PyTables 是 HDF5 后端；若当前镜像不含该依赖，应立即报错。
 import tables  # noqa: F401
 from plotly.subplots import make_subplots
 
@@ -87,11 +84,11 @@ OUTPUT_DIR = get_output_dir(2, "storage_benchmark")
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # %% [markdown]
-# ## 1. Generate the Benchmark Panel
+# ## 1. 生成基准面板
 #
-# `generate_ohlcv_data` returns a deterministic OHLCV panel: per-symbol random
-# walks under a fixed seed so format comparisons aren't muddled by data drift
-# across runs. At L scale that's 100 symbols × 10,000 rows = 1 M total rows.
+# `generate_ohlcv_data` 使用固定随机种子，为每个标的生成随机游走序列，从而得到
+# 可重复的 OHLCV 面板，避免跨轮次的数据变化干扰格式比较。L 规模包含 100 个标的，
+# 每个标的 10,000 行，共 100 万行。
 
 # %%
 ohlcv_df = generate_ohlcv_data(n_symbols=N_SYMBOLS, n_rows=N_ROWS_PER_SYMBOL)
@@ -124,10 +121,10 @@ total_rows = len(ohlcv_df)
 results: list[BenchmarkResult] = []
 
 # %% [markdown]
-# ## 2. CSV — Universal Baseline
+# ## 2. CSV：通用基准
 #
-# CSV is the row-oriented baseline: human-readable, no compression, no schema.
-# Every other format is judged against it.
+# CSV 是面向行的基准格式：可直接阅读、不压缩，也不保存 schema。其余格式均以它为
+# 参照进行比较。
 
 # %%
 csv_path = BENCHMARK_DIR / f"ohlcv_{ACTIVE_SCALE.lower()}.csv"
@@ -157,11 +154,10 @@ columnar_time, _ = time_operation(read_csv_columnar)
 results.append(BenchmarkResult("CSV", "columnar_read", columnar_time, csv_size, total_rows))
 
 # %% [markdown]
-# ## 3. Parquet — Compressed Columnar Standard
+# ## 3. Parquet：压缩列式标准
 #
-# Parquet's row-group layout, dictionary encoding, and Snappy compression make
-# it the default for analytical workloads. Column projection reads only the
-# row-group chunks for the requested columns.
+# Parquet 采用 row group 布局、字典编码和 Snappy 压缩，因此常被用作分析型负载的
+# 默认格式。执行列投影时，只需读取目标列对应的 row group 数据块。
 
 # %%
 parquet_path = BENCHMARK_DIR / f"ohlcv_{ACTIVE_SCALE.lower()}.parquet"
@@ -191,12 +187,11 @@ columnar_time, _ = time_operation(read_parquet_columnar)
 results.append(BenchmarkResult("Parquet", "columnar_read", columnar_time, parquet_size, total_rows))
 
 # %% [markdown]
-# ## 4. Feather (Arrow IPC) — Zero-Copy Interchange
+# ## 4. Feather（Arrow IPC）：零拷贝交换格式
 #
-# Feather opens the file by memory-mapping it; the bare `read_ipc` call returns
-# almost instantly because no bytes have been read yet. We capture both the
-# raw open time and the time to actually materialize the columns into memory.
-# Only the materialized number is comparable across formats.
+# Feather 通过内存映射打开文件。单独调用 `read_ipc` 几乎会立即返回，因为此时尚未
+# 真正读取数据。本节同时记录原始打开时间与列数据实际物化到内存所需的时间；只有
+# 物化后的耗时才适合与其他格式比较。
 
 # %%
 feather_path = BENCHMARK_DIR / f"ohlcv_{ACTIVE_SCALE.lower()}.feather"
@@ -208,7 +203,7 @@ results.append(BenchmarkResult("Feather", "write", write_time, feather_size, tot
 
 gc.collect()
 start = time.perf_counter()
-_ = pl.read_ipc(feather_path)  # raw handle — memory-mapped, not materialized
+_ = pl.read_ipc(feather_path)  # 原始句柄：已建立内存映射，但尚未物化
 raw_handle_time = time.perf_counter() - start
 
 
@@ -231,11 +226,11 @@ columnar_time, _ = time_operation(read_feather_columnar)
 results.append(BenchmarkResult("Feather", "columnar_read", columnar_time, feather_size, total_rows))
 
 # %% [markdown]
-# ## 5. HDF5 — Legacy Scientific Container
+# ## 5. HDF5：传统科研数据容器
 #
-# HDF5 keeps a foothold in research codebases that predate Parquet. The
-# `fixed` format used by `pandas.HDFStore` doesn't support column projection,
-# so we record the columnar read as the same as the full read for fairness.
+# 在早于 Parquet 建立的科研代码库中，HDF5 仍较常见。`pandas.HDFStore` 使用的
+# `fixed` 格式不支持列投影，因此为保持比较口径一致，这里将其列读取耗时记为完整
+# 读取耗时。
 
 # %%
 hdf5_path = BENCHMARK_DIR / f"ohlcv_{ACTIVE_SCALE.lower()}.h5"
@@ -262,12 +257,12 @@ gc.collect()
 read_time, hdf5_result = time_operation(read_hdf5_materialized)
 validate_result(hdf5_result, total_rows, "HDF5 read")
 results.append(BenchmarkResult("HDF5", "read", read_time, hdf5_size, total_rows))
-# Fixed-format HDF5 has no column projection — record the full-read time
-# so the comparison plot still has a value for the format.
+# fixed 格式的 HDF5 不支持列投影；以完整读取耗时作为列读取耗时，使比较图仍能纳入
+# 该格式。
 results.append(BenchmarkResult("HDF5", "columnar_read", read_time, hdf5_size, total_rows))
 
 # %% [markdown]
-# ## 6. Results Summary
+# ## 6. 结果汇总
 
 # %%
 results_df = pl.DataFrame(
@@ -323,15 +318,14 @@ projection_speedup = (
 projection_speedup
 
 # %% [markdown]
-# Memory-mapped reads still need to be materialized before they're useful;
-# the raw `read_ipc` handle time below is excluded from the comparison and
-# listed only so the gap to the materialized Feather read is visible.
+# 内存映射的读取结果必须经过物化才能用于计算。下面的原始 `read_ipc` 句柄耗时不纳入
+# 横向比较，只用于观察它与 Feather 物化读取耗时之间的差距。
 
 # %%
 print(f"Feather raw handle (memory-mapped, not materialized): {raw_handle_time:.4f} s")
 
 # %% [markdown]
-# ## 7. Visualisation
+# ## 7. 可视化
 
 # %%
 fig = make_subplots(
@@ -397,39 +391,35 @@ fig.update_layout(
     showlegend=False,
     paper_bgcolor=COLORS["bg_light"],
     plot_bgcolor=COLORS["bg_light"],
-    # Wider right margin so 'XX.X MB' / 'X.XXs' value labels don't crop.
+    # 加宽右边距，避免 `XX.X MB` 与 `X.XXs` 数值标签被裁切。
     margin=dict(l=60, r=80, t=70, b=50),
 )
 
 fig.show()
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# - **Memory-mapping is not a read.** The Feather raw handle returns in
-#   microseconds because no data has been touched. The materialized read is
-#   the apples-to-apples comparison.
-# - **Columnar projection multiplies wins.** Reading two columns versus all
-#   nine is roughly proportional to the column-count ratio for Parquet and
-#   Feather; CSV barely benefits because every row must be parsed in full.
-# - **Compression collapses on disk, not in RAM.** Parquet writes the panel
-#   at roughly a quarter of the CSV size; the in-memory footprint after
-#   read-back is identical because both formats land in Arrow buffers.
-# - **HDF5 fixed format is single-shot.** It can read or write the entire
-#   panel but offers no column projection.
+# - **建立内存映射不等于完成读取。** Feather 的原始句柄能在微秒级返回，是因为数据
+#   尚未被访问。只有物化读取耗时才具备可比性。
+# - **列投影能进一步放大列式格式的优势。** 对 Parquet 和 Feather 而言，读取 2 列
+#   相对于读取全部 9 列的耗时大致随列数比例下降；CSV 必须完整解析每一行，收益很小。
+# - **压缩节省的是磁盘空间，而不是计算时的内存。** Parquet 文件约为 CSV 的四分之一；
+#   读取后两者都落入 Arrow buffer，内存占用相同。
+# - **HDF5 fixed 格式只能整表处理。** 它可以读写完整面板，但无法执行列投影。
 #
-# ### Format Picks
+# ### 格式选择
 #
-# - **Long-term storage, cloud, cross-language**: Parquet.
-# - **Local interchange between Python tools**: Feather.
-# - **Legacy scientific Python pipelines that need append**: HDF5.
-# - **Human inspection or small exports**: CSV.
+# - **长期存储、云端使用、跨语言交换**：Parquet。
+# - **Python 工具之间的本地数据交换**：Feather。
+# - **需要追加写入的传统 Python 科研管线**：HDF5。
+# - **人工查看或小规模导出**：CSV。
 #
-# ### Cross-References
+# ### 相关内容
 #
-# - **Database engines** for the same panel: `21_storage_benchmark_database`.
-# - **Daily data lifecycle on Parquet**: `19_incremental_updates`.
-# - **Library-level storage primitives**: `18_data_management`.
+# - 同一面板上的**数据库引擎**测试：`21_storage_benchmark_database`。
+# - 基于 Parquet 的**日常数据生命周期**：`19_incremental_updates`。
+# - **库级存储基础组件**：`18_data_management`。
 
 # %%
 save_benchmark_results(results, "formats")

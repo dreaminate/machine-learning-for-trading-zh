@@ -14,41 +14,40 @@
 # ---
 
 # %% [markdown]
-# # News-Based Alpha Signals: From Text to Factors
+# # 新闻 Alpha 信号：从文本到因子
 #
-# **Chapter 10: Text Feature Engineering**
+# **第 10 章：文本特征工程**
 #
-# **Docker image**: `ml4t-gpu`
+# **Docker 镜像**：`ml4t-gpu`
 #
-# **Section Reference**: See Section 10.5 for practitioner workflow and alpha factor design
+# **对应小节**：实务流程与 Alpha 因子设计见第 10.5 节
 #
-# ## Purpose
-# This notebook demonstrates how to construct alpha factors from financial news text.
-# We move beyond sentiment classification to build systematic signals that can be
-# evaluated using standard factor analysis techniques.
+# ## 目的
+# 本 notebook 演示如何根据金融新闻文本构造 Alpha 因子。任务不止于情绪分类，而是
+# 构建能够使用标准因子分析方法评估的系统化信号。
 #
-# The "news surprise" concept follows Bhargava, Lou, Ozik, Sadka & Whitmore (2023)
-# "Quantifying Narratives and their impact on Financial Markets," which shows that
-# semantic deviation from recent narrative patterns predicts abnormal returns.
+# “新闻意外”概念参考 Bhargava、Lou、Ozik、Sadka 与 Whitmore（2023）的
+# “Quantifying Narratives and their impact on Financial Markets”。该研究表明，相对于
+# 近期叙事模式的语义偏离对异常收益具有预测力。
 #
-# ## Learning Objectives
-# After completing this notebook, you will be able to:
-# - Process large-scale financial news data from FNSPID dataset
-# - Compute news embeddings using sentence transformers
-# - Construct a "news surprise" factor measuring semantic deviation
-# - Aggregate signals by stock and date for factor evaluation
-# - Handle look-ahead bias in text-based factor construction
-# - Evaluate factor information coefficients (IC) against actual returns
-# - Analyze quintile spreads for practical signal assessment
+# ## 学习目标
+# 完成本 notebook 后，你将能够：
+# - 处理 FNSPID 大规模金融新闻数据
+# - 使用 sentence transformer 计算新闻嵌入
+# - 构造衡量语义偏离的“新闻意外”因子
+# - 按股票与日期聚合信号，供因子评估使用
+# - 处理文本因子构造中的前视偏差
+# - 根据实际收益率评估因子信息系数（IC）
+# - 分析五分位组合价差，判断信号的实际价值
 #
-# ## Cross-References
-# - **Foundation**: Section 10.4 covers Transformer embeddings
-# - **Factor Evaluation**: Chapter 9 covers IC analysis and factor evaluation
-# - **Application**: Chapter 16 shows how factors integrate into trading strategies
-# - **Academic**: Bhargava et al. (2023) for narrative impact on markets
+# ## 交叉引用
+# - **基础**：第 10.4 节介绍 Transformer 嵌入
+# - **因子评估**：第 9 章介绍 IC 分析与因子评估
+# - **应用**：第 16 章展示如何将因子接入交易策略
+# - **学术参考**：Bhargava 等（2023）关于叙事对市场的影响
 
 # %%
-"""News-Based Alpha Signals — construct and evaluate alpha factors from financial news text."""
+"""新闻 Alpha 信号：根据金融新闻文本构造并评估 Alpha 因子。"""
 
 import json
 import warnings
@@ -78,14 +77,14 @@ LOOKBACK_DAYS = 20
 SIGNAL_LAG_DAYS = 1
 
 # %%
-# Reproducibility — set_global_seeds covers Python random / NumPy / Torch.
-# transformers RNG (used by Trainer + pipelines) needs explicit seeding.
+# 可复现性：set_global_seeds 覆盖 Python random、NumPy 与 Torch；transformers 的
+# Trainer 与 pipeline 使用独立 RNG，需要显式设置随机种子
 set_global_seeds(SEED)
 set_transformers_seed(SEED)
 
 
 def _safe_scalar(value: float | None, default: float = 0.0) -> float:
-    """Return a finite float for reporting and plotting paths."""
+    """为报告与绘图路径返回有限浮点数。"""
     if value is None:
         return default
     try:
@@ -102,8 +101,8 @@ CONFIG = {
     "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
     "sentiment_model": "yiyanghkust/finbert-tone",
     "lookback_days": 20,
-    "signal_lag_days": 1,  # News from day t -> signal usable on day t+1
-    "dedup_threshold": 0.9,  # Unused: dedup is exact + prefix-hash, kept for API compat
+    "signal_lag_days": 1,  # t 日新闻生成的信号从 t+1 日起可用
+    "dedup_threshold": 0.9,  # 未使用；去重采用精确哈希与前缀哈希，保留以兼容 API
 }
 
 print("=" * 70)
@@ -113,32 +112,32 @@ print(json.dumps(CONFIG, indent=2))
 print("=" * 70)
 
 # %%
-# Apply Papermill-injected runtime controls after the parameters cell executes.
+# 参数单元执行后，应用 Papermill 注入的运行控制参数
 CONFIG["lookback_days"] = LOOKBACK_DAYS
 CONFIG["signal_lag_days"] = SIGNAL_LAG_DAYS
 CONFIG["max_articles"] = MAX_ARTICLES
 CONFIG["max_tickers"] = MAX_TICKERS
 
 # %% [markdown]
-# ## Load Financial News Data
+# ## 加载金融新闻数据
 #
-# We use the **FNSPID** (Financial News and Stock Price Integration Dataset) from HuggingFace,
-# containing 15.7M financial news articles with stock tickers and dates (1999-2023).
+# 使用 Hugging Face 上的 **FNSPID**（Financial News and Stock Price Integration
+# Dataset）。该数据集包含 1999-2023 年 1,570 万篇带股票 ticker 与日期的金融新闻。
 #
-# **Dataset sizing**:
-# - Default download: **1M articles** (sufficient for this demonstration)
-# - Full dataset: 15.7M articles (requires more processing time)
+# **数据集规模**：
+# - 默认下载：**100 万篇文章**，足以完成本演示
+# - 完整数据集：1,570 万篇文章，需要更长处理时间
 #
-# To download or change sample size:
+# 下载或修改样本规模：
 # ```bash
-# python data/text/fnspid_download.py              # Default: 1M sample
-# python data/text/fnspid_download.py --sample 0   # Full 15.7M dataset
+# python data/text/fnspid_download.py              # 默认下载 100 万篇
+# python data/text/fnspid_download.py --sample 0   # 下载完整的 1,570 万篇
 # ```
 #
-# Reference: [FNSPID on HuggingFace](https://huggingface.co/datasets/Zihan1004/FNSPID)
+# 参考：[Hugging Face 上的 FNSPID](https://huggingface.co/datasets/Zihan1004/FNSPID)
 
 # %%
-# Load FNSPID dataset
+# 加载 FNSPID 数据集
 print("Loading FNSPID financial news dataset...")
 news_df = load_fnspid()
 print(f"Loaded {len(news_df):,} articles from canonical local storage")
@@ -148,7 +147,7 @@ print(f"\nDataset shape: {news_df.shape}")
 news_df.head(5)
 
 # %%
-# Examine dataset structure
+# 检查数据集结构
 print("Column names:", news_df.columns)
 print("\nSample article:")
 sample = news_df.head(1)
@@ -159,24 +158,24 @@ for col in news_df.columns:
     print(f"  {col}: {val}")
 
 # %% [markdown]
-# ## Data Preparation
+# ## 数据准备
 #
-# Clean and structure the news data for factor construction.
+# 清洗新闻数据并整理结构，供因子构造使用。
 
 # %%
-# Standardize column names and extract key fields
-# Column mapping depends on actual FNSPID structure
+# 标准化列名并提取关键字段
+# 列映射取决于实际 FNSPID 结构
 print("Preparing news data...")
 
-# Identify the text, date, and ticker columns
-# Priority: headline > title > text (to avoid matching "Textrank_summary")
+# 识别文本、日期与 ticker 列
+# 优先级：headline > title > text，避免错误匹配 Textrank_summary
 text_col = None
 date_col = None
 ticker_col = None
 
 for col in news_df.columns:
     col_lower = col.lower()
-    # Text column: prefer headline/title over generic "text" matches
+    # 文本列：headline/title 优先于通用 text 匹配
     if (
         "headline" in col_lower
         or "title" in col_lower
@@ -186,10 +185,10 @@ for col in news_df.columns:
         and text_col is None
     ):
         text_col = col
-    # Date column
+    # 日期列
     if ("date" in col_lower or col_lower == "timestamp") and "update" not in col_lower:
         date_col = col
-    # Ticker column
+    # Ticker 列
     if "ticker" in col_lower or "asset" in col_lower or "stock" in col_lower and ticker_col is None:
         ticker_col = col
 
@@ -198,7 +197,7 @@ print(f"Date column: {date_col}")
 print(f"Ticker column: {ticker_col}")
 
 # %%
-# Standardize the DataFrame
+# 标准化 DataFrame
 if text_col and date_col and ticker_col:
     news_clean = news_df.select(
         [
@@ -208,7 +207,7 @@ if text_col and date_col and ticker_col:
         ]
     )
 else:
-    # Fallback: use first string columns as proxies
+    # 回退方案：使用前几个字符串列作为代理
     print("Warning: Could not auto-detect columns, using fallback")
     string_cols = [c for c in news_df.columns if news_df[c].dtype == pl.String]
     news_clean = news_df.select(
@@ -226,12 +225,12 @@ else:
     )
 
 # %%
-# Filter, normalize dates, and subsample
+# 过滤、标准化日期并抽样
 news_clean = news_clean.filter(
     pl.col("headline").is_not_null() & (pl.col("headline").str.len_chars() > 10)
 )
 
-# Ensure timestamp is String for uniform handling (loaders may return Date or String)
+# 确保 timestamp 为 String，统一处理；loader 可能返回 Date 或 String
 if news_clean["timestamp"].dtype != pl.String:
     news_clean = news_clean.with_columns(pl.col("timestamp").dt.strftime("%Y-%m-%d"))
 
@@ -258,36 +257,35 @@ print(f"\nCleaned dataset: {len(news_clean):,} articles")
 news_clean.head(5)
 
 # %% [markdown]
-# ## Text-to-Signal Pipeline Checklist
+# ## 从文本到信号的流水线检查表
 #
-# The chapter introduces a critical checklist for converting text to tradeable signals.
-# This section demonstrates each step with concrete implementations.
+# 本章给出一份将文本转换为可交易信号的关键检查表。本节通过具体实现演示每一步。
 #
-# | Checklist Item | Implementation |
-# |----------------|----------------|
-# | Availability timestamp | Use publication date, lag signal by 1 day |
-# | Wire deduplication | Exact + 50-char prefix hash within (ticker, date) |
-# | Entity resolution | Normalize tickers to canonical symbols |
+# | 检查项 | 实现方式 |
+# |--------|----------|
+# | 可用时间戳 | 使用发布日期，并将信号滞后 1 日 |
+# | 通讯社新闻去重 | 在 (ticker, date) 内使用精确哈希与 50 字符前缀哈希 |
+# | 实体解析 | 将 ticker 标准化为规范 symbol |
 
 # %%
 # ============================================================================
-# TEXT-TO-SIGNAL PIPELINE DEMONSTRATION
+# 从文本到信号的流水线演示
 # ============================================================================
 print("=" * 70)
 print("TEXT-TO-SIGNAL PIPELINE CHECKLIST")
 print("=" * 70)
 
-# --- 1. WIRE DEDUPLICATION ---
-# News from different sources often contains near-duplicates from wire services.
-# We use fast hash-based deduplication: normalize text → hash → keep first per group.
+# --- 1. 通讯社新闻去重 ---
+# 不同来源的新闻经常包含通讯社近重复稿件。这里使用快速哈希去重：标准化文本 → 哈希
+# → 每组保留首条
 
 print("\n1. WIRE DEDUPLICATION")
 print("-" * 40)
 
 
 # %% [markdown]
-# ### Wire Deduplication
-# Remove near-duplicate articles using hash-based deduplication within each (ticker, date) group.
+# ### 通讯社新闻去重
+# 在每个 (ticker, date) 组内使用哈希去除近重复文章。
 
 
 # %%
@@ -296,45 +294,43 @@ def deduplicate_news(
     text_col: str,
     date_col: str,
     ticker_col: str,
-    similarity_threshold: float = 0.9,  # Unused but kept for API compatibility
+    similarity_threshold: float = 0.9,  # 未使用，保留以兼容 API
 ) -> tuple[pl.DataFrame, float]:
     """
-    Remove duplicate news articles using hash-based deduplication.
+    使用哈希去除重复新闻。
 
-    Wire duplicates typically have identical or near-identical headlines.
-    We normalize text (lowercase, strip) and hash to detect exact duplicates
-    within each (ticker, date) group. This is O(n) vs O(n²) for TF-IDF.
+    通讯社重复稿通常具有相同或近似相同的标题。先将文本转为小写并清理空白，再进行哈希，
+    以识别各 (ticker, date) 组内的精确重复。该方法复杂度为 O(n)，而 TF-IDF 为 O(n²)。
 
-    For near-duplicates, we also hash the first 50 characters to catch
-    articles that differ only in trailing content.
+    对近重复文本，还会对前 50 个字符哈希，以识别只在尾部内容上不同的文章。
 
-    Returns:
-        Deduplicated DataFrame and the duplicate rate removed
+    返回：
+        去重后的 DataFrame 与移除重复率
     """
     import hashlib
     import re
 
     def normalize_text(text: str) -> str:
-        """Normalize text for comparison: lowercase, remove punctuation, collapse whitespace."""
+        """标准化待比较文本：转小写、移除标点、合并空白。"""
         if not text:
             return ""
         text = text.lower()
-        text = re.sub(r"[^\w\s]", "", text)  # Remove punctuation
-        text = re.sub(r"\s+", " ", text).strip()  # Collapse whitespace
+        text = re.sub(r"[^\w\s]", "", text)  # 移除标点
+        text = re.sub(r"\s+", " ", text).strip()  # 合并空白
         return text
 
     def text_hash(text: str) -> str:
-        """Hash normalized text."""
+        """对标准化文本计算哈希。"""
         return hashlib.md5(normalize_text(text).encode()).hexdigest()
 
     def prefix_hash(text: str, n_chars: int = 50) -> str:
-        """Hash first N characters (catches near-duplicates with different endings)."""
+        """对前 N 个字符计算哈希，识别结尾不同的近重复文本。"""
         normalized = normalize_text(text)
         return hashlib.md5(normalized[:n_chars].encode()).hexdigest()
 
     n_before = len(df)
 
-    # Add hash columns
+    # 添加哈希列
     df = df.with_columns(
         [
             pl.col(text_col).map_elements(text_hash, return_dtype=pl.String).alias("_full_hash"),
@@ -344,12 +340,12 @@ def deduplicate_news(
         ]
     )
 
-    # Deduplicate: within each (ticker, date), keep first occurrence of each hash
-    # Use full hash first, then prefix hash for near-duplicates
+    # 去重：每个 (ticker, date) 内为每项哈希保留首次出现
+    # 先使用完整哈希，再使用前缀哈希识别近重复文本
     df = df.unique(subset=[ticker_col, date_col, "_full_hash"], keep="first")
     df = df.unique(subset=[ticker_col, date_col, "_prefix_hash"], keep="first")
 
-    # Clean up temporary columns
+    # 清理临时列
     df = df.drop(["_full_hash", "_prefix_hash"])
 
     n_after = len(df)
@@ -359,9 +355,9 @@ def deduplicate_news(
 
 
 # %%
-# Apply deduplication
+# 应用去重
 n_before = len(news_clean)
-news_pre_dedup = news_clean  # snapshot of the raw corpus for the TF-IDF comparison below
+news_pre_dedup = news_clean  # 保存原始语料快照，供下方 TF-IDF 比较
 news_clean, dup_rate = deduplicate_news(
     news_clean,
     text_col="headline",
@@ -378,18 +374,15 @@ print("   Dedup method: exact + 50-char prefix hash within (ticker, date)")
 
 
 # %% [markdown]
-# ### Optional: TF-IDF near-duplicate comparison
+# ### 可选：TF-IDF 近重复文本比较
 #
-# The hash pass above is fast (O(n)) and removes exact and shared-prefix copies —
-# the bulk of wire-service duplication. It does not catch *paraphrased*
-# near-duplicates, where an editor rewords a headline enough to change its prefix.
-# A TF-IDF cosine-similarity pass within each (ticker, date) group catches those,
-# at O(n²) per group; here the groups are small, so the added cost is modest.
+# 上述哈希流程速度快（O(n)），能够移除精确重复和共享前缀的副本，覆盖大部分通讯社重复
+# 稿件。它无法识别经过*改写*、标题前缀已经变化的近重复文本。在每个 (ticker, date)
+# 组内使用 TF-IDF cosine similarity 可以识别这类文本，单组复杂度为 O(n²)。本例每组
+# 较小，因此额外成本有限。
 #
-# The two methods are complementary. The pipeline keeps the fast hash result as its
-# default; the comparison below runs the fuzzy pass on the same raw corpus and
-# reports what it would additionally remove, so you can weigh the trade-off and tune
-# the `dedup_threshold` cosine cutoff.
+# 两种方法互为补充。流水线默认保留快速哈希结果；下方在同一原始语料上运行模糊匹配，
+# 报告额外会移除的内容，以便权衡成本并调整 `dedup_threshold` cosine 阈值。
 
 
 # %%
@@ -400,17 +393,15 @@ def deduplicate_news_tfidf(
     ticker_col: str,
     similarity_threshold: float = 0.9,
 ) -> tuple[pl.DataFrame, float]:
-    """Remove TF-IDF cosine near-duplicates within each (ticker, date) group.
+    """在每个 (ticker, date) 组内移除 TF-IDF cosine 近重复文本。
 
-    Complements the fast hash pass: the hash removes byte-identical and
-    shared-prefix copies in O(n); this catches paraphrased near-duplicates the
-    hash misses, at O(n²) per (ticker, date) group. Within each group the
-    headlines are vectorized with TF-IDF and the first article in any pair whose
-    cosine similarity meets ``similarity_threshold`` is kept while the rest are
-    dropped (greedy single-link clustering).
+    该方法补充快速哈希：哈希以 O(n) 移除字节相同或共享前缀的副本；本方法以每个
+    (ticker, date) 组 O(n²) 的成本识别哈希遗漏的改写近重复文本。组内先以 TF-IDF
+    向量化标题；任意一对文本的 cosine similarity 达到 ``similarity_threshold`` 时，
+    保留首篇并丢弃其余文本，相当于贪心 single-link 聚类。
 
-    Returns:
-        Deduplicated DataFrame and the duplicate rate removed.
+    返回：
+        去重后的 DataFrame 与移除重复率。
     """
     from sklearn.feature_extraction.text import TfidfVectorizer
     from sklearn.metrics.pairwise import cosine_similarity
@@ -428,7 +419,7 @@ def deduplicate_news_tfidf(
         try:
             tfidf = TfidfVectorizer().fit_transform(texts)
         except ValueError:
-            # Empty vocabulary (all empty/stopword headlines) — keep the group as-is.
+            # Vocabulary 为空，即标题全为空或仅含 stop word 时，原样保留该组
             kept.extend(ids)
             continue
         sim = cosine_similarity(tfidf)
@@ -445,9 +436,8 @@ def deduplicate_news_tfidf(
 
 
 # %%
-# Side-by-side comparison on the same raw corpus. The pipeline keeps the hash
-# result (news_clean); this cell is informational so the two strategies can be
-# compared and the cosine cutoff tuned.
+# 在同一原始语料上并列比较。流水线保留哈希结果 news_clean；该单元只提供信息，用于
+# 比较两种策略并调整 cosine 阈值
 _cmp = news_pre_dedup.with_row_index("_rid")
 _hash_kept, _ = deduplicate_news(_cmp, "headline", "timestamp", "ticker")
 news_tfidf, tfidf_dup_rate = deduplicate_news_tfidf(
@@ -474,55 +464,55 @@ print(f"   Hash only:              {len(_removed_hash - _removed_tfidf):,}")
 if _union:
     print(f"   Agreement (Jaccard of removed sets): {len(_both) / len(_union):.1%}")
 
-# --- 2. ENTITY RESOLUTION ---
-# Tickers may appear in different forms. Normalize to canonical symbols.
+# --- 2. 实体解析 ---
+# Ticker 可能存在不同写法，需要标准化为规范 symbol
 
 print("\n2. ENTITY RESOLUTION (Ticker Normalization)")
 print("-" * 40)
 
-# Common ticker variations to normalize
+# 常见 ticker 变体
 TICKER_ALIASES = {
-    "GOOGL": "GOOG",  # Google class A/C
-    "BRK.B": "BRK-B",  # Berkshire formatting
+    "GOOGL": "GOOG",  # Google A/C 类股票
+    "BRK.B": "BRK-B",  # Berkshire 格式
     "BRK.A": "BRK-A",
-    "FB": "META",  # Historical rename
+    "FB": "META",  # 历史更名
 }
 
 
 # %% [markdown]
-# ### Ticker Normalization
-# Map ticker aliases to canonical symbols.
+# ### Ticker 标准化
+# 将 ticker 别名映射到规范 symbol。
 
 
 # %%
 def normalize_ticker(ticker: str) -> str:
-    """Normalize ticker to canonical form."""
+    """将 ticker 标准化为规范形式。"""
     if ticker is None:
         return "UNKNOWN"
     ticker = ticker.upper().strip()
     return TICKER_ALIASES.get(ticker, ticker)
 
 
-# Apply normalization
+# 应用标准化
 news_clean = news_clean.with_columns(
     pl.col("ticker")
     .map_elements(normalize_ticker, return_dtype=pl.String)
     .alias("ticker_normalized")
 )
 
-# Show normalization results
+# 展示标准化结果
 original_tickers = news_clean["ticker"].n_unique()
 normalized_tickers = news_clean["ticker_normalized"].n_unique()
 print(f"   Original unique tickers: {original_tickers:,}")
 print(f"   After normalization: {normalized_tickers:,}")
 print(f"   Aliases applied: {TICKER_ALIASES}")
 
-# Use normalized ticker going forward
+# 后续使用标准化 ticker
 news_clean = news_clean.with_columns(pl.col("ticker_normalized").alias("ticker")).drop(
     "ticker_normalized"
 )
 
-# --- 3. AVAILABILITY TIMESTAMP (shown in Look-Ahead Bias section) ---
+# --- 3. 可用时间戳，见前视偏差一节 ---
 print("\n3. AVAILABILITY TIMESTAMP")
 print("-" * 40)
 print("   Implemented in 'Look-Ahead Bias' section below:")
@@ -533,36 +523,36 @@ print("   - This ensures no look-ahead bias in factor construction")
 print("\n" + "=" * 70)
 
 # %% [markdown]
-# ## Compute News Embeddings
+# ## 计算新闻嵌入
 #
-# We use a pre-trained Transformer to convert headlines into dense vector representations.
-# These embeddings capture semantic meaning beyond keyword matching.
+# 使用预训练 Transformer 将标题转换为稠密向量表示。这些嵌入能够捕捉关键词匹配之外的
+# 语义信息。
 #
-# **Mean Pooling**: We average the token embeddings (weighted by attention mask) to get
-# a single fixed-size vector per headline. This is the standard approach for sentence embeddings.
+# **Mean Pooling**：对 token 嵌入按 attention mask 加权平均，为每条标题生成固定长度
+# 向量。这是构造句子嵌入的标准方法。
 
 # %%
-# Load pre-trained model for embeddings
+# 加载用于生成嵌入的预训练模型
 print("Loading embedding model...")
 MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
 model = AutoModel.from_pretrained(MODEL_NAME)
 model.eval()
 
-# Use GPU if available
+# 如有 GPU 则使用 GPU
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 model = model.to(device)
 print(f"Model loaded on {device}: {MODEL_NAME}")
 
 
 # %% [markdown]
-# ### Mean Pooling
-# Average token embeddings weighted by attention mask to get a single sentence vector.
+# ### 均值池化（Mean Pooling）
+# 对 token 嵌入按 attention mask 加权平均，得到单个句子向量。
 
 
 # %%
 def mean_pooling(model_output, attention_mask):
-    """Apply mean pooling to token embeddings, weighted by attention mask."""
+    """按 attention mask 对 token 嵌入执行 mean pooling。"""
     token_embeddings = model_output.last_hidden_state
     input_mask_expanded = attention_mask.unsqueeze(-1).expand(token_embeddings.size()).float()
     return torch.sum(token_embeddings * input_mask_expanded, 1) / torch.clamp(
@@ -571,29 +561,29 @@ def mean_pooling(model_output, attention_mask):
 
 
 # %% [markdown]
-# ### Encode Texts to Embeddings
-# Batch-encode texts using the Transformer model with mean pooling and L2 normalization.
+# ### 将文本编码为嵌入
+# 使用 Transformer、mean pooling 与 L2 归一化批量编码文本。
 
 
 # %%
 def encode_texts(texts: list[str], batch_size: int = 32) -> np.ndarray:
-    """Encode texts to embeddings using mean pooling."""
+    """使用 mean pooling 将文本编码为嵌入。"""
     all_embeddings = []
 
     for i in range(0, len(texts), batch_size):
         batch = texts[i : i + batch_size]
 
-        # Tokenize
+        # 分词
         encoded = tokenizer(
             batch, padding=True, truncation=True, max_length=128, return_tensors="pt"
         )
         encoded = {k: v.to(device) for k, v in encoded.items()}
 
-        # Get embeddings
+        # 获取嵌入
         with torch.no_grad():
             output = model(**encoded)
             embeddings = mean_pooling(output, encoded["attention_mask"])
-            # Normalize embeddings
+            # 归一化嵌入
             embeddings = torch.nn.functional.normalize(embeddings, p=2, dim=1)
             all_embeddings.append(embeddings.cpu().numpy())
 
@@ -604,8 +594,8 @@ def encode_texts(texts: list[str], batch_size: int = 32) -> np.ndarray:
 
 
 # %% [markdown]
-# ### Sentiment Scoring with FinBERT
-# Score headlines using FinBERT-tone for polarity (-1=Negative, 0=Neutral, +1=Positive).
+# ### 使用 FinBERT 计算情绪分数
+# 使用 FinBERT-tone 为标题计算极性：-1=负向，0=中性，+1=正向。
 
 
 # %%
@@ -613,11 +603,11 @@ def score_sentiment_finbert(
     texts: list[str], batch_size: int = 64
 ) -> tuple[np.ndarray, np.ndarray]:
     """
-    Score sentiment using FinBERT (yiyanghkust/finbert-tone).
+    使用 FinBERT（yiyanghkust/finbert-tone）计算情绪分数。
 
-    Returns:
-        scores: Array of polarity scores (-1=Negative, 0=Neutral, +1=Positive)
-        confidences: Array of model confidence values
+    返回：
+        scores：极性分数数组，-1=负向，0=中性，+1=正向
+        confidences：模型置信度数组
     """
     from transformers import pipeline
 
@@ -638,7 +628,7 @@ def score_sentiment_finbert(
     for i in range(0, len(texts), batch_size):
         batch = texts[i : i + batch_size]
 
-        # FinBERT returns label and score
+        # FinBERT 返回标签与分数
         results = classifier(batch)
 
         for result in results:
@@ -655,27 +645,26 @@ def score_sentiment_finbert(
 
 
 # %%
-# Compute embeddings for all headlines
+# 为全部标题计算嵌入
 print("Computing embeddings for news headlines...")
 
 headlines = news_clean["headline"].to_list()
 
-# IMPORTANT: The order of the headlines list determines embedding array indices.
-# We maintain a 1:1 mapping between news_clean rows and embeddings array positions.
-# Do NOT sort or filter news_clean after this point without also updating embeddings.
+# 重要：headlines 列表顺序决定嵌入数组索引。news_clean 行与 embeddings 数组位置保持
+# 一一对应。此后不得只对 news_clean 排序或过滤而不同时更新 embeddings
 
-# Encode using our mean pooling function
+# 使用自定义 mean pooling 函数编码
 embeddings = encode_texts(headlines, batch_size=64)
 
 print(f"Embedding shape: {embeddings.shape}")
 
-# Add embeddings to DataFrame (as list column for now)
+# 将嵌入索引加入 DataFrame；当前以列表索引形式表示
 news_with_embeddings = news_clean.with_columns(
     pl.Series("embedding_idx", list(range(len(embeddings))))
 )
 
 # %%
-# Compute sentiment scores using FinBERT
+# 使用 FinBERT 计算情绪分数
 print("\nScoring sentiment with FinBERT...")
 sentiment_scores, sentiment_confidences = score_sentiment_finbert(headlines, batch_size=64)
 
@@ -686,7 +675,7 @@ print(
 )
 print(f"  Positive: {(sentiment_scores > 0).sum():,} ({(sentiment_scores > 0).mean() * 100:.1f}%)")
 
-# Add sentiment to DataFrame
+# 将情绪结果加入 DataFrame
 news_with_embeddings = news_with_embeddings.with_columns(
     [
         pl.Series("sentiment_score", sentiment_scores),
@@ -695,20 +684,19 @@ news_with_embeddings = news_with_embeddings.with_columns(
 )
 
 # %% [markdown]
-# ## Construct News Surprise Factor
+# ## 构造新闻意外因子
 #
-# The "news surprise" factor measures how different today's news is from recent news
-# for each stock. High surprise may predict abnormal returns—capturing information
-# that's genuinely new to the market.
+# “新闻意外”因子衡量每只股票当日新闻与近期新闻的差异。较高意外可能预测异常收益，
+# 因为它反映了市场中真正新增的信息。
 #
-# **Construction:**
-# 1. For each stock-date, compute the average embedding of all news that day
-# 2. Compute a rolling baseline (20-day average of daily embeddings)
-# 3. Measure cosine distance between today's embedding and the baseline
-# 4. High distance = high surprise (news content deviates from recent narrative)
+# **构造步骤：**
+# 1. 对每个股票—日期，计算当日全部新闻的平均嵌入
+# 2. 计算滚动基准，即每日嵌入的 20 日均值
+# 3. 计算当日嵌入与基准之间的 cosine distance
+# 4. 距离越大，意外程度越高，即新闻内容偏离近期叙事
 
 # %%
-# Aggregate embeddings by ticker and date
+# 按 ticker 与日期聚合嵌入
 print("Aggregating news by ticker and date...")
 
 
@@ -716,23 +704,24 @@ def aggregate_by_ticker_date(
     news_df: pl.DataFrame, embeddings: np.ndarray, sentiment_scores: np.ndarray
 ) -> tuple[dict, pl.DataFrame]:
     """
-    Aggregate embeddings and sentiment to ticker-date level.
+    将嵌入与情绪聚合至 ticker-date 层面。
 
-    Returns:
-        ticker_date_embeddings: Dict of ticker -> date -> mean embedding
-        sentiment_agg: DataFrame with ticker, date, sentiment_mean, sentiment_std, coverage_count
+    返回：
+        ticker_date_embeddings：ticker -> date -> 平均嵌入的字典
+        sentiment_agg：包含 ticker、date、sentiment_mean、sentiment_std、
+        coverage_count 的 DataFrame
     """
     ticker_date_data = defaultdict(lambda: defaultdict(lambda: {"embs": [], "sentiments": []}))
 
-    # Use embedding_idx column for safe indexing (robust to DataFrame reordering)
+    # 使用 embedding_idx 列安全索引，不受 DataFrame 重排影响
     for row in news_df.iter_rows(named=True):
         ticker = row["ticker"]
-        date = str(row["timestamp"])[:10]  # Truncate to YYYY-MM-DD
-        idx = row["embedding_idx"]  # Use stored index, not row order
+        date = str(row["timestamp"])[:10]  # 截断为 YYYY-MM-DD
+        idx = row["embedding_idx"]  # 使用已存索引，而不是当前行序
         ticker_date_data[ticker][date]["embs"].append(embeddings[idx])
         ticker_date_data[ticker][date]["sentiments"].append(sentiment_scores[idx])
 
-    # Aggregate embeddings and sentiment
+    # 聚合嵌入与情绪
     aggregated_embeddings = {}
     sentiment_records = []
 
@@ -760,7 +749,7 @@ ticker_date_embeddings, sentiment_by_ticker_date = aggregate_by_ticker_date(
     news_with_embeddings, embeddings, sentiment_scores
 )
 
-# Count tickers and coverage
+# 统计 ticker 与覆盖情况
 n_tickers = len(ticker_date_embeddings)
 total_ticker_dates = sum(len(dates) for dates in ticker_date_embeddings.values())
 print(f"Tickers with news: {n_tickers:,}")
@@ -768,45 +757,44 @@ print(f"Total ticker-date observations: {total_ticker_dates:,}")
 
 
 # %% [markdown]
-# ### Compute News Surprise Factor
-# Measure cosine distance between today's embedding and a rolling 20-day baseline.
+# ### 计算新闻意外因子
+# 衡量当日嵌入与 20 日滚动基准之间的 cosine distance。
 
 
 # %%
 def compute_news_surprise(ticker_embeddings: dict, lookback: int = 20) -> pl.DataFrame:
     """
-    Compute news surprise factor for each ticker-date.
+    为每个 ticker-date 计算新闻意外因子。
 
-    Surprise = cosine distance between today's embedding and
-    rolling average of past `lookback` days' embeddings.
+    Surprise = 当日嵌入与此前 `lookback` 个新闻日嵌入滚动均值之间的 cosine distance。
 
-    **Important: Lookback is NEWS-DAYS, not TRADING-DAYS.**
-    - We require `lookback` prior days WITH NEWS for that ticker
-    - This means low-coverage tickers (sparse news) are dropped entirely
-    - High-coverage tickers (frequent news) have more observations
+    **重要：回看窗口按新闻日计算，而不是交易日。**
+    - 要求该 ticker 此前存在 `lookback` 个有新闻的日期
+    - 新闻覆盖较低的 ticker 会被全部剔除
+    - 新闻频繁、覆盖较高的 ticker 会拥有更多观测
 
-    This design choice has implications:
-    - Bias toward high-coverage tickers (typically large-cap, high attention)
-    - Production systems may prefer trading-day lookback with missing-news handling
+    这一设计会产生以下影响：
+    - 样本偏向高覆盖 ticker，通常是大市值、高关注度股票
+    - 生产系统可能更适合采用交易日窗口，并显式处理缺失新闻
     """
     results = []
 
     for ticker, date_embeddings in ticker_embeddings.items():
-        # Sort dates (these are NEWS dates, not trading calendar dates)
+        # 对日期排序；这些是新闻日，不是交易日历日期
         sorted_dates = sorted(date_embeddings.keys())
 
         if len(sorted_dates) < lookback + 1:
-            continue  # Need enough NEWS history - drops low-coverage tickers
+            continue  # 需要足够新闻历史，因此剔除低覆盖 ticker
 
         for i in range(lookback, len(sorted_dates)):
             current_date = sorted_dates[i]
             current_emb = date_embeddings[current_date]
 
-            # Compute baseline: average of past `lookback` NEWS days
+            # 计算基准：此前 `lookback` 个新闻日嵌入的均值
             past_embs = [date_embeddings[sorted_dates[j]] for j in range(i - lookback, i)]
             baseline_emb = np.mean(past_embs, axis=0)
 
-            # Cosine distance (1 - cosine similarity)
+            # Cosine distance，即 1 - cosine similarity
             surprise = cosine(current_emb, baseline_emb)
 
             results.append({"ticker": ticker, "timestamp": current_date, "news_surprise": surprise})
@@ -815,8 +803,8 @@ def compute_news_surprise(ticker_embeddings: dict, lookback: int = 20) -> pl.Dat
 
 
 # %% [markdown]
-# ### Create Directional Features
-# Combine surprise with sentiment direction for a tradeable signal.
+# ### 构造方向特征
+# 将意外程度与情绪方向结合，形成可用于交易检验的信号。
 
 
 # %%
@@ -824,30 +812,30 @@ def create_directional_features(
     surprise_df: pl.DataFrame, sentiment_df: pl.DataFrame, lookback: int = 20
 ) -> pl.DataFrame:
     """
-    Create directional news features combining surprise with sentiment.
+    结合意外程度与情绪，构造方向性新闻特征。
 
-    Key insight: "Different" alone is useless. We need surprise × sentiment_direction
-    for a tradeable signal.
+    核心思路：只有“不同”没有方向，无法形成交易信号。需要构造
+    surprise × sentiment_direction。
 
-    Features created:
-    - news_surprise: Semantic deviation from 20-day baseline (0-1)
-    - sentiment_mean: Average FinBERT polarity (-1 to +1)
-    - sentiment_std: Polarity disagreement across articles
-    - weighted_surprise: surprise × sign(sentiment) - THE KEY FEATURE
-    - sentiment_momentum: Change in avg sentiment vs lookback period
-    - coverage_count: Article count per ticker-date
+    构造的特征：
+    - news_surprise：相对于 20 日基准的语义偏离，范围 0-1
+    - sentiment_mean：FinBERT 平均极性，范围 -1 至 +1
+    - sentiment_std：不同文章之间的极性分歧
+    - weighted_surprise：surprise × sign(sentiment)，核心特征
+    - sentiment_momentum：相对于回看期的平均情绪变化
+    - coverage_count：每个 ticker-date 的文章数量
     """
-    # Merge surprise with sentiment aggregates
+    # 合并意外程度与情绪聚合值
     features = surprise_df.join(sentiment_df, on=["ticker", "timestamp"], how="inner")
 
-    # Add directional feature: weighted_surprise = surprise × sign(sentiment)
-    # Positive sentiment + high surprise = bullish signal
-    # Negative sentiment + high surprise = bearish signal
+    # 添加方向特征：weighted_surprise = surprise × sign(sentiment)
+    # 正向情绪 + 高意外 = 看涨信号
+    # 负向情绪 + 高意外 = 看跌信号
     features = features.with_columns(
         (pl.col("news_surprise") * pl.col("sentiment_mean").sign()).alias("weighted_surprise")
     )
 
-    # Compute sentiment momentum: change in sentiment vs lookback period
+    # 计算情绪动量：相对于回看期的情绪变化
     features = features.sort(["ticker", "timestamp"]).with_columns(
         (pl.col("sentiment_mean") - pl.col("sentiment_mean").shift(lookback).over("ticker")).alias(
             "sentiment_momentum"
@@ -861,7 +849,7 @@ def create_directional_features(
 print("Computing news surprise factor...")
 surprise_df = compute_news_surprise(ticker_date_embeddings, lookback=CONFIG["lookback_days"])
 
-# Convert string timestamps (from dict construction) to Date type
+# 将构造字典时产生的字符串时间戳转换为 Date
 if len(surprise_df) > 0 and surprise_df["timestamp"].dtype == pl.String:
     surprise_df = surprise_df.with_columns(pl.col("timestamp").str.to_date(format="%Y-%m-%d"))
 if len(sentiment_by_ticker_date) > 0 and sentiment_by_ticker_date["timestamp"].dtype == pl.String:
@@ -886,14 +874,14 @@ print(f"Feature observations: {len(features_df):,}")
 features_df.head(10)
 
 # %%
-# Analyze factor distribution
+# 分析因子分布
 print("\nNews Surprise Factor Statistics:")
 print(surprise_df["news_surprise"].describe())
 
-# Distribution plot
+# 分布图
 fig, axes = plt.subplots(1, 2, figsize=(12, 4))
 
-# Histogram
+# 直方图
 axes[0].hist(surprise_df["news_surprise"].to_numpy(), bins=50, edgecolor="black", alpha=0.7)
 axes[0].set_xlabel("News Surprise (cosine distance)")
 axes[0].set_ylabel("Frequency")
@@ -901,10 +889,9 @@ axes[0].set_title("Distribution of News Surprise Factor")
 axes[0].axvline(surprise_df["news_surprise"].mean(), color="red", linestyle="--", label="Mean")
 axes[0].legend()
 
-# Time series of average surprise — plot the full available date range and let
-# matplotlib autoscale rather than hardcoding a calendar cutoff that may sit
-# outside the loaded FNSPID sample window (FNSPID 1M sample spans roughly
-# 2009–2017; older 2019-anchored filters silently emptied this panel).
+# 平均意外程度时间序列：绘制完整可用日期范围，并由 matplotlib 自动缩放；不硬编码可能
+# 落在已加载 FNSPID 样本之外的日期阈值。FNSPID 100 万样本大致覆盖 2009-2017 年，
+# 旧版以 2019 年为起点的过滤会使该面板静默变空
 daily_surprise = (
     surprise_df.group_by("timestamp")
     .agg(pl.col("news_surprise").mean().alias("avg_surprise"))
@@ -922,45 +909,41 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# ## Look-Ahead Bias Considerations
+# ## 前视偏差
 #
-# **Critical for factor research**: We must ensure no information from the future
-# leaks into our signals.
+# **因子研究的关键要求**：必须确保未来信息没有泄漏到信号中。
 #
-# **The core problem**: News published on date t may arrive AFTER market close.
-# If we use this news to predict returns from t to t+1, we have look-ahead bias—
-# we're using information that wasn't available when markets were open.
+# **核心问题**：日期 t 发布的新闻可能在收盘后到达。如果用该新闻预测 t 到 t+1 的收益，
+# 就会产生前视偏差，因为交易时段内尚无法获得这些信息。
 #
-# **Solution**: Lag the signal by one day.
-# - Signal computed from news on date t
-# - Used to predict returns starting on date t+1 (the NEXT trading day)
+# **解决方案**：将信号滞后 1 日。
+# - 根据日期 t 的新闻计算信号
+# - 从 t+1，即下一交易日起预测收益
 #
-# **Safeguards implemented:**
-# 1. **Lookback window**: Only use past news to compute baseline (t-20 to t-1)
-# 2. **Signal lag**: Signal from date t predicts returns on date t+1
-# 3. **No future embeddings**: Model trained before our evaluation period
+# **已经实施的防护措施：**
+# 1. **回看窗口**：只使用历史新闻计算基准，即 t-20 至 t-1
+# 2. **信号滞后**：日期 t 的信号预测 t+1 起的收益
+# 3. **不使用未来嵌入**：模型在评估期之前训练
 
 # %%
-# Apply proper signal lag to avoid look-ahead bias
+# 正确滞后信号，避免前视偏差
 print("Applying signal lag to avoid look-ahead bias...")
 
-# Parse dates for lag computation
+# 解析日期，供滞后计算
 features_with_dates = features_df.with_columns(pl.col("timestamp").alias("signal_date"))
 
-# Note: We'll map signal_date to the next TRADING date after loading prices
-# This avoids weekend/holiday issues with simple +1 day arithmetic
+# 注意：加载价格后，将 signal_date 映射到下一交易日，以免简单加 1 日受到周末或假日影响
 print("Signal date range (before trading calendar mapping):")
 print(f"  {features_with_dates['signal_date'].min()} to {features_with_dates['signal_date'].max()}")
 
 # %% [markdown]
-# ## Load Price Data for Factor Evaluation
+# ## 加载价格数据进行因子评估
 #
-# To evaluate the factor rigorously, we need actual stock returns. We use the
-# US equities dataset (1962-2018) which fully overlaps the FNSPID news window
-# (1999-2023), giving us years of daily cross-sectional IC observations.
+# 规范评估因子需要真实股票收益率。这里使用 1962-2018 年美国股票数据，它与
+# 1999-2023 年 FNSPID 新闻窗口存在充分重叠，可提供多年日频截面 IC 观测。
 
 # %%
-# Load US equities for forward returns (MANDATORY for features + labels dataset)
+# 加载美国股票数据并计算未来收益；这是构造特征与标签数据集的必要步骤
 print("Loading US equities for factor evaluation...")
 
 from data import load_us_equities
@@ -982,7 +965,7 @@ if "adj_close" not in prices.columns:
     else:
         prices = prices.with_columns(pl.col("close").alias("adj_close"))
 
-# Compute forward returns (1-day, 5-day, 20-day)
+# 计算未来 1 日、5 日与 20 日收益率
 prices = prices.sort(["ticker", "timestamp"]).with_columns(
     [
         (pl.col("adj_close").shift(-1).over("ticker") / pl.col("adj_close") - 1).alias(
@@ -997,19 +980,18 @@ prices = prices.sort(["ticker", "timestamp"]).with_columns(
     ]
 )
 
-# Convert date to string for joining
+# 将日期转换为字符串以便 join
 prices = prices.with_columns(pl.col("timestamp").dt.strftime("%Y-%m-%d").alias("date_str"))
 print(f"Price date range: {prices['timestamp'].min()} to {prices['timestamp'].max()}")
 
 # %%
-# Map signal_date to next trading date (avoids weekend/holiday issues)
-# Using join_asof with forward strategy ensures we get the next valid trading date
-# Cast datetime to date for compatibility with signal_date
+# 将 signal_date 映射到下一交易日，避开周末与假日。使用 forward 策略的 join_asof，
+# 确保取得下一有效交易日；将 datetime 转换为 date 以兼容 signal_date
 trading_dates = (
     prices.select(pl.col("timestamp").dt.date().alias("trade_date")).unique().sort("trade_date")
 )
 
-# Add 1 day to signal_date, then find the next trading date on or after that
+# signal_date 加 1 日后，寻找不早于该日期的下一交易日
 features_lagged = (
     features_with_dates.with_columns(
         (pl.col("signal_date") + pl.duration(days=CONFIG["signal_lag_days"])).alias("target_date")
@@ -1019,7 +1001,7 @@ features_lagged = (
         trading_dates,
         left_on="target_date",
         right_on="trade_date",
-        strategy="forward",  # Get next trading date >= target_date
+        strategy="forward",  # 获取不早于 target_date 的下一交易日
     )
     .drop("target_date")
     .with_columns(pl.col("trade_date").dt.strftime("%Y-%m-%d").alias("trade_date_str"))
@@ -1036,13 +1018,13 @@ print(
 )
 
 # %%
-# Validate date overlap between news and prices
+# 验证新闻与价格的日期重叠
 n_before = len(features_with_dates)
 n_after = len(features_lagged.drop_nulls("trade_date"))
 if n_before > n_after:
     print(f"  Dropped {n_before - n_after} rows with no matching trading date")
 
-# Validate date overlap between news and prices
+# 验证新闻与价格的日期重叠
 news_dates = set(features_lagged["trade_date_str"].drop_nulls().unique().to_list())
 price_dates = set(prices["date_str"].unique().to_list())
 overlap_dates = news_dates & price_dates
@@ -1062,25 +1044,24 @@ else:
     print("  Sufficient date overlap for evaluation")
 
 # %% [markdown]
-# ## Factor Evaluation: Information Coefficient (IC)
+# ## 因子评估：信息系数（IC）
 #
-# The Information Coefficient measures the cross-sectional rank correlation between
-# the factor and forward returns. A consistent positive IC indicates predictive power.
+# 信息系数衡量因子与未来收益率之间的截面秩相关。持续为正的 IC 表示因子具有预测力。
 #
-# **IC Interpretation:**
-# - |IC| > 0.03: Economically meaningful signal
-# - ICIR (IC / std(IC)) > 0.5: Statistically robust signal
+# **IC 解读：**
+# - |IC| > 0.03：在经济上具有意义的信号
+# - ICIR（IC / std(IC)）> 0.5：统计上较稳健的信号
 
 # %%
-# Merge features with returns and compute IC
+# 合并特征与收益率，并计算 IC
 from scipy.stats import spearmanr
 
 print("=" * 60)
 print("INFORMATION COEFFICIENT ANALYSIS")
 print("=" * 60)
 
-# CRITICAL: Join on trade_date (lagged), NOT signal_date
-# This ensures signals from date t are matched with returns starting date t+1
+# 关键：按滞后的 trade_date 连接，而不是 signal_date，确保日期 t 的信号与从 t+1 开始的
+# 收益率匹配
 factor_with_returns = features_lagged.join(
     prices.select(["ticker", "date_str", "fwd_ret_1d", "fwd_ret_5d", "fwd_ret_20d"]),
     left_on=["ticker", "trade_date_str"],
@@ -1091,11 +1072,11 @@ factor_with_returns = features_lagged.join(
 print(f"Merged observations: {len(factor_with_returns):,}")
 
 if len(factor_with_returns) > 100:
-    # Compute daily cross-sectional IC for both news_surprise and weighted_surprise
+    # 分别计算 news_surprise 与 weighted_surprise 的日频截面 IC
     ic_surprise = []
     ic_weighted = []
     for date, group in factor_with_returns.group_by("trade_date_str"):
-        if len(group) >= 10:  # Minimum stocks per day
+        if len(group) >= 10:  # 每日至少 10 只股票
             ic1, _ = spearmanr(group["news_surprise"], group["fwd_ret_1d"])
             ic2, _ = spearmanr(group["weighted_surprise"], group["fwd_ret_1d"])
             if not np.isnan(ic1):
@@ -1110,9 +1091,9 @@ else:
     ic_weighted_df = pl.DataFrame()
 
 # %%
-# Summarize IC statistics
+# 汇总 IC 统计量
 if len(ic_surprise_df) > 0:
-    # News surprise IC
+    # 新闻意外 IC
     ic_mean = _safe_scalar(ic_surprise_df["ic"].mean())
     ic_std = _safe_scalar(ic_surprise_df["ic"].std())
     icir = ic_mean / ic_std if ic_std is not None and ic_std > 0 else 0
@@ -1130,7 +1111,7 @@ if len(ic_surprise_df) > 0:
     print(f"  N dates:  {len(ic_surprise_df)}")
 
 # %%
-# Weighted surprise IC (THE KEY METRIC)
+# 加权新闻意外 IC，核心指标
 if len(ic_surprise_df) > 0:
     wt_mean = _safe_scalar(ic_weighted_df["ic"].mean())
     wt_std = _safe_scalar(ic_weighted_df["ic"].std())
@@ -1147,7 +1128,7 @@ if len(ic_surprise_df) > 0:
     print(f"  ICIR:     {wt_icir:.2f}")
     print(f"  t-stat:   {wt_t_stat:.2f}")
 
-    # Interpretation
+    # 结果解释
     print("\nInterpretation:")
     if abs(wt_mean) > abs(ic_mean):
         print("  [OK] Weighted surprise (with sentiment direction) outperforms raw surprise")
@@ -1168,11 +1149,11 @@ else:
     ic_mean, ic_std, icir, wt_mean, wt_icir = 0, 0, 0, 0, 0
 
 # %%
-# Plot IC time series
+# 绘制 IC 时间序列
 if len(ic_surprise_df) > 0:
     fig, axes = plt.subplots(1, 2, figsize=(14, 4))
 
-    # IC time series (use weighted_surprise)
+    # IC 时间序列，使用 weighted_surprise
     axes[0].plot(
         range(len(ic_weighted_df)), ic_weighted_df["ic"].to_numpy(), alpha=0.7, linewidth=0.5
     )
@@ -1191,7 +1172,7 @@ if len(ic_surprise_df) > 0:
     axes[0].set_title("Daily Cross-Sectional IC (Weighted Surprise)")
     axes[0].legend()
 
-    # IC histogram
+    # IC 直方图
     axes[1].hist(ic_weighted_df["ic"].to_numpy(), bins=50, edgecolor="black", alpha=0.7)
     axes[1].axvline(0, color="black", linestyle="-", linewidth=0.5)
     axes[1].axvline(wt_mean, color="red", linestyle="--", label=f"Mean: {wt_mean:.4f}")
@@ -1205,30 +1186,28 @@ if len(ic_surprise_df) > 0:
     plt.show()
 
 # %% [markdown]
-# ## Quintile Spread Analysis
+# ## 五分位价差分析
 #
-# Group stocks by factor quintile each day and compute average returns.
-# The spread between top and bottom quintiles (Q5 - Q1) shows the factor's
-# directional impact.
+# 每日按因子五分位对股票分组并计算平均收益。最高与最低五分位之间的价差（Q5-Q1）
+# 反映因子的方向性影响。
 
 # %%
-# Quintile analysis using weighted_surprise (the key directional feature)
+# 使用核心方向特征 weighted_surprise 进行五分位分析
 print("\n" + "=" * 60)
 print("QUINTILE SPREAD ANALYSIS (Weighted Surprise)")
 print("=" * 60)
 
 if len(factor_with_returns) > 100:
-    # Assign quintiles by trade date using weighted_surprise
-    # Compute per-date rank percentile and bin into quintiles manually
-    # (Polars qcut may not respect .over() grouping in all versions)
+    # 按 trade date 使用 weighted_surprise 分配五分位。手工计算逐日排名百分位并分箱，
+    # 因为不同版本的 Polars qcut 不一定遵守 .over() 分组
     factor_with_quintiles = factor_with_returns.with_columns(
-        # Compute per-date rank percentile (0 to 1)
+        # 计算逐日排名百分位，范围 0-1
         (
             (pl.col("weighted_surprise").rank(method="average").over("trade_date_str") - 1)
             / (pl.len().over("trade_date_str") - 1).clip(lower_bound=1)
         ).alias("rank_pct")
     ).with_columns(
-        # Bin into quintiles: [0, 0.2) -> Q1, [0.2, 0.4) -> Q2, etc.
+        # 分为五分位：[0, 0.2) -> Q1，[0.2, 0.4) -> Q2，依此类推
         pl.when(pl.col("rank_pct") < 0.2)
         .then(pl.lit("Q1"))
         .when(pl.col("rank_pct") < 0.4)
@@ -1242,7 +1221,7 @@ if len(factor_with_returns) > 100:
     )
 
 # %%
-# Compute average returns by quintile
+# 计算各五分位平均收益率
 if len(factor_with_returns) > 100:
     quintile_returns = (
         factor_with_quintiles.group_by("quintile")
@@ -1260,15 +1239,14 @@ if len(factor_with_returns) > 100:
     print("\nAverage Forward Returns by Weighted Surprise Quintile:")
     print(quintile_returns)
 
-    # Extract Q5-Q1 spread
+    # 提取 Q5-Q1 价差
     q5_ret = _safe_scalar(quintile_returns.filter(pl.col("quintile") == "Q5")["mean_ret_1d"][0])
     q1_ret = _safe_scalar(quintile_returns.filter(pl.col("quintile") == "Q1")["mean_ret_1d"][0])
     spread = q5_ret - q1_ret
 
     print("\nLong-Short Spread (Q5 - Q1):")
-    # Decimal returns → bps (×10,000), so a -0.000863 spread is -8.63 bps/day.
-    # Express the annualized figure as a percentage; -21.8% annualized is more
-    # readable than -2,175 bps.
+    # 小数收益率乘 10,000 转换为 bps，因此 -0.000863 等于每日 -8.63 bps。年化结果用
+    # 百分比表示；-21.8% 比 -2,175 bps 更易读
     print(f"  1-day: {spread * 10000:.2f} bps")
     print(f"  Annualized: {spread * 252 * 100:.2f}%")
 else:
@@ -1276,14 +1254,14 @@ else:
     spread = 0
 
 # %%
-# Plot quintile returns
+# 绘制五分位收益率
 if len(factor_with_returns) > 100:
     fig, ax = plt.subplots(figsize=(10, 5))
 
     quintiles = quintile_returns["quintile"].to_list()
     returns_1d = [_safe_scalar(r) * 10000 for r in quintile_returns["mean_ret_1d"].to_list()]
 
-    # Sequential blue gradient for ordinal quintile encoding (greyscale-safe)
+    # 使用连续蓝色梯度编码有序五分位，同时兼容灰度显示
     quintile_colors = ["#cfe2f3", "#9fc5e8", "#6fa8dc", "#3d85c6", "#0b5394"]
     bars = ax.bar(quintiles, returns_1d, color=quintile_colors)
     ax.axhline(0, color="black", linestyle="-", linewidth=0.5)
@@ -1291,7 +1269,7 @@ if len(factor_with_returns) > 100:
     ax.set_ylabel("Average 1-Day Forward Return (bps)")
     ax.set_title("Directional News Factor Quintile Returns")
 
-    # Add value labels
+    # 添加数值标签
     for bar, val in zip(bars, returns_1d, strict=False):
         ax.annotate(
             f"{val:.1f}",
@@ -1306,22 +1284,22 @@ if len(factor_with_returns) > 100:
     plt.show()
 
 # %%
-# Factor summary
+# 因子摘要
 print("\n=== Factor Evaluation Summary ===")
 print(f"Total observations: {len(surprise_df):,}")
 print(f"Unique tickers: {surprise_df['ticker'].n_unique()}")
 print(f"Date range: {surprise_df['timestamp'].min()} to {surprise_df['timestamp'].max()}")
 
 # %% [markdown]
-# ## Alternative Factor: Sentiment Momentum
+# ## 替代因子：情绪动量
 #
-# Beyond surprise, we can construct other text-based factors:
-# - **Sentiment momentum**: Change in average sentiment over time
-# - **Coverage intensity**: Number of news articles (attention signal)
-# - **Topic shift**: Change in dominant topics discussed
+# 除新闻意外外，还可以构造其他文本因子：
+# - **情绪动量**：平均情绪随时间的变化
+# - **覆盖强度**：新闻文章数量，即注意力信号
+# - **主题漂移**：主要讨论主题的变化
 
 # %%
-# Coverage intensity factor (simpler, no embeddings needed)
+# 覆盖强度因子，较简单且不需要嵌入
 coverage_df = (
     news_clean.group_by(["ticker", pl.col("timestamp").alias("date_str")])
     .agg(pl.len().alias("article_count"))
@@ -1331,7 +1309,7 @@ coverage_df = (
 print("\nCoverage Intensity Factor:")
 print(coverage_df.describe())
 
-# High coverage events
+# 高覆盖事件
 high_coverage = coverage_df.filter(
     pl.col("article_count") > coverage_df["article_count"].quantile(0.95)
 )
@@ -1339,82 +1317,69 @@ print(f"\nHigh coverage events (top 5%): {len(high_coverage):,}")
 print(high_coverage.head(10))
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# 1. **Text → Embeddings → Factors**: Sentence transformers convert text to dense
-#    vectors that capture semantic meaning beyond keywords.
+# 1. **文本 → 嵌入 → 因子**：Sentence transformer 将文本转换为稠密向量，刻画关键词
+#    之外的语义信息。
 #
-# 2. **Direction step**: Raw `news_surprise` (semantic deviation) alone yields a
-#    1-day cross-sectional IC of 0.0025 (ICIR 0.01, t-stat 0.26, n=867 dates).
-#    Multiplying by `sign(sentiment)` to form `weighted_surprise = surprise ×
-#    sign(sentiment)` raises 1-day IC to 0.0129 (ICIR 0.04, t-stat 1.30). The
-#    directional construction moves IC and t-stat up, but the t-stat is below
-#    any conventional significance threshold on this 50-ticker FNSPID subset
-#    (2009-2017).
+# 2. **加入方向**：单独使用原始 `news_surprise`（语义偏离）时，1 日截面 IC 为 0.0025
+#    （ICIR 0.01，t-stat 0.26，n=867 个日期）。乘以 `sign(sentiment)` 构造
+#    `weighted_surprise = surprise × sign(sentiment)` 后，1 日 IC 提高至 0.0129
+#    （ICIR 0.04，t-stat 1.30）。方向化构造提高了 IC 与 t-stat，但在 2009-2017 年、
+#    50 个 ticker 的 FNSPID 子集上，t-stat 仍低于任何常用显著性阈值。
 #
-# 3. **FinBERT adds sentiment direction**: Using `yiyanghkust/finbert-tone`, we score
-#    each headline as Negative (-1), Neutral (0), or Positive (+1), then aggregate
-#    by ticker-date.
+# 3. **FinBERT 加入情绪方向**：使用 `yiyanghkust/finbert-tone` 将每条标题评分为负向
+#    （-1）、中性（0）或正向（+1），再按 ticker-date 聚合。
 #
-# 4. **ICIR > 0.5 threshold**: A common heuristic in the screening literature
-#    is that ICIR > 0.5 marks a robust signal. The `weighted_surprise` ICIR
-#    of 0.04 measured here is an order of magnitude below that threshold.
-#    Conclusions: the signal is not statistically distinguishable from zero
-#    on this sample; the notebook does not establish tradeability.
+# 4. **ICIR > 0.5 阈值**：筛选研究中常用 ICIR > 0.5 作为稳健信号的经验标准。本节实测
+#    `weighted_surprise` ICIR 为 0.04，比该阈值低一个数量级。结论是：在该样本上，
+#    信号在统计上无法与零区分；本 notebook 没有证明其可交易性。
 #
-# 5. **Quintile spread is wrong-signed**: Sorting by `weighted_surprise` into
-#    quintiles, the 1-day forward returns are Q1 0.001002, Q2 0.000461,
-#    Q3 0.000462, Q4 0.001156, Q5 0.000139. The predicted bullish quintile
-#    (Q5) earns LESS than the predicted bearish quintile (Q1) — the Q5−Q1
-#    spread is −8.63 bps/day (≈ −21.8% annualized). The bullish/bearish
-#    framing implied by `weighted_surprise` is **not** confirmed by the
-#    quintile ordering on this sample. The signal is not tradeable as
-#    constructed.
+# 5. **五分位价差方向错误**：按 `weighted_surprise` 分为五分位后，1 日未来收益分别为
+#    Q1 0.001002、Q2 0.000461、Q3 0.000462、Q4 0.001156、Q5 0.000139。
+#    预测看涨的 Q5 收益低于预测看跌的 Q1，Q5-Q1 价差为每日 -8.63 bps，年化约
+#    -21.8%。因此，该样本的五分位排序**没有确认** `weighted_surprise` 隐含的看涨/
+#    看跌方向。按当前构造，信号不可交易。
 #
-# 6. **Look-ahead bias is critical**: Every step must respect temporal ordering—
-#    only past information can inform today's signal.
+# 6. **前视偏差是关键风险**：每一步都必须遵守时间顺序，只有历史信息可以用于当日信号。
 #
-# 7. **Multiple factors from one source**: The same news data yields surprise,
-#    coverage, sentiment momentum, and topic factors—each capturing different aspects.
+# 7. **同一来源可生成多个因子**：同一新闻数据可以构造意外程度、覆盖强度、情绪动量与
+#    主题因子，分别刻画不同方面。
 #
-# 8. **Deduplication matters**: Wire services syndicate the same article to multiple
-#    outlets. Without dedup, sentiment_mean and coverage_count are inflated by
-#    duplicate content. We use fast exact + 50-char prefix hashing within
-#    (ticker, date) groups — O(n) rather than O(n²) similarity matching.
+# 8. **去重很重要**：通讯社会把同一文章分发给多个媒体。不去重时，重复内容会抬高
+#    sentiment_mean 与 coverage_count。这里在 (ticker, date) 组内使用精确哈希与
+#    50 字符前缀哈希，复杂度为 O(n)，而非相似度匹配的 O(n²)。
 #
-# 9. **Coverage bias**: The 20-day lookback uses NEWS days (not trading days),
-#    which drops low-coverage tickers entirely. The resulting factor is biased
-#    toward high-attention stocks. Production systems should handle missing news
-#    explicitly (e.g., carry-forward, missingness indicator).
+# 9. **覆盖偏差**：20 日回看按新闻日而非交易日计算，会完全剔除低覆盖 ticker，使因子
+#    偏向高关注度股票。生产系统应显式处理缺失新闻，例如向前填充或加入缺失指示变量。
 
 # %% [markdown]
-# ## Save Features + Labels Dataset
+# ## 保存特征与标签数据集
 #
-# We save the complete feature set with forward returns as labels for downstream
-# ML modeling. This dataset can be used in Chapter 12 (Gradient Boosting) or
-# Chapter 16 (Strategy Simulation) for backtesting.
+# 保存完整特征组，并将未来收益率作为标签，供下游机器学习建模使用。该数据集可用于
+# 第 12 章 Gradient Boosting，或第 16 章策略模拟与回测。
 
 # %%
-# Save features + labels dataset
+# 保存特征与标签数据集
 from utils.paths import get_output_dir
 
 OUTPUT_DIR = get_output_dir(8, "fnspid")
 output_path = OUTPUT_DIR / "news_features.parquet"
 
-# Create output directory if it doesn't exist
+# 如输出目录不存在则创建
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-# Select final feature columns
-# Note: signal_date = when news was published, trade_date = when signal can be used
-# Canonical 'date' column = trade_date (for downstream evaluation alignment)
+# 选择最终特征列
+# 注意：signal_date 是新闻发布日期，trade_date 是信号可使用日期
+# 规范 date 列使用 trade_date，便于下游评估对齐
 output_df = factor_with_returns.select(
     [
         "ticker",
         pl.col("trade_date").alias(
             "date"
-        ),  # Canonical date: when signal can be USED (for evaluation)
-        pl.col("signal_date").alias("news_date"),  # When news was published
-        pl.col("trade_date_str").alias("trade_date"),  # String version for convenience
+        ),  # 规范日期：信号可用于评估的日期
+        pl.col("signal_date").alias("news_date"),  # 新闻发布日期
+        pl.col("trade_date_str").alias("trade_date"),  # 便于使用的字符串版本
         "news_surprise",
         "sentiment_mean",
         "sentiment_std",
@@ -1444,14 +1409,14 @@ for col in output_df.columns:
     print(f"  {col}: {dtype}")
 
 # %%
-# Save run metadata for reproducibility and downstream validation
+# 保存运行元数据，供可复现性与下游验证使用
 run_metadata = {
     "embedding_model": CONFIG["embedding_model"],
     "sentiment_model": CONFIG["sentiment_model"],
     "lookback_days": CONFIG["lookback_days"],
     "signal_lag_days": CONFIG["signal_lag_days"],
     "dedup_threshold": CONFIG["dedup_threshold"],
-    "lookback_type": "news_days",  # Lookback is 20 prior NEWS days for that ticker, not trading days
+    "lookback_type": "news_days",  # 回看该 ticker 此前 20 个新闻日，而非交易日
     "random_seed": SEED,
     "n_observations": len(output_df),
     "n_tickers": output_df["ticker"].n_unique(),
@@ -1469,7 +1434,7 @@ with open(metadata_path, "w") as f:
 print(f"\nRun metadata saved to: {metadata_path}")
 
 # %%
-# Save results summary to output directory (alongside news_features.parquet)
+# 将结果摘要保存到输出目录，与 news_features.parquet 放在一起
 results_output_dir = get_chapter_dir(10) / "output" / "news_return_signals"
 results_output_dir.mkdir(parents=True, exist_ok=True)
 results_file = results_output_dir / "results.md"
@@ -1509,15 +1474,12 @@ with open(results_file, "w") as f:
 print(f"\nResults saved to: {results_file}")
 
 # %% [markdown]
-# ## Summary
+# ## 小结
 #
-# This notebook constructed and evaluated news-based alpha signals from FNSPID
-# data on a 50-ticker subset spanning 2009-2017. Daily cross-sectional IC on
-# 1-day forward returns is 0.0025 (ICIR 0.01, t-stat 0.26) for `news_surprise`
-# and 0.0129 (ICIR 0.04, t-stat 1.30) for `weighted_surprise = surprise ×
-# sign(sentiment)`. The directional transformation moves IC and t-stat up,
-# but the t-stat does not clear any conventional significance threshold, and
-# the 1-day quintile spread is wrong-signed: Q5 (predicted bullish) 0.000139
-# vs Q1 (predicted bearish) 0.001002. The signal is **not** tradeable as
-# constructed on this sample. `08_text_feature_evaluation` evaluates the
-# same signal family across a wider horizon set.
+# 本 notebook 使用 2009-2017 年、50 个 ticker 的 FNSPID 子集构造并评估新闻 Alpha
+# 信号。针对 1 日未来收益率，`news_surprise` 的日频截面 IC 为 0.0025（ICIR 0.01，
+# t-stat 0.26）；`weighted_surprise = surprise × sign(sentiment)` 的 IC 为 0.0129
+# （ICIR 0.04，t-stat 1.30）。方向化变换提高了 IC 与 t-stat，但 t-stat 未达到任何
+# 常用显著性阈值，且 1 日五分位价差方向错误：预测看涨的 Q5 为 0.000139，预测看跌的
+# Q1 为 0.001002。在该样本上，按当前方式构造的信号**不可交易**。
+# `08_text_feature_evaluation` 会在更广的持有期集合上评估同一信号族。

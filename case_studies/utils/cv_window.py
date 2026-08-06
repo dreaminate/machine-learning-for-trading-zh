@@ -1,13 +1,12 @@
-"""Canonical (cs, label, split) windows for backtest slicing.
+"""用于回测切片的规范 (cs, label, split) 窗口。
 
-Single source of truth for the date range a backtest's daily-returns parquet
-should cover.
+该模块是回测日收益 parquet 日期覆盖范围的唯一事实来源。
 
-Validation window = union of CV fold val_starts/val_ends → (min start, max end).
-Holdout window    = setup.yaml.evaluation.{holdout_start, holdout_end}.
+Validation 窗口 = 所有 CV fold 的 val_start/val_end 并集，即 (最早开始, 最晚结束)。
+Holdout 窗口 = setup.yaml.evaluation.{holdout_start, holdout_end}。
 
-Same window for every strategy on the same (cs, label, split). Idempotent —
-re-running ``run_backtest`` on a sliced parquet is a no-op.
+同一 (cs, label, split) 下所有策略使用相同窗口。该处理具备幂等性：
+对已切片 parquet 再次运行 ``run_backtest`` 不会产生变化。
 """
 
 from __future__ import annotations
@@ -35,12 +34,11 @@ def _to_date(x) -> date:
 
 @lru_cache(maxsize=32)
 def _load_setup_yaml(case_study: str) -> dict | None:
-    """Cached parse of ``case_studies/<cs>/config/setup.yaml``.
+    """缓存解析 ``case_studies/<cs>/config/setup.yaml`` 的结果。
 
-    Called from both ``_fold_splits`` and ``_holdout_window`` (and
-    transitively from ``generate_cv_splits → load_evaluation_config``);
-    the file is small but the parse repeated O(K_labels × N_runs) times
-    is wasted work. Returns ``None`` when the file is absent.
+    ``_fold_splits`` 和 ``_holdout_window`` 都会调用该函数，
+    ``generate_cv_splits → load_evaluation_config`` 也会间接调用。文件虽小，
+    但重复解析 O(K_labels × N_runs) 次没有必要。文件缺失时返回 ``None``。
     """
     setup_path = get_case_study_dir(case_study) / "config" / "setup.yaml"
     if not setup_path.exists():
@@ -50,22 +48,19 @@ def _load_setup_yaml(case_study: str) -> dict | None:
 
 @lru_cache(maxsize=128)
 def _fold_splits(case_study: str, label: str) -> tuple[tuple[int, date, date], ...] | None:
-    """All CV folds as ((fold_id, val_start, val_end), ...) — same source canonical_window uses.
+    """以 ((fold_id, val_start, val_end), ...) 返回所有 CV fold。
 
-    Returns tuple-of-tuples (immutable, hashable) for lru_cache friendliness.
-    ``None`` when the label artifact itself is missing (no folds derivable).
-    Misconfiguration — missing ``label_buffer`` for a label that *does*
-    have a parquet — raises ``ValueError`` with the same actionable hint
-    as :func:`utils.modeling.load_modeling_dataset` (loud-fail contract:
-    config drift must surface as an error, not silently degrade to a
-    predictions-min/max fallback downstream).
+    数据来源与 canonical_window 相同。返回不可变且可哈希的 tuple-of-tuples，
+    便于 lru_cache 缓存。标签工件缺失、无法推导 fold 时返回 ``None``。
+    若标签已有 parquet 但配置缺少 ``label_buffer``，则抛出 ``ValueError``，
+    并给出与 :func:`utils.modeling.load_modeling_dataset` 相同的修复提示。
+    这是显式失败约定：配置漂移必须报错，不能在下游静默降级为根据预测最小值
+    和最大值推导窗口。
 
-    Reads only the label parquet's time column to derive folds —
-    ``generate_cv_splits`` is calendar-aware and uses only unique
-    timestamps (see its docstring). Schema is introspected to pick
-    ``timestamp`` else ``date`` (matching ``load_us_equities`` /
-    ``load_sp500_daily_bars``); the full feature/label/temporal join
-    is not needed.
+    推导 fold 时只读取标签 parquet 的时间列。``generate_cv_splits`` 能识别
+    交易日历，并且只使用唯一时间戳，详见其 docstring。函数检查 schema，
+    优先选取 ``timestamp``，否则选取 ``date``，与 ``load_us_equities`` 和
+    ``load_sp500_daily_bars`` 保持一致；不需要执行完整的特征、标签与时序连接。
     """
     import logging
 
@@ -125,7 +120,7 @@ def _fold_splits(case_study: str, label: str) -> tuple[tuple[int, date, date], .
 
 
 def _validation_window_for_label(case_study: str, label: str) -> tuple[date, date] | None:
-    """Validation window from CV folds: min(val_start) → max(val_end)."""
+    """根据 CV fold 返回 validation 窗口：min(val_start) 至 max(val_end)。"""
     splits = _fold_splits(case_study, label)
     if splits is None:
         return None
@@ -135,13 +130,13 @@ def _validation_window_for_label(case_study: str, label: str) -> tuple[date, dat
 
 
 def fold_boundaries(case_study: str, label: str) -> list[dict] | None:
-    """Public accessor for fold boundaries: ``[{fold, val_start, val_end}, ...]``.
+    """公开读取 fold 边界：``[{fold, val_start, val_end}, ...]``。
 
-    Use this instead of calling ``generate_cv_splits(daily_returns, ...)`` when
-    daily_returns is val-only — that path fails for case studies whose CV config
-    requires a train_size larger than the val window (e.g., ``train_size=10Y``
-    on an 8-year validation period). Same source as the canonical_window
-    helper, so fold IDs are stable.
+    当 daily_returns 只含 validation 数据时，应使用该函数，不要调用
+    ``generate_cv_splits(daily_returns, ...)``。如果案例 CV 配置的 train_size
+    大于 validation 窗口，后者会失败，例如在 8 年 validation 期间上设置
+    ``train_size=10Y``。该函数与 canonical_window 使用同一数据源，因此 fold ID
+    保持稳定。
     """
     splits = _fold_splits(case_study, label)
     if splits is None:
@@ -167,10 +162,10 @@ def canonical_window(
     *,
     split: Split = "validation",
 ) -> tuple[date, date] | None:
-    """Per-(cs, label, split) date range for the daily_returns parquet.
+    """返回逐 (cs, label, split) 的 daily_returns parquet 日期范围。
 
-    Returns None if not derivable (no CV folds for the label, no holdout
-    configured, etc.). Callers must handle None as "skip the slice".
+    无法推导时返回 None，例如标签没有 CV fold 或未配置 holdout。调用方必须将
+    None 解释为“跳过切片”。
     """
     if split == "holdout":
         return _holdout_window(case_study)
@@ -178,14 +173,15 @@ def canonical_window(
 
 
 def lookup_split(case_study: str, prediction_hash: str) -> Split | None:
-    """Resolve the split a prediction_hash belongs to from the registry.
+    """从 registry 解析 prediction_hash 所属的 split。
 
-    Returns None when:
-      - the registry DB doesn't exist
-      - the prediction_hash isn't found
-      - the stored split value isn't one of {"validation", "holdout"}
-        (NULL, empty string, or schema-drift values like "oos") — caller must
-        decide how to handle, never assume "validation".
+    以下情况返回 None：
+      - registry 数据库不存在
+      - 找不到 prediction_hash
+      - 已存 split 不属于 {"validation", "holdout"}，例如 NULL、空字符串或
+        schema 漂移产生的 "oos"
+
+    调用方必须自行决定处理方式，不能默认使用 "validation"。
     """
     db = get_case_study_dir(case_study) / "run_log" / "registry.db"
     if not db.exists():

@@ -14,43 +14,36 @@
 # ---
 
 # %% [markdown]
-# # Constructing Continuous Options Series
+# # 构造期权连续序列
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
+# ## 研究目的
 #
-# Demonstrate why a "constant-maturity" option series chains together different
-# contracts, produces phantom price jumps at every roll, and contaminates label
-# construction. Implement two clean alternatives: same-contract holding returns
-# (correct labels) and a roll-zeroed continuous reconstruction (backtestable
-# mark-to-market).
+# 说明“恒定期限”期权序列为何会拼接不同合约、在每次换月时产生虚假价格跳变，并污染标签
+# 构造。实现两种替代方案：使用同一合约持有期收益构造正确标签，以及将换月日收益置零后
+# 重建可回测的盯市连续序列。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# - Detect contract rolls in a 30-day ATM straddle time series and quantify the
-#   resulting bias against non-roll-day returns.
-# - Compute same-contract holding returns by looking up the entry contract's
-#   exit price in the raw option chain.
-# - Build a roll-zeroed continuous price series suitable for backtesting and
-#   compare it to naive chained returns.
-# - Reason about which construction belongs in label generation versus
-#   transaction-cost accounting.
+# - 识别 30 天 ATM straddle 序列中的合约切换，并量化换月日相对非换月日的收益偏差。
+# - 在原始期权链中查询入场合约的退出价格，计算同一合约持有期收益。
+# - 构造适合回测的换月收益置零连续序列，并与直接拼接收益比较。
+# - 判断标签生成和交易成本核算分别应采用哪种构造方法。
 #
-# ## Book Reference
+# ## 对应章节
 #
-# Chapter 2 §2.2 (asset-class market data landscape — derivatives). The futures
-# analogue is `06_futures_continuous`; the case-study scale-up is
-# `case_studies/sp500_options/02_labels`.
+# 第 2 章 §2.2“各资产类别的市场数据版图”中的衍生品部分。期货中的对应问题见
+# `06_futures_continuous`；扩展到案例研究面板的实现见 `case_studies/sp500_options/02_labels`。
 #
-# ## Prerequisites
+# ## 前置知识与数据
 #
-# - `07_sp500_options_eda` for option-chain structure.
-# - `08_options_greeks_computation` for theta and time decay.
-# - The AlgoSeek S&P 500 options EDA parquet at `$ML4T_DATA_PATH/sp500_options/`.
+# - 通过 `07_sp500_options_eda` 了解期权链结构。
+# - 通过 `08_options_greeks_computation` 了解 theta 与时间衰减。
+# - `$ML4T_DATA_PATH/sp500_options/` 中已有 AlgoSeek S&P 500 期权 EDA Parquet。
 
 # %%
-"""Constructing Continuous Options Series — constant-maturity roll adjustment."""
+"""构造期权连续序列：恒定期限合约切换调整。"""
 
 import plotly.graph_objects as go
 import polars as pl
@@ -63,19 +56,16 @@ DEMO_SYMBOL = "AAPL"
 DEMO_YEAR = 2019
 
 # %% [markdown]
-# ## 1. The Constant-Maturity Construction
+# ## 1. 恒定期限构造
 #
-# A 30-day ATM straddle is a common volatility instrument: you buy (or sell) both
-# an ATM call and an ATM put with ~30 days to expiration. To build a daily time
-# series, we select the "best" straddle each day — the one closest to 30 DTE and
-# 50-delta.
+# 30 天 ATM straddle 是常见波动率工具：同时买入或卖出剩余期限约 30 天的 ATM call 和 put。
+# 构造日频序列时，每天选择最接近 30 DTE 和 50 delta 的“最佳”straddle。
 #
-# The problem: this selection is **independent** each day. The contract identity
-# (strike, expiration) changes whenever a new weekly/monthly option enters the
-# 25–35 DTE window or the underlying moves enough to shift which strike is ATM.
+# 问题在于，每天都是**独立**选择。只要新的周度或月度期权进入 25 至 35 DTE 窗口，
+# 或标的价格变动足以改变 ATM 行权价，合约身份，即行权价与到期日，就会发生变化。
 
 # %% [markdown]
-# ### 1.1 Load Raw Options for One Symbol
+# ### 1.1 读取单一标的的原始期权数据
 
 # %%
 raw = load_sp500_options_eda(
@@ -91,13 +81,12 @@ print(
 )
 
 # %% [markdown]
-# ### 1.2 Constant-Maturity Straddle Selection
+# ### 1.2 选择恒定期限 Straddle
 #
-# For each trading day, select the ATM straddle closest to 30 DTE.
-# This replicates the logic in `materialize_options.py`.
+# 每个交易日选择最接近 30 DTE 的 ATM straddle，复现 `materialize_options.py` 中的逻辑。
 
 # %%
-# Selection parameters for constant-maturity straddle
+# 恒定期限 straddle 选择参数
 DTE_WINDOW = (25, 35)
 TARGET_DELTA = 0.50
 DELTA_TOL = 0.15
@@ -105,14 +94,14 @@ MIN_BID = 0.01
 MAX_REL_SPREAD = 0.30
 
 # %% [markdown]
-# ### Straddle Selection Logic
+# ### Straddle 选择逻辑
 #
-# For each trading day, select the ATM straddle closest to 30 DTE.
+# 每个交易日选择最接近 30 DTE 的 ATM straddle。
 
 
 # %%
 def select_constant_maturity_straddle(raw_options: pl.DataFrame) -> pl.DataFrame:
-    """Select the 'best' 30D ATM straddle per day from raw option chains."""
+    """从原始期权链中为每天选择最合适的 30 天 ATM straddle。"""
     opts = raw_options.with_columns(
         pl.col("delta").abs().alias("abs_delta"),
         ((pl.col("ask") - pl.col("bid")) / pl.col("mid_price").clip(lower_bound=0.01)).alias(
@@ -176,9 +165,9 @@ print(f"  Date range: {cm_straddles['date'].min()} to {cm_straddles['date'].max(
 cm_straddles.select(["date", "strike", "expiration", "days_to_maturity", "instr_mid"]).head(10)
 
 # %% [markdown]
-# ## 2. The Roll Problem
+# ## 2. 合约切换问题
 #
-# How often does the underlying contract change?
+# 底层期权合约多久变化一次？
 
 # %%
 cm_straddles = cm_straddles.with_columns(
@@ -195,14 +184,13 @@ cm_straddles = cm_straddles.with_columns(
 )
 
 n_rolls = cm_straddles.filter(pl.col("is_roll")).height
-n_total = len(cm_straddles) - 1  # exclude first row (no return)
+n_total = len(cm_straddles) - 1  # 排除无法计算收益率的首行
 print(f"Contract changes: {n_rolls} out of {n_total} days ({n_rolls / n_total:.0%})")
 
 # %% [markdown]
-# ### 2.1 Roll-Day vs Non-Roll-Day Returns
+# ### 2.1 换月日与非换月日收益率
 #
-# If the constant-maturity series were a true continuous instrument, roll days
-# and non-roll days should have similar return characteristics. They don't.
+# 如果恒定期限序列是真实连续交易工具，换月日与非换月日应有相近的收益特征，但数据并非如此。
 
 # %%
 roll_rets = cm_straddles.filter(pl.col("is_roll"))["daily_return"].drop_nulls()
@@ -231,20 +219,18 @@ roll_summary = roll_summary.with_columns(
 roll_summary
 
 # %% [markdown]
-# The pattern is clear: roll days show systematically positive returns (~+1.3%)
-# while non-roll days show negative returns (~-0.9%). This is not a market signal —
-# it's the mechanical effect of switching from a time-decayed contract (low
-# premium, near expiry) to a fresh contract (high premium, further expiry).
+# 模式很清楚：换月日收益系统性为正，约 +1.3%；非换月日收益则约为 −0.9%。这不是市场信号，
+# 而是从时间价值已经衰减、临近到期、权利金较低的合约，切换到期限更长、权利金较高的新合约
+# 所产生的机械效应。
 #
-# For a short straddle strategy, this phantom "return" would be interpreted as a
-# loss, but it's actually the cost of maintaining the constant-maturity position —
-# analogous to contango roll cost in futures, but much larger in magnitude.
+# 对卖出 straddle 策略而言，这个虚假“收益”会被解释为亏损；实际上，它是维持恒定期限头寸
+# 的成本，类似期货 contango 中的移仓成本，但幅度更大。
 
 # %% [markdown]
-# ### 2.2 Visualizing the Sawtooth Pattern
+# ### 2.2 锯齿形态可视化
 
 # %%
-# Prepare data for sawtooth visualization
+# 准备锯齿形态可视化数据
 dates = cm_straddles["date"].to_list()
 prices = cm_straddles["instr_mid"].to_list()
 dtes = cm_straddles["days_to_maturity"].to_list()
@@ -256,8 +242,7 @@ nonroll_dates = [d for d, r in zip(dates, rolls, strict=False) if not r]
 nonroll_prices = [p for p, r in zip(prices, rolls, strict=False) if not r]
 
 # %%
-# Build both panels in a single cell so the inline backend does not flush
-# the figure mid-construction.
+# 在同一单元内构造两个面板，避免 inline backend 在绘图中途刷新。
 fig = make_subplots(
     rows=2,
     cols=1,
@@ -325,33 +310,31 @@ fig.update_layout(template="plotly_white", height=600, legend=dict(x=0.01, y=0.9
 fig.show()
 
 # %% [markdown]
-# The sawtooth pattern is visible: price decays for a few days (theta eats the
-# premium), then jumps up when a new contract with more time value is selected.
-# The DTE panel confirms: DTE drops from ~35 to ~25, then jumps back when the
-# contract rolls. **Every price jump at a roll is a phantom return.**
+# 锯齿形态十分明显：价格先连续衰减数日，theta 逐步侵蚀权利金；选入时间价值更高的新合约后，
+# 价格突然上跳。DTE 面板也验证了这一点：DTE 从约 35 天下滑至约 25 天，换月后再次跳高。
+# **每一次换月价格跳变都是虚假收益。**
 
 # %% [markdown]
-# ## 3. Same-Contract Holding Returns
+# ## 3. 同一合约持有期收益
 #
-# The correct return for a straddle trade is: enter a specific contract at mid on
-# day $t$, exit the **same contract** at mid on day $t + h$. This requires
-# looking up that specific contract in the raw option chain $h$ days later.
+# Straddle 交易的正确收益计算应为：在 $t$ 日按中间价进入特定合约，在 $t+h$ 日按中间价
+# 退出**同一合约**。因此，需要在 $h$ 日后的原始期权链中查询该合约。
 #
 # $$r_{same} = \frac{P_{entry}^{mid}(K, T) - P_{exit}^{mid}(K, T)}{P_{entry}^{mid}(K, T)}$$
 #
-# where $(K, T)$ identifies the specific strike and expiration.
+# 其中 $(K, T)$ 标识具体的行权价和到期日。
 
 # %% [markdown]
-# ### 3.1 Build Exit Price Lookup from Raw Chain
+# ### 3.1 根据原始期权链构造退出价格查询表
 
 # %%
-HOLDING_PERIOD = 10  # days
+HOLDING_PERIOD = 10  # 天
 
 
 def build_exit_lookup(raw_options: pl.DataFrame) -> pl.DataFrame:
-    """Build a lookup table: (date, strike, expiration, call_put) → mid_price.
+    """构造 `(date, strike, expiration, call_put) → mid_price` 查询表。
 
-    Used to find the exit price of a specific contract h days after entry.
+    用于查询入场 h 个交易日后同一合约的退出价格。
     """
     return raw_options.filter(
         pl.col("bid") >= MIN_BID,
@@ -373,7 +356,7 @@ def build_exit_lookup(raw_options: pl.DataFrame) -> pl.DataFrame:
 
 
 # %%
-# Build lookup from the raw chain
+# 根据原始期权链构造查询表
 lookup = build_exit_lookup(raw)
 print(f"Exit price lookup: {len(lookup):,} rows")
 print(
@@ -381,26 +364,25 @@ print(
 )
 
 # %% [markdown]
-# ### 3.2 Compute Same-Contract Returns
+# ### 3.2 计算同一合约收益
 #
-# For each day's constant-maturity straddle, find the same contract's price
-# $h$ trading days later in the raw chain.
+# 对每天选中的恒定期限 straddle，在原始期权链中查找 $h$ 个交易日后同一合约的价格。
 
 # %%
-# Get the trading calendar (ordered dates)
+# 取得按日期排序的交易日历
 trading_dates = cm_straddles["date"].unique().sort().to_list()
 date_to_idx = {d: i for i, d in enumerate(trading_dates)}
 
 
 def get_exit_date(entry_date, h: int, cal: list):
-    """Get the trading date h business days after entry_date."""
+    """取得 `entry_date` 后第 h 个交易日。"""
     idx = date_to_idx.get(entry_date)
     if idx is None or idx + h >= len(cal):
         return None
     return cal[idx + h]
 
 
-# Build entry-exit pairs
+# 构造入场与退出配对
 entries = cm_straddles.select(
     [
         "date",
@@ -414,18 +396,18 @@ entries = cm_straddles.select(
     ]
 ).rename({"date": "entry_date", "instr_mid": "entry_mid"})
 
-# Add exit dates
+# 添加退出日期
 exit_dates = [
     get_exit_date(d, HOLDING_PERIOD, trading_dates) for d in entries["entry_date"].to_list()
 ]
 entries = entries.with_columns(pl.Series("exit_date", exit_dates).cast(pl.Date))
 
-# Drop entries where exit date is beyond our data
+# 删除退出日期超出样本范围的入场记录
 entries = entries.filter(pl.col("exit_date").is_not_null())
 print(f"Entry-exit pairs to look up: {len(entries):,}")
 
 # %%
-# Look up call exit price
+# 查询 call 退出价格
 call_exit = lookup.filter(pl.col("call_put") == "C").select(
     [
         pl.col("date").alias("exit_date"),
@@ -435,7 +417,7 @@ call_exit = lookup.filter(pl.col("call_put") == "C").select(
     ]
 )
 
-# Look up put exit price
+# 查询 put 退出价格
 put_exit = lookup.filter(pl.col("call_put") == "P").select(
     [
         pl.col("date").alias("exit_date"),
@@ -445,30 +427,30 @@ put_exit = lookup.filter(pl.col("call_put") == "P").select(
     ]
 )
 
-# Join: entry contract → exit prices for same (strike, expiration)
+# 根据相同的 `(strike, expiration)`，把入场合约与退出价格关联
 same_contract = entries.join(call_exit, on=["exit_date", "strike", "expiration"], how="left").join(
     put_exit, on=["exit_date", "strike", "expiration"], how="left"
 )
 
-# Compute same-contract straddle exit mid
+# 计算同一 straddle 合约的退出中间价
 same_contract = same_contract.with_columns(
     (pl.col("call_exit_mid") + pl.col("put_exit_mid")).alias("exit_mid"),
 )
 
-# Same-contract return (short straddle: positive = profitable)
+# 同一合约收益；对卖出 straddle 而言，正值表示盈利
 same_contract = same_contract.with_columns(
     ((pl.col("entry_mid") - pl.col("exit_mid")) / pl.col("entry_mid")).alias("same_contract_ret"),
 )
 
-# How many lookups succeeded?
+# 统计成功查询的比例
 found = same_contract.filter(pl.col("exit_mid").is_not_null()).height
 print(f"Exit prices found: {found} / {len(same_contract)} ({found / len(same_contract):.1%})")
 
 # %% [markdown]
-# ### 3.3 Compare Naive vs Same-Contract Returns
+# ### 3.3 比较直接拼接收益与同一合约收益
 
 # %%
-# Naive return: shift-based on constant-maturity series (what 02_labels.py did)
+# 直接拼接收益：在恒定期限序列上使用 shift，原 `02_labels.py` 采用的方法
 naive_rets = cm_straddles.with_columns(
     pl.col("instr_mid").shift(-1).alias("naive_entry"),
     pl.col("instr_mid").shift(-(1 + HOLDING_PERIOD)).alias("naive_exit"),
@@ -476,7 +458,7 @@ naive_rets = cm_straddles.with_columns(
     ((pl.col("naive_entry") - pl.col("naive_exit")) / pl.col("naive_entry")).alias("naive_ret"),
 )
 
-# Align for comparison
+# 对齐两组收益以便比较
 comparison = (
     same_contract.filter(pl.col("same_contract_ret").is_not_null())
     .select(["entry_date", "same_contract_ret"])
@@ -511,13 +493,12 @@ print(f"Correlation(naive, same-contract) = {corr:.3f}")
 naive_vs_same
 
 # %% [markdown]
-# The naive chained returns systematically differ from same-contract returns.
-# The correlation tells us how much of the naive signal is genuine vs artifact.
-# Any label or model trained on naive returns is learning a mix of actual
-# straddle P&L and roll mechanics.
+# 直接拼接收益与同一合约收益存在系统性差异。两者相关系数可以反映直接拼接信号中有多少
+# 来自真实 P&L，又有多少只是构造伪影。使用直接拼接收益训练的标签或模型，会同时学习
+# 实际 straddle P&L 与换月机制。
 
 # %%
-# Scatter plot: naive vs same-contract
+# 散点图：直接拼接收益与同一合约收益
 fig = go.Figure()
 fig.add_trace(
     go.Scatter(
@@ -548,27 +529,24 @@ fig.update_layout(
 fig.show()
 
 # %% [markdown]
-# ## 4. Building a Continuous Series for Backtesting
+# ## 4. 构造用于回测的连续序列
 #
-# For backtesting, we need a continuous price series where daily returns reflect
-# actual P&L — no phantom jumps at rolls. Unlike futures (which roll quarterly
-# and suit Panama adjustment), straddles roll almost daily, so we use a
-# **return-based reconstruction**:
+# 回测需要一条日收益反映实际 P&L、换月时没有虚假跳变的连续价格序列。期货通常按季度换月，
+# 适合 Panama 复权；straddle 几乎每天更换合约，因此这里采用**基于收益率的重建方法**：
 #
-# 1. On non-roll days: daily return = genuine within-contract P&L
-# 2. On roll days: set return to 0 (the roll is a transaction, not a return)
-# 3. Reconstruct prices: $P_{adj,t} = P_0 \prod_{i=1}^{t} (1 + r_i)$
+# 1. 非换月日：日收益等于同一合约内部的真实 P&L；
+# 2. 换月日：将收益置为 0，因为换月是一笔交易，不是收益；
+# 3. 重建价格：$P_{adj,t} = P_0 \prod_{i=1}^{t} (1 + r_i)$。
 #
-# Roll costs (bid-ask at roll) are modeled separately as transaction costs in
-# Chapter 18.
+# 换月成本，即换月时的买卖价差，将在第 18 章作为交易成本单独建模。
 
 
 # %%
 def build_continuous_straddle_series(cm_series: pl.DataFrame) -> pl.DataFrame:
-    """Build a continuous straddle price series from within-contract returns.
+    """根据同一合约内部收益构造 straddle 连续价格序列。
 
-    On roll days, the return is set to 0 (roll is a transaction, not a return).
-    The resulting series has no phantom jumps and its returns reflect actual P&L.
+    换月日收益置为 0，因为换月是一笔交易而不是收益。所得序列没有虚假跳变，
+    收益率反映实际 P&L。
     """
     df = cm_series.with_columns(
         ((pl.col("instr_mid") - pl.col("instr_mid").shift(1)) / pl.col("instr_mid").shift(1)).alias(
@@ -576,7 +554,7 @@ def build_continuous_straddle_series(cm_series: pl.DataFrame) -> pl.DataFrame:
         ),
     )
 
-    # On roll days, set return to 0
+    # 换月日收益置为 0
     df = df.with_columns(
         pl.when(pl.col("is_roll"))
         .then(0.0)
@@ -584,7 +562,7 @@ def build_continuous_straddle_series(cm_series: pl.DataFrame) -> pl.DataFrame:
         .alias("clean_daily_ret"),
     )
 
-    # Reconstruct price from cumulative returns, starting at the first observed price
+    # 从首个观测价格开始，根据累计收益重建价格
     start_price = cm_series["instr_mid"][0]
     cum_rets = df["clean_daily_ret"].fill_null(0.0).to_list()
 
@@ -598,7 +576,7 @@ def build_continuous_straddle_series(cm_series: pl.DataFrame) -> pl.DataFrame:
 # %%
 adjusted = build_continuous_straddle_series(cm_straddles)
 
-# Compare roll-day returns: raw vs cleaned
+# 比较清洗前后的换月日收益
 adj_roll = adjusted.filter(pl.col("is_roll"))
 adj_nonroll = adjusted.filter(~pl.col("is_roll"))
 
@@ -621,7 +599,7 @@ print(
 raw_vs_clean
 
 # %%
-# Visualize raw vs adjusted price series
+# 可视化原始与调整后的价格序列
 fig = make_subplots(
     rows=2,
     cols=1,
@@ -663,30 +641,27 @@ fig.update_layout(
 fig.show()
 
 # %% [markdown]
-# The adjusted series shows steady theta decay without the sawtooth jumps.
-# This is the series suitable for backtesting — roll costs should be modeled
-# separately as transaction costs (Chapter 18).
+# 调整后的序列保留稳定的 theta 衰减，不再出现锯齿跳变，因此适合用于回测。换月成本应在
+# 第 18 章中作为交易成本单独建模。
 #
-# **Note**: This continuous series approximates the actual P&L but is not exact.
-# The precise approach — same-contract holding returns (Section 3 above) — is
-# what the case study uses for label construction.
+# **说明**：这条连续序列只是实际 P&L 的近似，并非精确结果。案例研究在构造标签时采用
+# 第 3 节的同一合约持有期收益方法。
 
 # %% [markdown]
-# ## 5. Summary: Three Approaches Compared
+# ## 5. 三种方法比较
 #
-# | Approach | Mechanism | Suitable For |
+# | 方法 | 机制 | 适用场景 |
 # |----------|-----------|--------------|
-# | Naive (chained) | `shift(-h)` on constant-maturity series | **Nothing** — contaminates labels |
-# | Same-contract | Look up entry contract's price h days later | **Labels** — correct per-trade P&L |
-# | Continuous (roll-zeroed) | Zero out roll-day returns, rebuild prices | **Backtesting** — smooth mark-to-market |
+# | 直接拼接 | 对恒定期限序列使用 `shift(-h)` | **不应使用**，会污染标签 |
+# | 同一合约 | 查询入场合约 h 日后的价格 | **标签**，得到正确的逐笔 P&L |
+# | 换月置零连续序列 | 换月日收益置零并重建价格 | **回测**，得到平滑盯市序列 |
 #
-# The same-contract approach (Section 3) requires the raw option chains to
-# look up exit prices. The continuous approach (Section 4) only needs the
-# constant-maturity series but must detect rolls and zero out their returns.
+# 第 3 节的同一合约方法需要原始期权链来查询退出价格。第 4 节的连续序列方法只需要恒定
+# 期限序列，但必须识别换月并将相应收益置零。
 
 # %%
-# Final comparison: all three 10d forward return approaches
-# Naive
+# 最终比较三种 10 日未来收益构造方法
+# 直接拼接方法
 adjusted = adjusted.with_columns(
     pl.col("instr_mid").shift(-1).alias("raw_entry"),
     pl.col("instr_mid").shift(-(1 + HOLDING_PERIOD)).alias("raw_exit"),
@@ -694,7 +669,7 @@ adjusted = adjusted.with_columns(
     ((pl.col("raw_entry") - pl.col("raw_exit")) / pl.col("raw_entry")).alias("naive_fwd_ret"),
 )
 
-# Continuous-adjusted
+# 换月置零连续序列
 adjusted = adjusted.with_columns(
     pl.col("price_adjusted").shift(-1).alias("adj_entry"),
     pl.col("price_adjusted").shift(-(1 + HOLDING_PERIOD)).alias("adj_exit"),
@@ -702,7 +677,7 @@ adjusted = adjusted.with_columns(
     ((pl.col("adj_entry") - pl.col("adj_exit")) / pl.col("adj_entry")).alias("cont_fwd_ret"),
 )
 
-# Merge with same-contract returns
+# 与同一合约收益合并
 comparison_all = (
     adjusted.select([pl.col("date").alias("entry_date"), "naive_fwd_ret", "cont_fwd_ret"])
     .join(
@@ -738,31 +713,25 @@ three_way = pl.DataFrame(
 three_way
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# 1. **Constant-maturity option series chain different contracts**: The "best"
-#    30D ATM straddle changes every 1-2 days on average. Each switch creates a
-#    phantom price jump from time-value reset.
+# 1. **恒定期限期权序列会拼接不同合约**：最合适的 30 天 ATM straddle 平均每一至两天
+#    变化一次。每次切换都会因时间价值重置而产生虚假价格跳变。
 #
-# 2. **Roll contamination is systematic**: Roll-day returns average +1.3% vs
-#    -0.9% on non-roll days. This 2.2pp bias compounds over ~184 roll days/year
-#    because options decay faster and roll more frequently than futures.
+# 2. **换月污染具有系统性**：换月日平均收益为 +1.3%，非换月日为 −0.9%，相差 2.2 个百分点。
+#    期权时间价值衰减更快、换月也比期货频繁，每年约 184 个换月日会持续累积该偏差。
 #
-# 3. **Same-contract returns are the correct label**: Looking up the entry
-#    contract's price h days later in the raw option chain gives the actual
-#    holding P&L. The raw chain data makes this feasible.
+# 3. **同一合约收益才是正确标签**：在原始期权链中查询入场合约 h 日后的价格，才能得到
+#    实际持有期 P&L；原始期权链使这种计算成为可能。
 #
-# 4. **Roll-zeroed reconstruction creates a backtestable series**: Setting
-#    roll-day returns to zero and rebuilding prices removes phantom jumps while
-#    preserving genuine within-contract P&L on non-roll days.
+# 4. **换月收益置零可以构造可回测序列**：将换月日收益置零并重建价格，既能消除虚假跳变，
+#    又能保留非换月日同一合约内部的真实 P&L。
 #
-# 5. **Roll costs are transaction costs, not returns**: The cost of maintaining
-#    a constant-maturity position (closing old, opening new) should be modeled
-#    as execution cost in Chapter 18, not embedded in the price series.
+# 5. **换月成本是交易成本，不是收益**：维持恒定期限头寸时平旧仓、开新仓的成本，应在
+#    第 18 章作为执行成本建模，而不是嵌入价格序列。
 #
-# ## Next
+# ## 下一步
 #
-# The S&P 500 options case study
-# ([`02_labels`](../case_studies/sp500_options/02_labels.ipynb)) applies the
-# same-contract and roll-zeroed constructions at panel scale across the full
-# universe and multi-year sample.
+# S&P 500 期权案例研究中的
+# [`02_labels`](../case_studies/sp500_options/02_labels.ipynb) 会把同一合约与换月置零方法
+# 扩展到完整股票池和多年样本的面板规模。

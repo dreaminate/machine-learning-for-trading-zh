@@ -6,7 +6,7 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
-#       jupytext_version: 1.18.1
+#       jupytext_version: 1.19.3
 #   kernelspec:
 #     display_name: Python 3 (ipykernel)
 #     language: python
@@ -14,34 +14,32 @@
 # ---
 
 # %% [markdown]
-# # Cross-Case-Study Temporal Feature Summary
+# # 跨案例时序特征汇总
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# **Chapter 9: From Correlation to Causation**
-# **Section Reference**: 9.7 - Integration and Cross-Asset Comparison
+# **第 9 章：从相关到因果**
+# **对应小节**：9.7，整合与跨资产比较
 #
-# ## Purpose
+# ## 目的
 #
-# This notebook aggregates temporal feature results across all case studies,
-# comparing model inventories, incremental IC contributions, and regime detection
-# patterns. It answers the key question: **when do temporal features help,
-# and when are they noise?**
+# 本 notebook 汇总全部案例的时序特征结果，比较模型清单、增量 IC 贡献和市场状态识别
+# 模式，重点回答：**时序特征在什么情况下有效，什么情况下只是噪声？**
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# 1. Compare temporal model usage across asset classes (GARCH, HMM, Kalman, FFD, ARIMA)
-# 2. Quantify incremental IC from temporal features beyond base features
-# 3. Compare regime detection across case studies (do stress regimes align?)
-# 4. Identify which temporal models add the most predictive value
+# 1. 比较不同资产类别使用 GARCH、HMM、Kalman、FFD、ARIMA 等时序模型的情况
+# 2. 量化时序特征相对于基础特征带来的增量 IC
+# 3. 比较不同案例的市场状态识别结果，观察压力状态是否同步
+# 4. 识别能够带来最高增量预测价值的时序模型
 #
-# ## Prerequisites
+# ## 前置条件
 #
-# - Case study temporal notebooks must have produced `features/model_based.parquet`
-# - If temporal feature data is missing, case studies show as "no temporal features"
+# - 各案例的时序 notebook 必须已经生成 `features/model_based.parquet`
+# - 如果缺少时序特征数据，对应案例将显示为“无时序特征”
 
 # %%
-"""Cross-case-study temporal feature summary."""
+"""汇总并比较各案例的时序特征。"""
 
 import warnings
 
@@ -53,14 +51,14 @@ warnings.filterwarnings("ignore")
 from utils.paths import get_case_study_dir
 
 # %% tags=["parameters"]
-# Scale parameters (Papermill overrides for testing; readers see production values)
-START_DATE = None  # use full dataset
+# 规模参数；测试时由 Papermill 覆盖，读者看到的是生产值
+START_DATE = None  # 使用完整数据集
 
 # %% [markdown]
-# ## 1. Load Temporal Feature Data
+# ## 1. 加载时序特征数据
 #
-# Scan all case study `features/` directories for `model_based.parquet`
-# produced by the temporal feature notebooks.
+# 扫描所有案例的 `features/` 目录，查找时序特征 notebook 生成的
+# `model_based.parquet`。
 
 # %%
 CASE_STUDIES = [
@@ -87,10 +85,10 @@ DISPLAY_NAMES = {
     "us_equities_panel": "US Equities",
 }
 
-# Columns that are identifiers, not features
+# 标识列，不属于特征
 _ID_COLS = {"timestamp", "symbol", "product", "stock_id", "instrument_id", "date", "asset"}
 
-# Known temporal model prefixes
+# 已知的时序模型前缀
 _TEMPORAL_MODELS = {
     "hmm": "hmm",
     "garch": "garch",
@@ -105,7 +103,7 @@ _TEMPORAL_MODELS = {
 
 
 def load_temporal_info(case_study_id: str) -> dict | None:
-    """Load temporal feature summary by introspecting model_based.parquet schema."""
+    """读取 model_based.parquet schema，并据此汇总时序特征。"""
     case_dir = get_case_study_dir(case_study_id)
     mb_path = case_dir / "features" / "model_based.parquet"
     if not mb_path.exists():
@@ -115,12 +113,12 @@ def load_temporal_info(case_study_id: str) -> dict | None:
     feature_names = [c for c in schema.names() if c not in _ID_COLS]
     n_features = len(feature_names)
 
-    # Detect which temporal models are represented
+    # 识别数据中包含哪些时序模型
     models_used: dict[str, bool] = {}
     for model_key in ["hmm", "garch", "kalman", "arima", "ffd", "spectral", "bayesian_sv"]:
         models_used[model_key] = any(model_key in f.lower() for f in feature_names)
 
-    # Group by prefix
+    # 按前缀分组
     family_counts: dict[str, int] = {}
     for name in feature_names:
         parts = name.split("_")
@@ -136,7 +134,7 @@ def load_temporal_info(case_study_id: str) -> dict | None:
 
 
 # %%
-# Load all temporal feature info
+# 加载全部时序特征信息
 all_temporal: dict[str, dict] = {}
 has_incremental: dict[str, dict] = {}
 no_temporal: list[str] = []
@@ -154,13 +152,12 @@ if no_temporal:
     print(f"  No temporal data: {', '.join(DISPLAY_NAMES.get(cs, cs) for cs in no_temporal)}")
 
 # %% [markdown]
-# ## 2. Temporal Model Inventory
+# ## 2. 时序模型清单
 #
-# Which temporal techniques does each case study use? This table provides
-# a cross-asset comparison of model choices.
+# 每个案例使用了哪些时序方法？下表从跨资产角度比较模型选择。
 
 # %%
-# Extract model inventory from feature name patterns in model_based.parquet
+# 根据 model_based.parquet 中的特征命名模式提取模型清单
 model_inventory = []
 known_models = ["hmm", "garch", "kalman", "arima", "ffd", "spectral", "bayesian_sv"]
 
@@ -176,9 +173,9 @@ if model_inventory:
     inv_df
 
 # %% [markdown]
-# ## 3. Temporal Feature Count by Case Study
+# ## 3. 各案例的时序特征数量
 #
-# How many temporal features does each case study produce?
+# 每个案例生成多少项时序特征？
 
 # %%
 if all_temporal:
@@ -211,15 +208,14 @@ if all_temporal:
     fig.show()
 
 # %% [markdown]
-# ## 4. Incremental IC from Temporal Features
+# ## 4. 时序特征的增量 IC
 #
-# The key question: do temporal features add predictive value beyond
-# the base features from Ch8? We compare individual temporal feature IC
-# against the primary label.
+# 关键问题是：时序特征能否在第 8 章基础特征之外提供额外预测价值？这里比较各项时序
+# 特征相对于主要标签的 IC。
 
 # %%
 if has_incremental:
-    # Show temporal feature names per case study
+    # 展示各案例的时序特征名称
     incr_rows = []
     for cs, result in has_incremental.items():
         for feat_name in result["feature_names"][:10]:
@@ -234,7 +230,7 @@ if has_incremental:
         incr_df = pl.DataFrame(incr_rows)
         incr_df
 
-        # Bar chart: feature count by family per case study
+        # 柱状图：各案例按特征族统计数量
         fig = go.Figure()
         for cs in has_incremental:
             result = has_incremental[cs]
@@ -262,17 +258,17 @@ else:
     print("No model_based.parquet found. Run case study temporal notebooks first.")
 
 # %% [markdown]
-# ## 5. Regime Detection Comparison
+# ## 5. 市场状态识别结果比较
 #
-# Do stress regimes align across case studies? If HMM-detected stress periods
-# coincide across asset classes, this suggests common macro drivers.
+# 不同案例的压力状态是否同步？如果 HMM 在不同资产类别中识别出重合的压力期，说明其
+# 背后可能存在共同的宏观驱动因素。
 
 # %%
-# Extract regime information from temporal feature names
+# 从时序特征名称中提取市场状态信息
 regime_info = []
 for cs, result in all_temporal.items():
     has_hmm = result["models_used"].get("hmm", False)
-    # Check for regime-related features
+    # 检查与市场状态相关的特征
     regime_features = [
         f for f in result["feature_names"] if "regime" in f.lower() or "hmm" in f.lower()
     ]
@@ -289,14 +285,14 @@ regime_df = pl.DataFrame(regime_info)
 regime_df
 
 # %% [markdown]
-# ## 6. Walk-Forward Discipline Audit
+# ## 6. 滚动前推规程审计
 #
-# Temporal models are prone to lookahead bias. Verify that all case studies
-# use filtered (not smoothed) probabilities and walk-forward fitting.
+# 时序模型容易产生前视偏差。需要确认各案例均使用滤波概率而非平滑概率，并采用滚动
+# 前推拟合。
 
 # %%
-# Temporal models are all fitted walk-forward within the CV framework (per the pipeline design).
-# We note which models are present per case study as a discipline check.
+# 按流水线设计，所有时序模型都在 CV 框架内进行滚动前推拟合。这里记录各案例包含的
+# 模型，作为规程检查
 discipline_rows = []
 for cs, result in all_temporal.items():
     models = result["models_used"]
@@ -313,35 +309,31 @@ disc_df = pl.DataFrame(discipline_rows)
 disc_df
 
 # %% [markdown]
-# ## Key Findings
+# ## 主要结论
 #
-# *This section will be populated after incremental evaluation data is available.*
+# *获得增量评估数据后再补充本节。*
 #
-# **Expected patterns**:
-# 1. **HMM regime features**: Low individual IC but valuable for conditional analysis.
-#    Regime indicators help downstream models adapt to volatility environments rather
-#    than directly predicting returns.
-# 2. **GARCH conditional volatility**: Strong IC for options-based case studies
-#    (sp500_options, sp500_equity_option_analytics) where volatility IS the signal.
-#    Weaker for equity momentum where vol is a secondary factor.
-# 3. **FFD (fractional differencing)**: Preserves long memory while achieving
-#    stationarity. Most valuable for ETFs and equities where price levels carry
-#    information but are non-stationary.
-# 4. **Kalman filter**: Strongest for FX where trend/mean-reversion decomposition
-#    separates slow macro trends from noise.
-# 5. **Incremental value is modest**: Temporal features typically add 5-15% to
-#    overall model performance. The base features from Ch8 carry most of the signal.
+# **预期模式**：
+# 1. **HMM 状态特征**：单项 IC 较低，但对条件分析有价值。状态指标主要帮助下游模型
+#    适应不同波动率环境，而不是直接预测收益率。
+# 2. **GARCH 条件波动率**：在以波动率本身作为信号的期权案例中，如 sp500_options、
+#    sp500_equity_option_analytics，IC 较强；在波动率只是次要因素的股票动量任务中较弱。
+# 3. **FFD（分数阶差分）**：在实现平稳化的同时保留长期记忆。对于价格水平含有信息
+#    但不平稳的 ETF 与股票，通常更有价值。
+# 4. **Kalman Filter**：在外汇场景中更具优势，趋势/均值回归分解有助于把缓慢宏观趋势
+#    与噪声分开。
+# 5. **增量价值通常有限**：时序特征一般使整体模型表现提高 5%-15%，大部分信号仍由
+#    第 8 章的基础特征承载。
 #
-# **When temporal features help**:
-# - High-frequency data with autocorrelation structure (crypto 8H, NASDAQ 15M)
-# - Volatility-driven strategies (options, VRP)
-# - Trend-following with regime conditioning (ETFs, futures)
+# **时序特征较为有效的情况**：
+# - 具有自相关结构的高频数据，如加密资产 8 小时数据、NASDAQ 15 分钟数据
+# - 由波动率驱动的策略，如期权、VRP
+# - 使用市场状态作为条件的趋势跟踪，如 ETF、期货
 #
-# **When temporal features are noise**:
-# - Monthly data with limited time series (firm characteristics: 84 months)
-# - Very efficient markets at the target horizon (daily FX returns)
-# - Small cross-sections where regime detection is unstable (4-symbol options)
+# **时序特征可能主要是噪声的情况**：
+# - 时间长度有限的月频数据，如只有 84 个月的公司特征数据
+# - 在目标预测周期上效率很高的市场，如外汇日收益率
+# - 截面较小、状态识别不稳定的数据，如只有 4 个标的的期权样本
 #
-# **Next**: Case study agents will run models in Ch11+ using combined base + temporal features.
-# **Book**: Chapter 9.7 discusses temporal feature integration and the risk of
-# adding complexity without proportional predictive improvement.
+# **下一步**：第 11 章及之后的案例将使用基础特征与时序特征的组合运行模型。
+# **教材**：第 9.7 节讨论时序特征整合，以及复杂度增加却未带来相应预测改善的风险。

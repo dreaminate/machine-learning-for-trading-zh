@@ -14,30 +14,29 @@
 # ---
 
 # %% [markdown]
-# # ARIMA Feature Extraction
+# # ARIMA 特征提取
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# This notebook demonstrates ARIMA as a **feature extractor** rather than a
-# standalone forecaster. The output is the ARIMA point forecast, evaluated as a
-# predictive feature (IC/RMSE) across orders and symbols.
+# 本 notebook 将 ARIMA 用作**特征提取器**，而不是独立预测模型。输出为 ARIMA 点预测，
+# 并在不同阶数与标的上使用 IC 和 RMSE 评估其作为预测特征的表现。
 #
-# **Learning Objectives**:
-# - Select ARIMA order using ACF/PACF and information criteria (AIC/BIC)
-# - Build ARIMA point forecasts and evaluate them as features (IC, RMSE)
-# - Compare AR, AIC-selected, and naive baselines across the ETF universe
-# - Diagnose why simple ARIMA mean models extract limited signal from daily returns
+# **学习目标**：
+# - 使用 ACF/PACF 与信息准则（AIC/BIC）选择 ARIMA 阶数
+# - 构造 ARIMA 点预测，并使用 IC、RMSE 评估其特征价值
+# - 在 ETF 标的池中比较 AR、AIC 选定模型与朴素基准
+# - 分析简单 ARIMA 均值模型难以从日频收益率中提取有效信号的原因
 #
-# **Book Reference**: Chapter 9, Section 9.3 (Volatility Features)
+# **教材对应章节**：第 9 章第 9.3 节（波动率特征）
 #
-# **Prerequisites**: `01_visual_diagnostics` for stationarity testing,
-# `03_fractional_differencing` for memory-preserving transforms.
+# **前置内容**：`01_visual_diagnostics` 中的平稳性检验，以及
+# `03_fractional_differencing` 中保留记忆性的变换。
 
 # %% [markdown]
-# ## 1. Setup and Imports
+# ## 1. 环境设置与导入
 
 # %%
-"""ARIMA Feature Extraction — build ARIMA point forecasts and evaluate them as features (IC/RMSE)."""
+"""ARIMA 特征提取：构造点预测，并使用 IC 与 RMSE 评估其特征价值。"""
 
 import warnings
 
@@ -60,8 +59,8 @@ from utils.paths import get_case_study_dir
 from utils.reproducibility import set_global_seeds
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
-MAX_SYMBOLS = 0  # 0 = all symbols
+# 生产环境默认值；CI 通过 Papermill 注入覆盖参数
+MAX_SYMBOLS = 0  # 0 表示使用全部标的
 START_DATE = "2015-01-01"
 END_DATE = "2024-12-01"
 TEST_START = "2024-01-01"
@@ -70,14 +69,14 @@ SEED = 42
 # %%
 set_global_seeds(SEED)
 
-# Configuration
+# 配置
 
-# ETF symbols
+# ETF 标的
 etf_data = load_etfs()
 ALL_SYMBOLS = etf_data["symbol"].unique().sort().to_list()
 SYMBOLS = ALL_SYMBOLS[:MAX_SYMBOLS] if MAX_SYMBOLS > 0 else ALL_SYMBOLS
 
-# For single-symbol demonstration (used in educational sections)
+# 单标的演示，供教学章节使用
 SYMBOL = "SPY"
 
 print("ARIMA Baseline Configuration:")
@@ -86,13 +85,13 @@ print(f"  Train: {START_DATE} to {TEST_START}")
 print(f"  Test: {TEST_START} to {END_DATE}")
 
 # %% [markdown]
-# ## 2. Load ETF Price Data
+# ## 2. 加载 ETF 价格数据
 #
-# Load from ETF universe for cross-chapter consistency.
+# 从统一 ETF 标的池加载，以保持各章口径一致。
 
 
 # %%
-# Filter ETF data to date range (once, for all symbols)
+# 一次性将全部 ETF 数据过滤至指定日期范围
 start_dt = pl.col("timestamp") >= pl.lit(START_DATE).str.to_date()
 end_dt = pl.col("timestamp") <= pl.lit(END_DATE).str.to_date()
 etf_data = etf_data.filter(start_dt & end_dt)
@@ -101,9 +100,9 @@ print(f"  ETF data: {len(etf_data):,} observations across {etf_data['symbol'].n_
 
 
 def get_symbol_data(symbol: str) -> pd.DataFrame:
-    """Extract single symbol from pre-loaded ETF data.
+    """从预加载的 ETF 数据中提取单个标的。
 
-    Uses the already-loaded etf_data for efficiency.
+    为提高效率，复用已加载的 etf_data。
     """
     data = (
         etf_data.filter(pl.col("symbol") == symbol)
@@ -112,8 +111,8 @@ def get_symbol_data(symbol: str) -> pd.DataFrame:
         .drop_nulls()
     )
 
-    # Convert to pandas with date index (statsmodels expects pandas)
-    # NOTE: statsmodels ARIMA requires pandas DataFrame with DatetimeIndex
+    # 转换为以日期为索引的 pandas 数据；statsmodels 依赖 pandas
+    # 注意：statsmodels ARIMA 要求输入为带 DatetimeIndex 的 pandas DataFrame
     df = data.select(["timestamp", "close", "returns"]).to_pandas()
     df["timestamp"] = pd.to_datetime(df["timestamp"])
     df = df.set_index("timestamp")
@@ -127,20 +126,20 @@ print(f"  Observations: {len(df)}")
 print(f"  Date range: {df.index.min().date()} to {df.index.max().date()}")
 
 # %% [markdown]
-# ## 3. Stationarity Testing
+# ## 3. 平稳性检验
 #
-# ARIMA requires stationary series. We test prices (non-stationary) and returns (stationary).
+# ARIMA 要求输入序列平稳。这里分别检验价格（非平稳）与收益率（平稳）。
 
 # %%
 print("Augmented Dickey-Fuller Test for Stationarity:")
 print("-" * 50)
 
-# Test prices
+# 检验价格
 adf_price = adfuller(df["close"].dropna())
 print(f"Prices:   ADF={adf_price[0]:.4f}, p={adf_price[1]:.4f}")
 print(f"          {'STATIONARY' if adf_price[1] < 0.05 else 'NON-STATIONARY'}")
 
-# Test returns
+# 检验收益率
 adf_ret = adfuller(df["returns"].dropna())
 print(f"Returns:  ADF={adf_ret[0]:.4f}, p={adf_ret[1]:.4f}")
 print(f"          {'STATIONARY' if adf_ret[1] < 0.05 else 'NON-STATIONARY'}")
@@ -148,14 +147,14 @@ print(f"          {'STATIONARY' if adf_ret[1] < 0.05 else 'NON-STATIONARY'}")
 print("\n→ We model RETURNS (stationary), not prices.")
 
 # %% [markdown]
-# ## 4. ACF/PACF Analysis
+# ## 4. ACF/PACF 分析
 #
-# ACF helps identify MA order (q), PACF helps identify AR order (p).
+# ACF 用于辅助识别 MA 阶数 q，PACF 用于辅助识别 AR 阶数 p。
 
 
 # %%
 def plot_acf_pacf(series: pd.Series, title: str):
-    """Plot ACF and PACF for a series."""
+    """绘制序列的 ACF 与 PACF。"""
     acf_vals = acf(series.dropna(), nlags=20)
     pacf_vals = pacf(series.dropna(), nlags=20)
 
@@ -175,7 +174,7 @@ def plot_acf_pacf(series: pd.Series, title: str):
         col=2,
     )
 
-    # Significance bands
+    # 显著性区间
     n = len(series)
     sig = 1.96 / np.sqrt(n)
     for col in [1, 2]:
@@ -195,11 +194,10 @@ print("  - Low ACF/PACF suggests AR(0) or AR(1) may suffice")
 print("  - This is typical: returns are hard to predict from past returns")
 
 # %% [markdown]
-# ### ml4t-diagnostic: Automated Order Suggestion
+# ### ml4t-diagnostic：自动给出阶数建议
 #
-# The manual ACF/PACF interpretation above requires visual inspection.
-# `analyze_autocorrelation()` examines significant lags programmatically
-# and suggests an ARIMA order — a useful sanity check before grid search.
+# 上述 ACF/PACF 解读依赖人工观察。`analyze_autocorrelation()` 会以程序方式检查
+# 显著滞后项并给出 ARIMA 阶数建议，可在网格搜索前用于合理性检查。
 
 # %%
 stat_check = analyze_stationarity(df["returns"].dropna().values)
@@ -210,15 +208,14 @@ print(f"Stationarity: {stat_check.consensus} (agreement: {stat_check.agreement_s
 print(f"Suggested ARIMA order: {acf_analysis.suggested_arima_order}")
 
 # %% [markdown]
-# The diagnostic confirms returns are stationary (no differencing needed, d=0)
-# and suggests a low-order ARIMA — consistent with the efficient market
-# expectation of minimal autocorrelation in returns.
+# 诊断结果确认收益率平稳，无需差分，即 d=0，并建议使用低阶 ARIMA。这与有效市场下
+# 收益率自相关较弱的预期一致。
 
 # %% [markdown]
-# ## 5. Train/Test Split
+# ## 5. 训练集与测试集切分
 
 # %%
-# Split at TEST_START
+# 以 TEST_START 为切分点
 test_start_dt = pd.Timestamp(TEST_START)
 train = df[df.index < test_start_dt]
 test = df[df.index >= test_start_dt]
@@ -227,15 +224,15 @@ print(f"Train: {len(train)} obs ({train.index.min().date()} to {train.index.max(
 print(f"Test:  {len(test)} obs ({test.index.min().date()} to {test.index.max().date()})")
 
 # %% [markdown]
-# ## 6. Baseline Models
+# ## 6. 基准模型
 
 # %%
 results = {}
 
 
-# Model 1: Naive (predict last value = 0 for returns)
+# 模型 1：朴素模型；对收益率预测 0，相当于价格服从随机游走
 def naive_forecast(train_ret, n_forecast):
-    """Naive forecast: predict 0 (random walk for prices = 0 for returns)."""
+    """朴素预测：预测收益率为 0，对应价格随机游走。"""
     return np.zeros(n_forecast)
 
 
@@ -249,9 +246,9 @@ print(f"  IC: {naive_ic:.4f}, RMSE: {naive_rmse:.6f}")
 
 
 # %%
-# Model 2: Naive (predict mean)
+# 模型 2：朴素模型；预测历史均值
 def mean_forecast(train_ret, n_forecast):
-    """Predict historical mean."""
+    """预测历史均值。"""
     return np.full(n_forecast, train_ret.mean())
 
 
@@ -264,10 +261,10 @@ print("\nModel 2: Historical Mean")
 print(f"  IC: {mean_ic:.4f}, RMSE: {mean_rmse:.6f}")
 
 # %% [markdown]
-# ## 7. AR Models
+# ## 7. AR 模型
 
 # %%
-# Model 3: AR(1)
+# 模型 3：AR(1)
 print("\nModel 3: AR(1)")
 ar1 = ARIMA(train["returns"], order=(1, 0, 0))
 ar1_fit = ar1.fit()
@@ -280,7 +277,7 @@ results["AR(1)"] = {"ic": ar1_ic, "rmse": ar1_rmse, "predictions": ar1_pred.valu
 print(f"  AR(1) coef: {ar1_fit.params.get('ar.L1', ar1_fit.params.iloc[1]):.4f}")
 print(f"  IC: {ar1_ic:.4f}, RMSE: {ar1_rmse:.6f}")
 
-# Model 4: AR(5)
+# 模型 4：AR(5)
 print("\nModel 4: AR(5)")
 ar5 = ARIMA(train["returns"], order=(5, 0, 0))
 ar5_fit = ar5.fit()
@@ -293,9 +290,9 @@ results["AR(5)"] = {"ic": ar5_ic, "rmse": ar5_rmse, "predictions": ar5_pred.valu
 print(f"  IC: {ar5_ic:.4f}, RMSE: {ar5_rmse:.6f}")
 
 # %% [markdown]
-# ## 8. ARIMA Model Selection
+# ## 8. ARIMA 模型选择
 #
-# We search over a grid of (p, d, q) and select based on AIC/BIC.
+# 在 (p, d, q) 网格中搜索，并依据 AIC/BIC 选择模型。
 
 # %%
 print("\nModel Selection: Grid Search")
@@ -305,10 +302,10 @@ best_aic = np.inf
 best_order = None
 best_model = None
 
-# Grid search (limited for speed)
+# 网格搜索；为控制运行时间，限制搜索范围
 p_range = range(0, 4)
 q_range = range(0, 3)
-d = 0  # Returns are already stationary
+d = 0  # 收益率已经平稳
 
 model_results = []
 
@@ -334,7 +331,7 @@ if model_results:
     print(f"Best model: ARIMA{best_order} (AIC: {best_aic:.2f})")
 
 # %%
-# Forecast with best model
+# 使用最优模型进行预测
 if best_model:
     best_pred = best_model.forecast(steps=len(test))
     best_ic = pooled_ic(test["returns"].values, best_pred.values)
@@ -349,31 +346,31 @@ if best_model:
     print(f"  IC: {best_ic:.4f}, RMSE: {best_rmse:.6f}")
 
 # %% [markdown]
-# ## 9. Rolling Forecast (Walk-Forward)
+# ## 9. 滚动预测（滚动前推）
 #
-# For a more realistic evaluation, we use rolling 1-step-ahead forecasts.
+# 为提高评估的现实性，采用滚动单步预测。
 
 # %%
 print("\nRolling 1-Step-Ahead Forecast (Walk-Forward):")
 print("-" * 50)
 
-# Rolling forecast with AR(1)
+# 使用 AR(1) 进行滚动预测
 rolling_preds = []
 rolling_actuals = []
 
-# Initial training window
+# 初始训练窗口
 window_size = len(train)
 full_returns = df["returns"].values
 
-# Rolling forecast iterations
+# 滚动预测迭代次数
 n_rolling = len(test)
 
 for i in range(n_rolling):
-    # Fit on expanding window
+    # 在扩展窗口上拟合
     train_window = full_returns[: window_size + i]
 
-    # Quick AR(1) fit; statsmodels can fail on rank-deficient or non-stationary
-    # windows — fall back to zero forecast in that rare case.
+    # 快速拟合 AR(1)。statsmodels 在秩亏或非平稳窗口上可能失败；遇到这类少见情况时，
+    # 退回收益率为零的预测
     try:
         model = ARIMA(train_window, order=(1, 0, 0))
         fit = model.fit()
@@ -394,14 +391,14 @@ results["AR(1) Rolling"] = {"ic": rolling_ic, "rmse": rolling_rmse, "predictions
 print(f"AR(1) Rolling IC: {rolling_ic:.4f}, RMSE: {rolling_rmse:.6f}")
 
 # %% [markdown]
-# ## 10. Results Comparison
+# ## 10. 结果比较
 
 # %%
 summary_rows = [{"model": name, "ic": r["ic"], "rmse": r["rmse"]} for name, r in results.items()]
 summary_df = pd.DataFrame(summary_rows)
 display(summary_df)
 
-# Best model by IC (skip NaN entries — constant predictions yield undefined IC)
+# 按 IC 选择最佳模型；常数预测的 IC 未定义，因此跳过 NaN
 finite = summary_df[summary_df["ic"].notna()]
 if not finite.empty:
     best_row = finite.loc[finite["ic"].idxmax()]
@@ -410,10 +407,10 @@ if not finite.empty:
     )
 
 # %% [markdown]
-# ## 11. Visualization
+# ## 11. 可视化
 
 # %%
-# Plot comparison
+# 绘制比较结果
 models_to_plot = ["Naive (0)", "AR(1)", f"ARIMA{best_order}" if best_order else "AR(1)"]
 colors = {"Naive (0)": "gray", "AR(1)": "steelblue", f"ARIMA{best_order}": "coral"}
 
@@ -423,7 +420,7 @@ fig = make_subplots(
     subplot_titles=("Actual vs Predicted Returns (Sample)", "Prediction Distributions"),
 )
 
-# Sample of actual vs predicted
+# 实际值与预测值样本
 n_plot = min(100, len(test))
 dates = test.index[:n_plot]
 
@@ -452,7 +449,7 @@ for model_name in models_to_plot:
         )
 
 # %%
-# Histograms
+# 直方图
 fig.add_trace(
     go.Histogram(x=test["returns"].values, name="Actual", opacity=0.5, nbinsx=50),
     row=2,
@@ -468,32 +465,28 @@ fig.update_layout(height=500, title_text="ARIMA Baseline: Predictions vs Actual"
 fig.show()
 
 # %% [markdown]
-# **Reading the table.** AR(1) on this train/test split lands a small positive
-# IC (≈ +0.07), which is the most that any single-asset ARIMA model produces
-# here. The AIC-best ARIMA — `ARIMA(3, 0, 2)` — flips sign and lands a small
-# *negative* IC; AR(5) is also negative. This is a useful illustration of two
-# things at once: longer AR/MA orders overfit in-sample at the cost of OOS
-# rank correlation, and the AIC-best model is not the IC-best model. The
-# Naive (0) and Mean baselines have constant predictions, so their IC is
-# undefined (NaN) — they are RMSE benchmarks, not rank-correlation
-# benchmarks.
+# **表格解读。** 在本次训练集/测试集切分中，AR(1) 得到较小的正 IC（约 +0.07），
+# 是这里单资产 ARIMA 模型中的最高值。按 AIC 选择的最佳模型 `ARIMA(3, 0, 2)` 的
+# IC 则变为小幅负值，AR(5) 也为负。这说明两个问题：较高的 AR/MA 阶数可能在样本内
+# 过拟合，并损害样本外秩相关；AIC 最优模型也不等于 IC 最优模型。Naive (0) 与 Mean
+# 基准输出常数预测，因此 IC 未定义（NaN）。它们只能作为 RMSE 基准，不能作为秩相关
+# 基准。
 #
-# **Why ARIMA struggles with returns on this dataset**:
-# 1. **Low autocorrelation**: the ACF of daily SPY returns is statistically
-#    indistinguishable from zero at most lags, leaving little linear structure
-#    for an ARIMA mean model to exploit
-# 2. **Heteroskedasticity**: variance changes over time, so a constant-variance
-#    mean model is misspecified (GARCH addresses this in `08_garch_volatility`)
+# **ARIMA 难以预测本数据集收益率的原因**：
+# 1. **自相关较低**：SPY 日收益率在多数滞后阶上的 ACF 与零没有统计显著差异，
+#    可供 ARIMA 均值模型利用的线性结构很少
+# 2. **异方差性**：方差随时间变化，常方差均值模型存在设定偏误；
+#    `08_garch_volatility` 将使用 GARCH 处理这一问题
 #
-# **When ARIMA works**:
-# - Trending series (moving averages, cumulative metrics)
-# - Seasonal patterns (explicit or multiplicative)
-# - Non-financial time series (weather, sales, etc.)
+# **ARIMA 更适合以下序列**：
+# - 具有趋势的序列，例如移动均值、累积指标
+# - 具有显式或乘法季节模式的序列
+# - 天气、销量等非金融时间序列
 
 # %% [markdown]
-# ## 13. Multi-Symbol ARIMA Forecasting
+# ## 13. 多标的 ARIMA 预测
 #
-# Process all symbols in parallel and collect predictions for downstream chapters.
+# 处理全部标的，并汇总预测结果供后续章节使用。
 
 # %%
 print("\n" + "=" * 60)
@@ -502,10 +495,10 @@ print("=" * 60)
 
 
 def run_arima_for_symbol(symbol: str) -> tuple[pl.DataFrame | None, dict]:
-    """Run ARIMA forecasting for a single symbol.
+    """对单个标的运行 ARIMA 预测。
 
-    Returns (predictions DataFrame or None, summary dict) — summary is always
-    populated with the symbol and an `ic` (NaN if skipped).
+    返回预测 DataFrame 或 None，以及摘要字典。摘要始终包含标的代码和 `ic`；
+    若跳过该标的，则 `ic` 为 NaN。
     """
     summary = {"symbol": symbol, "n_predictions": 0, "ic": float("nan"), "status": "ok"}
 
@@ -549,7 +542,7 @@ def run_arima_for_symbol(symbol: str) -> tuple[pl.DataFrame | None, dict]:
     return pred_df, summary
 
 
-# Process all symbols
+# 处理全部标的
 all_predictions = []
 symbol_summaries = []
 print(f"Processing {len(SYMBOLS)} symbols...")
@@ -563,7 +556,7 @@ for symbol in SYMBOLS:
 ic_summary_df = pd.DataFrame(symbol_summaries)
 display(ic_summary_df.sort_values("ic", ascending=False, na_position="last"))
 
-# Combine predictions
+# 合并预测结果
 if all_predictions:
     multi_symbol_df = pl.concat(all_predictions)
     print(
@@ -576,13 +569,13 @@ else:
     print("No predictions generated")
 
 # %% [markdown]
-# ## 14. Save Predictions for Downstream Chapters
+# ## 14. 保存预测结果供后续章节使用
 #
-# Output standardized predictions file for cross-model comparison.
-# Schema: date, asset, y_true, y_pred, model_id, fold_id, horizon, dataset
+# 输出标准化预测文件，供跨模型比较。
+# Schema：date、asset、y_true、y_pred、model_id、fold_id、horizon、dataset
 
 # %%
-# Save ARIMA predictions
+# 保存 ARIMA 预测
 MODEL_DIR = get_case_study_dir("etfs") / "models" / "time_series"
 MODEL_DIR.mkdir(parents=True, exist_ok=True)
 

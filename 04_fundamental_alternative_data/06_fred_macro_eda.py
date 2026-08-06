@@ -14,34 +14,33 @@
 # ---
 
 # %% [markdown]
-# # Macro Data Loading: FRED Economic Series
+# # 宏观数据加载：FRED 经济时间序列
 #
-# **Chapter 4: Fundamental and Alternative Data**
-# **Docker image**: `ml4t`
-# **Section Reference**: Section 4.3 (Fundamentals Across the Asset-Class Spectrum)
+# **第 4 章：基本面数据与另类数据**
+# **Docker 镜像**：`ml4t`
+# **对应章节**：第 4.3 节（跨资产类别的基本面数据）
 #
-# ## Purpose
+# ## 本节目的
 #
-# This notebook provides first contact with macroeconomic time series from the Federal
-# Reserve Economic Data (FRED) database. Understanding mixed-frequency data handling
-# is critical for building point-in-time correct features.
+# 本 notebook 初步介绍如何使用 Federal Reserve Economic Data（FRED，美联储经济数据）
+# 数据库中的宏观经济时间序列。要构造时点正确的特征，必须理解混合频率数据的处理方法。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# After completing this notebook, you will be able to:
-# - Load FRED macro series from Parquet using Polars
-# - Understand mixed-frequency data (daily, weekly, monthly)
-# - Apply forward-fill for point-in-time correctness
-# - Use pre-computed derived series (yield curve slopes)
+# 完成本节后，你应当能够：
+# - 使用 Polars 从 Parquet 文件读取 FRED 宏观序列；
+# - 理解日频、周频和月频等混合频率数据；
+# - 使用 forward-fill（前向填充）保证时点正确性；
+# - 使用预先计算的派生序列，例如收益率曲线斜率。
 #
-# ## Cross-References
+# ## 前后衔接
 #
-# - **Upstream**: `macro/fred_macro.parquet` from DATA_DIR
-# - **Downstream**: `07_macro_data_alignment` (multi-frequency integration), Ch8 (regime features)
-# - **Related**: Section 4.3 discusses FRED, ALFRED vintages, and release timing
+# - **上游数据**：`DATA_DIR` 下的 `macro/fred_macro.parquet`；
+# - **后续内容**：`07_macro_data_alignment`（多频率对齐）、第 8 章（regime 特征）；
+# - **相关内容**：第 4.3 节讨论 FRED、ALFRED vintage 和发布时间。
 
 # %%
-"""Macro Data Loading: FRED Economic Series — load and explore macroeconomic time series from FRED."""
+"""宏观数据加载：读取并探索 FRED 宏观经济时间序列。"""
 
 import plotly.graph_objects as go
 import polars as pl
@@ -51,10 +50,10 @@ from data import load_macro, load_macro_metadata
 from utils.style import COLORS
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产环境默认值；Papermill 在 CI 中注入覆盖参数
 
 # %% [markdown]
-# ## 1. Load and Inspect
+# ## 1. 加载并检查数据
 
 # %%
 macro = load_macro()
@@ -64,7 +63,7 @@ print(f"Shape: {macro.shape}")
 print(f"Date range: {macro[date_col].min()} to {macro[date_col].max()}")
 
 # %%
-# Load metadata
+# 加载元数据
 meta = load_macro_metadata()
 category_col = "category" if "category" in meta.columns else "group"
 series_col = "series_id" if "series_id" in meta.columns else "series"
@@ -72,10 +71,10 @@ print(f"Series count: {len(meta)}")
 print(f"Metadata columns: {meta.columns}")
 
 # %% [markdown]
-# ## 2. Coverage by Category
+# ## 2. 按类别检查覆盖范围
 
 # %%
-# Group by category
+# 按类别分组
 categories = meta.group_by(category_col).agg(
     [
         pl.len().alias("series_count"),
@@ -89,18 +88,17 @@ for row in categories.iter_rows(named=True):
         print(f"  - {s}")
 
 # %% [markdown]
-# ## 3. Treasury Yields Visualization
+# ## 3. 美国国债收益率可视化
 #
-# Treasury yields are critical macro indicators. The 2-year and 10-year yields
-# are most commonly used for yield curve analysis.
+# 美国国债收益率是重要的宏观指标。2 年期与 10 年期国债收益率最常用于收益率曲线分析。
 
 # %%
-# Treasury yields - select available columns
+# 国债收益率：选取可用列
 yield_cols = ["dgs2", "dgs10"]
 yields = macro.select([date_col] + yield_cols).drop_nulls()
 yields = yields.sort(date_col)
 
-# Note: "Latest" refers to latest in this offline dataset, not current market
+# 注意：这里的“Latest”指离线数据集中的最新记录，不代表当前市场数据
 latest_10y = yields.item(-1, "dgs10")
 latest_date = yields.item(-1, date_col)
 
@@ -108,7 +106,7 @@ print(f"Observations: {len(yields):,}")
 print(f"Latest in dataset ({latest_date}): 10Y = {latest_10y:.2f}%")
 
 # %%
-# Visualize Treasury yields (last 5 years)
+# 展示近 5 年美国国债收益率
 yields_recent = yields.filter(pl.col(date_col) >= pl.lit("2020-01-01").str.to_date())
 yields_pd = yields_recent.to_pandas()
 
@@ -136,7 +134,7 @@ fig.add_trace(
 )
 
 # %%
-# Add rate hike annotations
+# 标注加息事件
 events = [
     ("2022-03-16", "Fed Hike Cycle Begins", 0.5),
     ("2023-07-26", "Peak Rate 5.25-5.50%", 5.5),
@@ -168,13 +166,12 @@ print("\nKey insight: When 2Y > 10Y, the yield curve is 'inverted', which has")
 print("historically preceded recessions by 6-18 months.")
 
 # %% [markdown]
-# ## 4. VIX Volatility Index
+# ## 4. VIX 波动率指数
 #
-# The VIX measures implied volatility from S&P 500 options. Spikes indicate
-# market fear and can be used for regime detection.
+# VIX 衡量 S&P 500 期权的隐含波动率。VIX 急升表示市场恐慌，可用于识别市场状态。
 
 # %%
-# VIX (volatility) - lowercase column names
+# VIX（波动率）：列名使用小写
 vix = macro.select([date_col, "vixcls"]).drop_nulls().sort(date_col)
 latest_vix = vix.item(-1, "vixcls")
 latest_vix_date = vix.item(-1, date_col)
@@ -185,7 +182,7 @@ print(f"Historical mean: {vix['vixcls'].mean():.1f}")
 print(f"Historical max: {vix['vixcls'].max():.1f} (crisis peak)")
 
 # %%
-# Visualize VIX with crisis annotations
+# 展示 VIX，并标注危机事件
 vix_recent = vix.filter(pl.col(date_col) >= pl.lit("2020-01-01").str.to_date())
 vix_pd = vix_recent.to_pandas()
 
@@ -203,7 +200,7 @@ fig.add_trace(
     )
 )
 
-# Regime thresholds
+# Regime 阈值
 fig.add_hline(
     y=20,
     line_dash="dash",
@@ -220,7 +217,7 @@ fig.add_hline(
 )
 
 # %%
-# Crisis events
+# 危机事件
 crisis_events = [
     ("2020-03-16", "COVID Crash", 82),
     ("2022-01-24", "Fed Taper Tantrum", 38),
@@ -256,10 +253,10 @@ print("  VIX 20-30: Elevated")
 print("  VIX > 30: High volatility (risk-off)")
 
 # %% [markdown]
-# ## 5. Yield Curve Spread and Inversions
+# ## 5. 收益率曲线利差与倒挂
 #
-# The 10Y-2Y spread is a key recession indicator. Inversions (spread < 0) have
-# preceded every US recession since 1970.
+# 10Y-2Y 利差是一项重要的衰退指标。自 1970 年以来，每次美国经济衰退前都曾出现
+# 收益率曲线倒挂，即利差小于 0。
 
 # %%
 slope = macro.select([date_col, "t10y2y"]).drop_nulls()
@@ -272,17 +269,17 @@ print(
 )
 
 # %%
-# Yield curve spread visualization
+# 展示收益率曲线利差
 slope_recent = slope.filter(pl.col(date_col) >= pl.lit("2020-01-01").str.to_date())
 slope_pd = slope_recent.to_pandas()
 
-# Create color array for positive/negative
+# 根据利差正负生成颜色数组
 colors = [COLORS["slate"] if v >= 0 else COLORS["amber"] for v in slope_pd["t10y2y"]]
 
 # %%
 fig = go.Figure()
 
-# Main spread line
+# 利差主线
 fig.add_trace(
     go.Scatter(
         x=slope_pd[date_col],
@@ -293,7 +290,7 @@ fig.add_trace(
     )
 )
 
-# Shade inversion periods
+# 为曲线倒挂区间添加阴影
 inverted = slope_pd[slope_pd["t10y2y"] < 0]
 if len(inverted) > 0:
     fig.add_trace(
@@ -308,7 +305,7 @@ if len(inverted) > 0:
         )
     )
 
-# Zero line (inversion threshold)
+# 零线（倒挂阈值）
 fig.add_hline(
     y=0,
     line_dash="solid",
@@ -336,14 +333,14 @@ print(f"  Deepest inversion: {slope_pd['t10y2y'].min():.2f}%")
 print(f"  Most recent value: {slope_pd['t10y2y'].iloc[-1]:.2f}%")
 
 # %% [markdown]
-# ## 6. Mixed Frequency Handling
+# ## 6. 混合频率处理
 #
-# Economic data releases at different frequencies:
-# - **Daily**: Treasury yields, VIX
-# - **Weekly**: Initial claims (ICSA)
-# - **Monthly**: Unemployment rate (UNRATE), CPI
+# 宏观数据按不同频率发布：
+# - **日频**：美国国债收益率、VIX；
+# - **周频**：首次申请失业救济人数（ICSA）；
+# - **月频**：失业率（UNRATE）、CPI。
 #
-# **Forward-fill** is the correct point-in-time approach (no future leakage).
+# **Forward-fill** 是正确的 point-in-time 处理方法，不会泄露未来信息。
 
 # %%
 for series in ["dgs10", "unrate", "icsa"]:
@@ -363,14 +360,13 @@ macro_filled = macro.with_columns(
 )
 
 # %% [markdown]
-# ## 7. Multi-Series Dashboard
+# ## 7. 多序列面板
 #
-# A combined view of key macro indicators helps identify regime changes.
+# 综合查看关键宏观指标有助于识别市场状态变化。
 
 # %%
-# Build the three-panel macro dashboard in a SINGLE cell so the inline
-# backend does not capture progressive-render intermediates with only the
-# first panel populated (feedback_split_cell_figure_bug).
+# 在同一个单元格中构建三联宏观面板，避免 inline 后端捕获渐进渲染的中间状态，
+# 导致只有第一个子图含有数据（feedback_split_cell_figure_bug）。
 fig = make_subplots(
     rows=3,
     cols=1,
@@ -383,11 +379,11 @@ fig = make_subplots(
     vertical_spacing=0.08,
 )
 
-# Filter to recent data
+# 筛选近期数据
 start_date = "2020-01-01"
 recent = macro.filter(pl.col(date_col) >= pl.lit(start_date).str.to_date()).to_pandas()
 
-# Panel 1: Yields
+# 面板 1：国债收益率
 fig.add_trace(
     go.Scatter(
         x=recent[date_col],
@@ -411,7 +407,7 @@ fig.add_trace(
     col=1,
 )
 
-# Panel 2: Spread
+# 面板 2：期限利差
 fig.add_trace(
     go.Scatter(
         x=recent[date_col],
@@ -427,7 +423,7 @@ fig.add_trace(
 )
 fig.add_hline(y=0, line_dash="dash", line_color="red", row=2, col=1)
 
-# Panel 3: VIX
+# 面板 3：VIX
 fig.add_trace(
     go.Scatter(
         x=recent[date_col],
@@ -463,38 +459,36 @@ print("  - VIX spikes often coincide with curve moves")
 print("  - Use together for regime detection in Chapter 8")
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 核心要点
 #
-# 1. **Mixed frequencies**: Economic data releases daily, weekly, or monthly
-# 2. **Forward-fill for PIT**: Prevents lookahead bias in feature construction
-# 3. **Pre-computed spreads**: Yield curve slopes ready for regime detection
-# 4. **21 series**: Treasury, credit, volatility, labor market indicators
+# 1. **混合频率**：经济数据可能按日、周或月发布；
+# 2. **通过 forward-fill 保证 PIT**：在特征构造中避免前视偏差；
+# 3. **预先计算的利差**：收益率曲线斜率可直接用于 regime 检测；
+# 4. **21 个序列**：覆盖国债、信用、波动率和劳动力市场指标。
 #
-# ### Next Steps
+# ### 下一步
 #
-# - **07_macro_data_alignment**: Multi-frequency integration, point-in-time queries
-# - **Ch8**: Building macro regime features
-# - **Ch12**: Macro factor models and regime detection
+# - **07_macro_data_alignment**：多频率整合与 PIT 查询；
+# - **第 8 章**：构建宏观 regime 特征；
+# - **第 12 章**：宏观因子模型与 regime 检测。
 
 # %% [markdown]
-# ## Optional: Live FRED Updates
+# ## 可选：更新 FRED 数据
 #
-# For production workflows with live FRED API updates, the `ml4t-data` library
-# provides a `MacroDataManager` (Treasury curves, credit spreads, incremental
-# updates) and a `FREDProvider` for custom series. Both require a free FRED
-# API key from
-# [fred.stlouisfed.org](https://fred.stlouisfed.org/docs/api/api_key.html);
-# the parquet files above are sufficient for the rest of this book.
+# 如需通过 FRED API 更新数据，`ml4t-data` 提供 `MacroDataManager`（国债曲线、信用利差、
+# 增量更新）和用于自定义序列的 `FREDProvider`。二者都需要在
+# [fred.stlouisfed.org](https://fred.stlouisfed.org/docs/api/api_key.html) 申请免费的
+# FRED API key。本书其余内容使用上面的 Parquet 文件即可。
 #
 # ```python
 # from ml4t.data.macro import MacroDataManager
 # from ml4t.data.providers.fred import FREDProvider
 #
 # mgr = MacroDataManager()
-# mgr.download_treasury_yields()       # Treasury curve
-# mgr.download_credit_spreads()        # IG/HY spreads
-# mgr.update()                         # Incremental refresh
+# mgr.download_treasury_yields()       # 国债收益率曲线
+# mgr.download_credit_spreads()        # IG/HY 信用利差
+# mgr.update()                         # 增量刷新
 #
 # provider = FREDProvider()
-# provider.fetch_ohlcv("UMCSENT", start="2020-01-01")  # Consumer sentiment
+# provider.fetch_ohlcv("UMCSENT", start="2020-01-01")  # 消费者信心指数
 # ```

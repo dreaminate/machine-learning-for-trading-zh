@@ -1,18 +1,16 @@
-"""Drift-detector tests for the setup.yaml-driven Ch16-19 sweep loader.
+"""检测第 16 至 19 章基于 ``setup.yaml`` 的扫描加载器是否发生契约漂移。
 
-Pins the contract between ``case_studies/{cs}/config/setup.yaml::backtest.sweep``
-and the helpers in ``case_studies.utils.sweep_config``:
+本文件固定 ``case_studies/{cs}/config/setup.yaml::backtest.sweep`` 与
+``case_studies.utils.sweep_config`` 辅助函数之间的契约：
 
-1. **Loader shape** — ``load_sweep`` and the ``*_for`` / ``get_*`` helpers
-   return the expected types and values for migrated case studies.
-2. **Registry reconciliation** — the declared sweep covers the rank-1
-   ``(method, top_k)`` for every label in ``labels.{primary, variants}``.
-3. **Quarantine policy** — V3/V4 deprecated classes (``score_weighted_top_k``
-   on the signal stage, ``cross_sectional_percentile``) must not appear in
-   the declared sweep.
+1. **加载器结构**：``load_sweep`` 及 ``*_for``、``get_*`` 辅助函数应为已迁移
+   案例返回预期的类型和值。
+2. **Registry 对账**：声明的扫描空间应覆盖 ``labels.{primary, variants}`` 中
+   每个标签排名第一的 ``(method, top_k)``。
+3. **隔离策略**：V3/V4 已废弃类别（信号阶段的 ``score_weighted_top_k`` 与
+   ``cross_sectional_percentile``）不得出现在声明的扫描空间中。
 
-All 9 case studies have shipped ``backtest.sweep``; ``MIGRATED_CASES`` is
-now the full set.
+9 个案例均已提供 ``backtest.sweep``，因此 ``MIGRATED_CASES`` 现在包含全部案例。
 """
 
 from __future__ import annotations
@@ -34,7 +32,7 @@ from case_studies.utils.sweep_config import (
 )
 from utils import CASE_STUDIES_DIR
 
-# All case studies ship a ``backtest.sweep`` block in setup.yaml.
+# 所有案例的 setup.yaml 均包含 ``backtest.sweep`` 配置块。
 MIGRATED_CASES: tuple[str, ...] = (
     "us_firm_characteristics",
     "etfs",
@@ -47,22 +45,21 @@ MIGRATED_CASES: tuple[str, ...] = (
     "sp500_options",
 )
 
-# Signal-stage methods that must never appear in a declared sweep. These
-# correspond to the V3/V4 quarantine list: ``score_weighted_top_k`` is an
-# allocator (Ch17), not a signal scheme; ``cross_sectional_percentile``
-# was retired during V3 cleanup.
+# 以下信号阶段方法不得出现在声明的扫描空间中。它们对应 V3/V4 隔离清单：
+# ``score_weighted_top_k`` 是第 17 章的分配器，不是信号方案；
+# ``cross_sectional_percentile`` 已在 V3 清理时停用。
 QUARANTINED_SIGNAL_METHODS: frozenset[str] = frozenset(
     {"score_weighted_top_k", "cross_sectional_percentile"}
 )
 
 
 # ---------------------------------------------------------------------------
-# Loader contract — us_firm_characteristics (the first migrated case study)
+# 加载器契约：us_firm_characteristics（首个完成迁移的案例）
 # ---------------------------------------------------------------------------
 
 
 class TestUsFirmLoader:
-    """Pin the loader output for us_firm_characteristics."""
+    """固定 us_firm_characteristics 的加载器输出。"""
 
     CS = "us_firm_characteristics"
 
@@ -82,7 +79,7 @@ class TestUsFirmLoader:
     @pytest.mark.parametrize("label", ["fwd_ret_1m", "fwd_ret_1m_win", "fwd_class_1m"])
     def test_entry_schemes_per_label(self, label):
         schemes = get_entry_schemes_for(self.CS, label, n_assets=2500, long_short=True)
-        # Exactly the four equal_weight_top_k schemes declared in setup.yaml.
+        # 必须与 setup.yaml 声明的四个 equal_weight_top_k 方案完全一致。
         assert [s["method"] for s in schemes] == ["equal_weight_top_k"] * 4
         assert [s["top_k"] for s in schemes] == [5, 10, 20, 50]
         assert all(s["long_short"] is True for s in schemes)
@@ -90,46 +87,43 @@ class TestUsFirmLoader:
     def test_allocators_strip_name(self):
         allocators = get_allocators(self.CS)
         methods = [a["method"] for a in allocators]
-        # us_firm is a returns-only firm-characteristics panel with no per-symbol
-        # price series, so the moment-based allocators (inverse_vol, risk_parity,
-        # hrp, mvo_ledoit_wolf) are intentionally excluded — only the
-        # lookback-free allocators are declared (see setup.yaml allocators block).
+        # us_firm 是仅含收益率的公司特征面板，不提供逐标的价格序列，因此有意排除
+        # 基于矩估计的分配器（inverse_vol、risk_parity、hrp、mvo_ledoit_wolf），
+        # 只声明无需回看窗口的分配器（参见 setup.yaml 的 allocators 配置块）。
         assert methods == [
             "equal_weight",
             "score_weighted",
             "conformal_weighted",
         ]
-        # No allocator dict should carry the human-readable ``name`` key —
-        # the spec hash is computed from the shape that the dispatcher sees.
+        # 分配器字典不应包含供人阅读的 ``name`` 键；spec hash 必须基于调度器实际
+        # 接收的数据结构计算。
         assert all("name" not in a for a in allocators)
 
     def test_cost_grid_bps(self):
         assert get_cost_grid_bps(self.CS) == [0, 1, 2, 3, 5, 7, 10, 15, 20, 30, 50]
 
     def test_risk_control_counts(self):
-        # Position grid: stop_loss (4) + trailing_stop (7) + time_exit (3) = 14
+        # 持仓级网格：stop_loss (4) + trailing_stop (7) + time_exit (3) = 14
         assert len(get_position_risk_controls(self.CS)) == 14
-        # Portfolio-level overlays were removed from all setup.yaml (2026-05-17);
-        # only position-level controls are retained.
+        # 组合级 overlay 已于 2026-05-17 从所有 setup.yaml 中移除；目前只保留
+        # 持仓级风控。
         assert len(get_portfolio_risk_controls(self.CS)) == 0
 
 
 # ---------------------------------------------------------------------------
-# Quarantine policy — V3/V4 retired classes must not appear in any declared
-# sweep
+# 隔离策略：任何声明的扫描空间都不得包含 V3/V4 已停用类别
 # ---------------------------------------------------------------------------
 
 
 class TestQuarantinePolicy:
-    """Declared sweep must not include V3/V4 retired selection classes."""
+    """声明的扫描空间不得包含 V3/V4 已停用的选样类别。"""
 
     @pytest.mark.parametrize("case_study", MIGRATED_CASES)
     def test_no_score_weighted_top_k_in_signal_sweep(self, case_study):
         sweep = load_sweep(case_study)
-        # ``score_weighted_top_k`` should never appear as a top_k_grid /
-        # percentile_grid / quantile_grid axis — it belongs in
-        # ``allocators`` only.
-        # The synthesized entry schemes are the SUT.
+        # ``score_weighted_top_k`` 不应作为 top_k_grid、percentile_grid 或
+        # quantile_grid 的扫描轴；它只能出现在 ``allocators`` 中。
+        # 被测对象是合成后的入场方案。
         for label in (
             (sweep.get("top_k_grid") or {}).keys()
             | (sweep.get("percentile_grid") or {}).keys()
@@ -144,7 +138,7 @@ class TestQuarantinePolicy:
 
 
 # ---------------------------------------------------------------------------
-# Registry reconciliation — declared sweep covers rank-1 per (CS, label)
+# Registry 对账：声明的扫描空间覆盖每个 (案例, 标签) 的第一名
 # ---------------------------------------------------------------------------
 
 
@@ -161,14 +155,13 @@ def _labels_for(case_study: str) -> list[str]:
 
 
 class TestRegistryReconciliation:
-    """For every label in setup.yaml::labels.{primary,variants}, the rank-1
-    signal-stage row in ``backtest_runs`` must use a ``(method, top_k)`` that
-    is in the declared sweep.
+    """对 ``setup.yaml::labels.{primary,variants}`` 中的每个标签，
+    ``backtest_runs`` 信号阶段排名第一的记录所用 ``(method, top_k)`` 必须属于
+    已声明的扫描空间。
 
-    Skips a case study if its registry has no signal-stage rows (e.g.,
-    immediately after a registry cleanup), since there is nothing to
-    reconcile against yet. As each case study completes its Ch16-19 wrap-up,
-    its registry rank-1 should reappear and this test should pass.
+    如果某案例的 registry 尚无信号阶段记录（例如刚完成 registry 清理），则跳过；
+    此时没有可供对账的结果。各案例完成第 16 至 19 章收尾后，排名第一的记录应重新
+    出现，本测试也应随之通过。
     """
 
     @pytest.mark.parametrize("case_study", MIGRATED_CASES)
@@ -213,10 +206,9 @@ class TestRegistryReconciliation:
                         f"not in declared top_k_grid={declared_ks}"
                     )
                 elif method == "slot_persistent_signal_exit":
-                    # Slot-mechanism signal (nasdaq100 v4 microstructure sweep).
-                    # Slots ARE the allocation, so the swept parameter is
-                    # ``max_slots`` (declared under the ``signal_nasdaq100``
-                    # block), not top_k / n_quantiles.
+                    # slot 机制信号（nasdaq100 v4 微观结构扫描）。slot 本身就是配置
+                    # 结果，因此扫描参数为 ``max_slots``（声明在 ``signal_nasdaq100``
+                    # 配置块下），而不是 top_k 或 n_quantiles。
                     declared_slots = list(
                         (sweep.get("signal_nasdaq100") or {}).get("max_slots", [])
                     )
@@ -231,11 +223,9 @@ class TestRegistryReconciliation:
                         f"{n_quantiles} not in declared quantile_grid={declared_qs}"
                     )
                 elif method in QUARANTINED_SIGNAL_METHODS:
-                    # The registry still has V3/V4 debris — Ch16-19 sweep
-                    # cleanup hasn't run yet for this (case_study, label).
-                    # Skip rather than fail; once cleanup runs, the rank-1
-                    # method will be canonical and the assertion above takes
-                    # over.
+                    # registry 中仍有 V3/V4 遗留记录，说明该 (case_study, label)
+                    # 尚未执行第 16 至 19 章的扫描清理。此处跳过而不判定失败；清理后，
+                    # 第一名方法会恢复为规范取值，并由上方断言接管检查。
                     pytest.skip(
                         f"{case_study}/{label}: rank-1 is {method!r} (V3/V4 "
                         f"quarantine class). Registry cleanup pending; "

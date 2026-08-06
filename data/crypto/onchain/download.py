@@ -1,38 +1,35 @@
 #!/usr/bin/env python3
-"""Download on-chain DeFi metrics from DefiLlama and CoinGecko.
+"""从 DefiLlama 和 CoinGecko 下载 DeFi 链上指标。
 
-Two public, no-key endpoints power the Chapter 4 on-chain / DeFi TVL
-notebooks:
+第 4 章的链上分析与 DeFi TVL notebook 使用两个无需 API key 的公开接口：
 
-  - DefiLlama historicalChainTvl        (total + per-chain TVL)
-  - CoinGecko /coins/{id}/market_chart  (daily OHLCV-lite, 365-day
-                                         free-tier window)
+  - DefiLlama historicalChainTvl        总 TVL 与分链 TVL
+  - CoinGecko /coins/{id}/market_chart  日频简化 OHLCV，免费版最多回溯 365 天
 
-The downloader normalizes both feeds to single-frequency parquet files
-so notebooks can consume them via `load_defillama_chain_tvl()` and
-`load_coingecko_ohlcv()` without per-NB HTTP code.
+脚本将两个数据源统一整理为单一频率的 parquet 文件。notebook 可直接调用
+`load_defillama_chain_tvl()` 和 `load_coingecko_ohlcv()`，无需各自编写 HTTP 请求。
 
-Output layout under `$ML4T_DATA_PATH/crypto/onchain/`:
+`$ML4T_DATA_PATH/crypto/onchain/` 下的输出结构如下：
 
-    defillama_tvl_total.parquet       total DeFi TVL (all chains)
-    defillama_tvl_<chain>.parquet     per-chain TVL (Ethereum, Solana, …)
-    coingecko_<coin>.parquet          daily prices/volume, one coin
+    defillama_tvl_total.parquet       全链 DeFi 总 TVL
+    defillama_tvl_<chain>.parquet     单条链的 TVL，例如 Ethereum、Solana
+    coingecko_<coin>.parquet          单个币种的日度价格与成交量
 
-Usage:
-    # Default: total + 4 major chains + ETH prices
+用法：
+    # 默认：总 TVL、4 条主要公链的 TVL 与 ETH 价格
     python data/crypto/onchain/download.py
 
-    # Only TVL (both total and chains), skip prices
+    # 仅下载总 TVL 与分链 TVL，不下载价格
     python data/crypto/onchain/download.py --dataset defillama
 
-    # Just ETH prices, 365-day free-tier window
+    # 仅下载 ETH 价格，免费版回溯窗口为 365 天
     python data/crypto/onchain/download.py --dataset coingecko
 
-    # Custom chain set
+    # 自定义公链列表
     python data/crypto/onchain/download.py --chains Ethereum,Solana,Arbitrum
 
-Rate limits: DefiLlama is generous (no documented cap); CoinGecko free
-tier is 10-50 req/min, so we sleep between coins.
+限流说明：DefiLlama 未公开明确的请求上限；CoinGecko 免费版为每分钟 10-50 次请求，
+因此脚本会在不同币种之间等待一段时间。
 """
 
 from __future__ import annotations
@@ -51,10 +48,10 @@ DEFILLAMA_CHAIN_URL = "https://api.llama.fi/v2/historicalChainTvl/{chain}"
 COINGECKO_MARKET_URL = "https://api.coingecko.com/api/v3/coins/{coin}/market_chart"
 
 DEFAULT_CHAINS = ["Ethereum", "Solana", "BSC", "Arbitrum"]
-DEFAULT_COINS = ["ethereum"]  # CoinGecko ids (lowercase)
+DEFAULT_COINS = ["ethereum"]  # CoinGecko id，使用小写
 
 REQUEST_TIMEOUT = 60
-COINGECKO_SLEEP = 2.0  # seconds between coins — respects free-tier limits
+COINGECKO_SLEEP = 2.0  # 不同币种请求之间的等待秒数，用于遵守免费版限流
 
 
 def _fetch_defillama_total() -> pl.DataFrame:
@@ -90,8 +87,8 @@ def _fetch_defillama_chain(chain: str) -> pl.DataFrame:
 
 
 def _fetch_coingecko_ohlcv(coin: str, days: int) -> pl.DataFrame:
-    # CoinGecko returns [[ts_ms, value], ...] arrays for prices and
-    # total_volumes. Daily interval only on free tier.
+    # CoinGecko 的 prices 与 total_volumes 均返回 [[ts_ms, value], ...] 数组；
+    # 免费版仅支持日频。
     params = {"vs_currency": "usd", "days": str(days), "interval": "daily"}
     resp = requests.get(
         COINGECKO_MARKET_URL.format(coin=coin), params=params, timeout=REQUEST_TIMEOUT

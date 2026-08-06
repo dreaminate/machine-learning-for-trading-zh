@@ -1,20 +1,20 @@
-"""Generate synthetic test data for currently-skipped notebooks.
+"""为当前跳过的 notebook 生成合成测试数据。
 
-Run once to enrich the test-data repo with minimal synthetic datasets
-that allow the remaining skipped notebooks to execute their code paths.
+运行一次即可向测试数据仓库补充最小合成数据集，使其余被跳过的 notebook 能执行
+相应代码路径。
 
-Usage:
+用法：
     uv run python tests/generate_skip_data.py --output ~/ml4t/test-data
 
-This generates data for:
-1. FNSPID news dataset (Ch10/07, Ch10/08)
-2. SEC 10-Q MD&A text (Ch10/09)
-3. ADV columns for Kyle lambda (Ch18/03)
-4. Engine divergence predictions (Ch16/07)
-5. Signal quality synthesis data (Ch20/02)
-6. MLOps drift detection features (Ch26/02)
-7. MLOps safe model rollout (Ch26/03)
-8. MLOps MLflow registry (Ch26/06)
+生成内容包括：
+1. FNSPID 新闻数据集（第 10 章 07、08）；
+2. SEC 10-Q MD&A 文本（第 10 章 09）；
+3. Kyle lambda 所需 ADV 列（第 18 章 03）；
+4. 引擎差异预测（第 16 章 07）；
+5. 信号质量综合分析数据（第 20 章 02）；
+6. MLOps 漂移检测特征（第 26 章 02）；
+7. MLOps 安全模型发布数据（第 26 章 03）；
+8. MLOps MLflow registry（第 26 章 06）。
 """
 
 import argparse
@@ -33,7 +33,7 @@ SYMBOLS_EQ = ["AAPL", "MSFT", "GOOGL", "AMZN", "NVDA", "META", "TSLA", "JPM", "V
 
 
 def generate_fnspid_news(data_dir: Path):
-    """Generate synthetic FNSPID financial news data."""
+    """生成合成 FNSPID 财经新闻数据。"""
     out = data_dir / "alternative" / "news" / "fnspid"
     out.mkdir(parents=True, exist_ok=True)
 
@@ -53,7 +53,7 @@ def generate_fnspid_news(data_dir: Path):
     rows = []
     dates = pl.date_range(date(2022, 1, 3), date(2024, 12, 31), "1d", eager=True)
     for d in dates:
-        # 2-5 news items per day
+        # 每日生成 2 至 5 条新闻
         n_items = np.random.randint(2, 6)
         for _ in range(n_items):
             sym = np.random.choice(SYMBOLS_EQ)
@@ -73,7 +73,7 @@ def generate_fnspid_news(data_dir: Path):
 
 
 def generate_sec_10q_mda(data_dir: Path):
-    """Generate synthetic SEC 10-Q MD&A text data."""
+    """生成合成 SEC 10-Q MD&A 文本数据。"""
     out = data_dir / "alternative" / "text"
     out.mkdir(parents=True, exist_ok=True)
 
@@ -116,10 +116,10 @@ def generate_sec_10q_mda(data_dir: Path):
 
 
 def enrich_adv_columns(data_dir: Path):
-    """Add adv_21d (21-day average daily volume) to datasets that need it.
+    """为需要该字段的数据集添加 ``adv_21d``（21 日平均成交量）。
 
-    The Kyle lambda market impact calibration notebook (Ch18/03) reads
-    adv_21d from equity price data. The test data doesn't have this computed.
+    Kyle lambda 市场冲击校准 notebook（第 18 章 03）从股票价格数据读取
+    ``adv_21d``，而原测试数据尚未计算该字段。
     """
     datasets = [
         ("etfs", "etf_universe.parquet"),
@@ -138,7 +138,7 @@ def enrich_adv_columns(data_dir: Path):
             print(f"  ADV: SKIP {path} (no volume column)")
             continue
 
-        # Compute rolling 21-day average volume per symbol
+        # 按标的计算 21 日滚动平均成交量
         sort_cols = ["symbol", "timestamp"] if "symbol" in df.columns else ["timestamp"]
         group_col = "symbol" if "symbol" in df.columns else None
 
@@ -159,7 +159,7 @@ def enrich_adv_columns(data_dir: Path):
 
 
 def generate_engine_divergence_predictions(intermediates_dir: Path):
-    """Generate predictions with model column for Ch16/07 engine divergence."""
+    """为第 16 章 07 的引擎差异分析生成带 ``model`` 列的预测。"""
     out = intermediates_dir / "ch16_signal_method_comparison"
     out.mkdir(parents=True, exist_ok=True)
 
@@ -182,8 +182,8 @@ def generate_engine_divergence_predictions(intermediates_dir: Path):
 
 
 def generate_signal_quality_data(intermediates_dir: Path):
-    """Generate synthesis data for Ch20/02 signal quality notebook."""
-    # The notebook reads from Ch20/01 aggregate_synthesis outputs
+    """为第 20 章 02 的信号质量 notebook 生成综合分析数据。"""
+    # 该 notebook 读取第 20 章 01 的 aggregate_synthesis 输出
     out = intermediates_dir / "ch20_synthesis"
     out.mkdir(parents=True, exist_ok=True)
 
@@ -200,7 +200,7 @@ def generate_signal_quality_data(intermediates_dir: Path):
     ]
     models = ["linear/ridge", "gbm/leaves_15", "deep_learning/lstm", "tabular_dl/tabm_l"]
 
-    # IC comparison data
+    # IC 对比数据
     ic_rows = []
     for cs in case_studies:
         for model in models:
@@ -217,7 +217,7 @@ def generate_signal_quality_data(intermediates_dir: Path):
     ic_df = pl.DataFrame(ic_rows)
     ic_df.write_parquet(out / "ic_comparison.parquet")
 
-    # Synthesis JSON
+    # 综合分析 JSON
     synthesis = {
         "case_studies": {
             cs: {
@@ -238,10 +238,10 @@ def generate_signal_quality_data(intermediates_dir: Path):
 
 
 def generate_mlops_data(intermediates_dir: Path, data_dir: Path):
-    """Generate data for Ch26 MLOps notebooks (02, 03, 06)."""
-    # Ch26/02 needs ETFs features with adv_21d — handled by enrich_adv_columns
+    """为第 26 章 MLOps notebook（02、03、06）生成数据。"""
+    # 第 26 章 02 需要带 adv_21d 的 ETF 特征，由 enrich_adv_columns 处理
 
-    # Ch26/03 needs a linear/lasso validation run in registry
+    # 第 26 章 03 需要 registry 中存在一次 linear/lasso 验证运行
     out = intermediates_dir / "us_equities_panel" / "run_log"
     out.mkdir(parents=True, exist_ok=True)
 
@@ -283,7 +283,7 @@ def generate_mlops_data(intermediates_dir: Path, data_dir: Path):
         )
     """)
 
-    # Insert a few synthetic runs
+    # 写入少量合成运行记录
     for i, (source, ic) in enumerate(
         [
             ("linear/ridge_a1.0", 0.025),
@@ -331,7 +331,7 @@ def generate_mlops_data(intermediates_dir: Path, data_dir: Path):
     db.close()
     print(f"  MLOps registry: 3 runs -> {db_path}")
 
-    # Generate stub predictions for the registry entries
+    # 为 registry 记录生成占位预测文件
     preds_dir = out.parent / "predictions"
     preds_dir.mkdir(parents=True, exist_ok=True)
     dates = pl.date_range(date(2023, 1, 2), date(2023, 12, 29), "1d", eager=True)

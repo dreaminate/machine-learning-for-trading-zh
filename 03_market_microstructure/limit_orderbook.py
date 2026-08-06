@@ -1,16 +1,14 @@
-"""
-Limit Order Book Utilities
+"""限价订单簿（LOB）辅助函数。
 
-Shared functions for LOB reconstruction from ITCH messages.
-Used by:
-- 03_market_microstructure/02_itch_lob_reconstruction.py (LOB snapshots)
-- 03_market_microstructure/14_itch_bar_sampling.py (Lee-Ready trade classification)
+本模块提供从 ITCH 消息重建 LOB 的共享函数，主要由以下 Notebook 使用：
+- ``02_itch_lob_reconstruction.py``：LOB snapshot；
+- ``14_itch_bar_sampling.py``：Lee–Ready 成交方向分类。
 
-Key insight: Orders can be created by Replace (U) messages through chains:
-A → U → U → U. Messages reference orders by order_reference_number,
-which may have been created by any prior Add (A/F) or Replace (U) message.
+替换（Replace，U）消息会形成 A→U→U 的订单引用链。后续消息通过
+``order_reference_number`` 指向此前由新增（Add，A/F）或替换（Replace，U）创建的订单，
+因此重建时必须维护当前订单状态，不能只回查原始新增消息。
 
-Includes Numba-accelerated version for production use with OFI computation.
+模块还提供带 OFI 计算的 Numba 加速版本，可用于生产环境。
 """
 
 from collections import Counter
@@ -26,20 +24,20 @@ from tqdm.auto import tqdm
 
 
 def get_stock_locate_mapping(itch_dir: Path) -> dict[str, int]:
-    """Load stock → stock_locate mapping from R (Stock Directory) messages.
+    """从 R（Stock Directory）消息加载 ``stock -> stock_locate`` 映射。
 
-    The R message provides the official mapping between stock symbols and
-    their numeric stock_locate identifiers used in all other ITCH messages.
+    R 消息给出股票代码与 ``stock_locate`` 数字标识的对应关系，其他 ITCH 消息通过该标识
+    关联股票。
 
     Parameters
     ----------
     itch_dir : Path
-        Directory containing parsed ITCH message subdirectories (A/, D/, R/, etc.)
+        已解析 ITCH 消息子目录（A/、D/、R/ 等）的根目录。
 
     Returns
     -------
     dict[str, int]
-        Mapping from stock symbol to stock_locate ID
+        股票代码到 ``stock_locate`` ID 的映射。
     """
     r_dir = itch_dir / "R"
     if not r_dir.exists():
@@ -55,60 +53,60 @@ def load_itch_messages(
     stock_locate: int = None,
     max_messages: int = None,
 ) -> pl.DataFrame | None:
-    """Load parsed ITCH messages from parquet.
+    """从 Parquet 加载一种已解析的 ITCH 消息。
 
     Parameters
     ----------
     itch_dir : Path
-        Directory containing parsed ITCH message subdirectories
+        已解析 ITCH 消息子目录的根目录。
     msg_type : str
-        ITCH message type (A, D, E, X, P, R, etc.)
+        ITCH 消息类型，例如 A、D、E、X、P 或 R。
     symbol : str, optional
-        Filter to specific stock symbol (for messages with 'stock' column: A, F, P, R)
+        对含 ``stock`` 字段的 A、F、P、R 消息按股票代码筛选。
     stock_locate : int, optional
-        Filter by stock_locate ID (for messages without 'stock' column: D, X, E, U)
+        对不含 ``stock`` 字段的 D、X、E、U 消息按 ``stock_locate`` 筛选。
     max_messages : int, optional
-        Maximum messages to return (applied AFTER filtering)
+        最多返回的消息数，在筛选后应用。
 
     Returns
     -------
     pl.DataFrame or None
-        Parsed messages with converted price, or None if no data
+        已解析并转换价格的消息；目录不存在时返回 ``None``。
 
     Notes
     -----
-    ITCH message types have different columns:
-    - A, F (Add): Have 'stock' column
-    - D, X, E, U (Modify): Only have 'stock_locate' - need stock_locate ID to filter
-    - P (Trade): Has 'stock' column
-    - R (Stock Directory): Maps stock_locate → stock symbol
+    各消息类型的字段不同：
+    - A、F（Add）含 ``stock``；
+    - D、X、E、U（修改订单）只有 ``stock_locate``；
+    - P（Trade）含 ``stock``；
+    - R（Stock Directory）定义 ``stock_locate -> stock`` 映射。
     """
     msg_dir = itch_dir / msg_type
     if not msg_dir.exists():
         return None
 
-    # Use lazy scan with predicate pushdown for memory efficiency
+    # 使用 lazy scan，使筛选条件可以 predicate pushdown。
     lf = pl.scan_parquet(msg_dir)
 
-    # Get schema to check available columns
+    # 先读取 schema，确认可用字段。
     schema = lf.collect_schema()
 
-    # Filter by stock symbol if column exists (predicate pushdown)
+    # 若存在 stock 字段，则按股票代码筛选。
     if symbol and "stock" in schema:
         lf = lf.filter(pl.col("stock") == symbol)
 
-    # Filter by stock_locate ID (for D, X, E, U messages that lack 'stock')
+    # 对缺少 stock 字段的消息按 stock_locate 筛选。
     if stock_locate is not None and "stock_locate" in schema:
         lf = lf.filter(pl.col("stock_locate") == stock_locate)
 
-    # Apply row limit AFTER filtering
+    # 行数上限在筛选之后应用。
     if max_messages is not None:
         lf = lf.head(max_messages)
 
-    # Collect after all filters applied (predicate pushdown optimization)
+    # 应用全部筛选后再 collect。
     df = lf.collect()
 
-    # Convert price from price4 format (divide by 10000)
+    # 将隐含 4 位小数的 price4 整数转换为价格。
     price_cols = ["price", "execution_price"]
     for col in price_cols:
         if col in df.columns:
@@ -125,33 +123,31 @@ def load_messages_for_symbol(
     start_time: datetime = None,
     end_time: datetime = None,
 ) -> dict[str, pl.DataFrame]:
-    """Load all message types for a single symbol.
+    """加载单个股票的全部订单与成交消息。
 
-    Convenience function that loads A, F, D, X, E, C, U, P messages
-    for a given symbol, applying time filtering if specified.
+    读取 A、F、D、X、E、C、U、P 消息，并按需应用时间筛选。
 
     Parameters
     ----------
     itch_dir : Path
-        Directory containing parsed ITCH message subdirectories
+        已解析 ITCH 消息子目录的根目录。
     symbol : str
-        Stock symbol (e.g., "AAPL")
+        股票代码，例如 ``"AAPL"``。
     stock_locate : int, optional
-        Stock locate ID. If None, will be looked up from R messages.
+        ``stock_locate`` ID；为 ``None`` 时从 R 消息查询。
     max_messages : int, optional
-        Maximum messages per type
+        每种消息的最大行数。
     start_time : datetime, optional
-        Filter messages >= this time
+        只保留不早于该时间的消息。
     end_time : datetime, optional
-        Filter messages <= this time
+        只保留不晚于该时间的消息。
 
     Returns
     -------
     dict[str, pl.DataFrame]
-        Dictionary with keys 'A', 'F', 'D', 'X', 'E', 'C', 'U', 'P'
-        containing filtered DataFrames
+        键为 A、F、D、X、E、C、U、P，值为筛选后的 DataFrame。
     """
-    # Get stock_locate if not provided
+    # 未传入 stock_locate 时，从 R 消息查询。
     if stock_locate is None:
         mapping = get_stock_locate_mapping(itch_dir)
         stock_locate = mapping.get(symbol)
@@ -160,7 +156,7 @@ def load_messages_for_symbol(
 
     messages = {}
 
-    # Message types with 'stock' column (filter by symbol)
+    # 含 stock 字段的消息按股票代码筛选。
     for msg_type in ["A", "F", "P"]:
         df = load_itch_messages(itch_dir, msg_type, symbol=symbol, max_messages=max_messages)
         if df is not None and len(df) > 0:
@@ -172,7 +168,7 @@ def load_messages_for_symbol(
         else:
             messages[msg_type] = pl.DataFrame()
 
-    # Message types with 'stock_locate' column (filter by ID)
+    # 只含 stock_locate 的消息按数字 ID 筛选。
     for msg_type in ["D", "X", "E", "C", "U"]:
         df = load_itch_messages(
             itch_dir, msg_type, stock_locate=stock_locate, max_messages=max_messages
@@ -190,38 +186,37 @@ def load_messages_for_symbol(
 
 
 def _get_snapshot(book: dict, n_levels: int, timestamp) -> dict | None:
-    """Extract top N levels from current book state.
+    """从当前订单簿状态提取前 N 档。
 
     Parameters
     ----------
     book : dict
-        Book state with keys 'B' (bids) and 'S' (asks),
-        each mapping price -> size
+        键 B、S 分别表示 bid 与 ask，每侧保存 ``price -> size``。
     n_levels : int
-        Number of price levels to extract per side
+        每侧提取的价格档数。
     timestamp : datetime
-        Timestamp for this snapshot
+        当前 snapshot 的时间戳。
 
     Returns
     -------
     dict or None
-        Snapshot with bid/ask prices and sizes, or None if incomplete
+        含 bid/ask 价格和数量的 snapshot；缺少任一侧时返回 ``None``。
     """
     snapshot = {"timestamp": timestamp}
 
-    # Bids: highest prices first
+    # Bid 按价格从高到低。
     bids = sorted(book["B"].items(), key=lambda x: -x[0])[:n_levels]
     for i, (price, size) in enumerate(bids):
         snapshot[f"bid_price_{i}"] = price
         snapshot[f"bid_size_{i}"] = size
 
-    # Asks: lowest prices first
+    # Ask 按价格从低到高。
     asks = sorted(book["S"].items(), key=lambda x: x[0])[:n_levels]
     for i, (price, size) in enumerate(asks):
         snapshot[f"ask_price_{i}"] = price
         snapshot[f"ask_size_{i}"] = size
 
-    # Only return if we have both sides
+    # 只有 bid 与 ask 均存在时才返回完整 snapshot。
     if bids and asks:
         snapshot["best_bid"] = bids[0][0]
         snapshot["best_ask"] = asks[0][0]
@@ -243,54 +238,52 @@ def reconstruct_lob(
     snapshot_start: datetime | None = None,
     show_progress: bool = True,
 ) -> pl.DataFrame:
-    """
-    Reconstruct limit order book from ITCH messages using order state tracking.
+    """通过订单状态跟踪，从 ITCH 消息重建限价订单簿。
 
-    This implementation correctly tracks remaining shares per order, following the
-    reference C++ implementation (martinobdl/ITCH) and ML4T 2nd edition pattern.
+    本实现遵循参考 C++ 实现（martinobdl/ITCH）与 ML4T 第 2 版的模式，正确追踪每笔
+    订单的剩余股数。
 
-    Key insight: Delete (D) messages must use the CURRENT remaining shares, not
-    the original shares from the Add message. An order may have been partially
-    executed or cancelled before deletion.
+    关键认识：Delete（D）消息必须使用订单的**当前**剩余股数，而不是 Add 消息中的原始
+    股数。订单在删除前可能已经部分成交或部分撤单。
 
     Parameters
     ----------
     add_orders : pl.DataFrame
-        Combined A and F messages with add orders
+        合并后的 A、F Add 消息。
     deletes : pl.DataFrame
-        D messages (full order deletion)
+        D 消息，删除整笔订单的剩余量。
     cancels : pl.DataFrame
-        X messages (partial cancellation) - have cancelled_shares
+        X 消息，包含 ``cancelled_shares`` 的部分撤单。
     executions : pl.DataFrame
-        E messages (order executions) - have executed_shares
+        E 消息，包含 ``executed_shares`` 的订单成交。
     executions_c : pl.DataFrame, optional
-        C messages (order executed with price)
+        C 消息，带成交价的订单成交。
     replaces : pl.DataFrame, optional
-        U messages (order replacements)
+        U 消息，订单替换。
     n_levels : int
-        Number of price levels to track on each side
+        每侧输出的价格档数。
     snapshot_freq : str
-        Frequency for LOB snapshots (e.g., '1s', '100ms')
+        snapshot 最小时间间隔，例如 ``"1s"``、``"100ms"``。
     snapshot_start : datetime, optional
-        Only generate snapshots after this time
+        只在该时间之后生成 snapshot；此前消息仍用于建立订单簿状态。
     show_progress : bool
-        Whether to show progress bar
+        是否显示进度条。
 
     Returns
     -------
     pl.DataFrame
-        Time series of LOB snapshots with bid/ask prices and sizes
+        含 bid/ask 价格与数量的 LOB snapshot 时间序列。
     """
-    # Order state tracking - maps order_ref -> {side, price, shares (remaining)}
+    # 订单状态：order_ref -> {side, price, shares（剩余量）}。
     submitted_orders: dict[int, dict] = {}
 
-    # Price-level book
+    # 按价格档聚合的订单簿。
     book = {"B": Counter(), "S": Counter()}
 
-    # Combine all messages
+    # 合并全部会改变订单簿的消息。
     all_messages = []
 
-    # Add orders (A/F)
+    # 新增（Add，A/F）。
     for row in add_orders.iter_rows(named=True):
         all_messages.append(
             {
@@ -304,7 +297,7 @@ def reconstruct_lob(
             }
         )
 
-    # Delete orders (D)
+    # 删除（Delete，D）。
     for row in deletes.iter_rows(named=True):
         all_messages.append(
             {
@@ -315,7 +308,7 @@ def reconstruct_lob(
             }
         )
 
-    # Cancel orders (X)
+    # 撤单（Cancel，X）。
     for row in cancels.iter_rows(named=True):
         all_messages.append(
             {
@@ -327,7 +320,7 @@ def reconstruct_lob(
             }
         )
 
-    # Execute orders (E)
+    # 成交执行（Execute，E）。
     for row in executions.iter_rows(named=True):
         all_messages.append(
             {
@@ -339,7 +332,7 @@ def reconstruct_lob(
             }
         )
 
-    # Execute with price (C)
+    # 带成交价的 Execute（C）。
     if executions_c is not None and len(executions_c) > 0:
         for row in executions_c.iter_rows(named=True):
             all_messages.append(
@@ -352,7 +345,7 @@ def reconstruct_lob(
                 }
             )
 
-    # Replace orders (U)
+    # 替换（Replace，U）。
     if replaces is not None and len(replaces) > 0:
         for row in replaces.iter_rows(named=True):
             all_messages.append(
@@ -368,14 +361,14 @@ def reconstruct_lob(
                 }
             )
 
-    # Sort by (timestamp, tracking_number) to preserve exchange sequence
+    # 以 timestamp、tracking_number 排序，尽量恢复交易所消息顺序。
     all_messages.sort(key=lambda x: (x["timestamp"], x["tracking_number"]))
     print(f"Total messages to process: {len(all_messages):,}")
 
-    # Track statistics
+    # 记录 crossed book 状态出现次数。
     crossed_count = 0
 
-    # Generate snapshots
+    # 按最小时间间隔生成 event-driven snapshot。
     snapshots = []
     last_snapshot_time = None
     freq_map = {
@@ -438,14 +431,14 @@ def reconstruct_lob(
                 submitted_orders[order_ref] = {"side": side, "price": price, "shares": shares}
                 book[side][price] += shares
 
-        # Check for crossed book
+        # 检查 bid 是否高于 ask。
         if book["B"] and book["S"]:
             best_bid = max(book["B"].keys())
             best_ask = min(book["S"].keys())
             if best_bid > best_ask:
                 crossed_count += 1
 
-        # Take snapshot at regular intervals
+        # 处理到首条满足间隔的消息时记录 snapshot。
         should_snapshot = snapshot_start is None or ts >= snapshot_start
         if should_snapshot and (
             last_snapshot_time is None or (ts - last_snapshot_time) >= snapshot_delta
@@ -465,17 +458,17 @@ def reconstruct_lob(
 
 
 # =============================================================================
-# Numba-Accelerated LOB Reconstruction with OFI
+# Numba 加速的 LOB 重建与 OFI
 # =============================================================================
 
-# Message type codes for Numba
+# Numba 内核使用的消息类型编码。
 MSG_ADD = 0
 MSG_DELETE = 1
 MSG_CANCEL = 2
 MSG_EXECUTE = 3
 MSG_REPLACE = 4
 
-# Side codes
+# 买卖方向编码。
 SIDE_BID = 0
 SIDE_ASK = 1
 
@@ -493,25 +486,23 @@ def _numba_reconstruct_lob(
     snapshot_interval_ns: int,
     n_levels: int,
 ) -> tuple:
-    """
-    Core Numba kernel for LOB reconstruction with OFI.
+    """LOB 重建与 OFI 计算的 Numba 核心。
 
-    Returns tuple of arrays for post-processing into DataFrame.
+    返回一组数组，由调用方组装为 DataFrame。
     """
     n_messages = len(timestamps)
 
-    # Order state: order_ref -> (side, price_int, shares)
-    # price_int = price * 10000 (to avoid float keys)
+    # 订单状态：order_ref -> (side, price_int, shares)。价格乘以 10000 后作为整数 key。
     order_sides = NumbaDict.empty(key_type=int64, value_type=int64)
     order_prices = NumbaDict.empty(key_type=int64, value_type=int64)
     order_shares = NumbaDict.empty(key_type=int64, value_type=int64)
 
-    # Book state: price_int -> total_shares (separate for bid/ask)
+    # 订单簿状态：bid/ask 分别保存 price_int -> total_shares。
     bid_book = NumbaDict.empty(key_type=int64, value_type=int64)
     ask_book = NumbaDict.empty(key_type=int64, value_type=int64)
 
-    # Pre-allocate snapshot arrays (worst case: one per message)
-    max_snapshots = n_messages // 100 + 10000  # Reasonable upper bound
+    # 按原实现预分配 snapshot 数组的经验上限。
+    max_snapshots = n_messages // 100 + 10000
     snap_timestamps = np.zeros(max_snapshots, dtype=np.int64)
     snap_best_bid = np.zeros(max_snapshots, dtype=np.float64)
     snap_best_ask = np.zeros(max_snapshots, dtype=np.float64)
@@ -520,20 +511,20 @@ def _numba_reconstruct_lob(
     snap_bid_size_0 = np.zeros(max_snapshots, dtype=np.int64)
     snap_ask_size_0 = np.zeros(max_snapshots, dtype=np.int64)
 
-    # OFI accumulators per snapshot interval
+    # 每个 snapshot interval 的 OFI 累计量及其组成项。
     snap_ofi = np.zeros(max_snapshots, dtype=np.float64)
     snap_bid_add = np.zeros(max_snapshots, dtype=np.int64)
     snap_bid_remove = np.zeros(max_snapshots, dtype=np.int64)
     snap_ask_add = np.zeros(max_snapshots, dtype=np.int64)
     snap_ask_remove = np.zeros(max_snapshots, dtype=np.int64)
 
-    # Current interval OFI accumulators
+    # 当前 interval 的累积量。
     curr_bid_add = int64(0)
     curr_bid_remove = int64(0)
     curr_ask_add = int64(0)
     curr_ask_remove = int64(0)
 
-    # Tracking
+    # snapshot 与 crossed book 状态计数。
     n_snapshots = 0
     last_snapshot_ts = int64(-1)
     crossed_count = 0
@@ -546,10 +537,10 @@ def _numba_reconstruct_lob(
         share_count = shares[i]
         side = sides[i]
 
-        price_int = int64(price * 10000 + 0.5)  # Round to avoid float issues
+        price_int = int64(price * 10000 + 0.5)  # 四舍五入，避免 float key。
 
         if msg_type == MSG_ADD:
-            # Add order to book
+            # 新增订单。
             order_sides[order_ref] = side
             order_prices[order_ref] = price_int
             order_shares[order_ref] = share_count
@@ -568,7 +559,7 @@ def _numba_reconstruct_lob(
                 curr_ask_add += share_count
 
         elif msg_type == MSG_DELETE:
-            # Full deletion - remove remaining shares
+            # 整笔删除，移除当前剩余量。
             if order_ref in order_sides:
                 o_side = order_sides[order_ref]
                 o_price = order_prices[order_ref]
@@ -592,7 +583,7 @@ def _numba_reconstruct_lob(
                 del order_shares[order_ref]
 
         elif msg_type in (MSG_CANCEL, MSG_EXECUTE):
-            # Partial cancellation or execution
+            # 部分撤单或成交。
             if order_ref in order_sides:
                 o_side = order_sides[order_ref]
                 o_price = order_prices[order_ref]
@@ -618,7 +609,7 @@ def _numba_reconstruct_lob(
                     del order_shares[order_ref]
 
         elif msg_type == MSG_REPLACE:
-            # Replace: delete old order, add new
+            # Replace：移除旧订单，再加入新订单。
             old_ref = old_order_refs[i]
             if old_ref in order_sides:
                 o_side = order_sides[old_ref]
@@ -638,7 +629,7 @@ def _numba_reconstruct_lob(
                             del ask_book[o_price]
                     curr_ask_remove += o_shares
 
-                # New order inherits side from old order
+                # 新订单继承旧订单方向。
                 order_sides[order_ref] = o_side
                 order_prices[order_ref] = price_int
                 order_shares[order_ref] = share_count
@@ -660,7 +651,7 @@ def _numba_reconstruct_lob(
                 del order_prices[old_ref]
                 del order_shares[old_ref]
 
-        # Check for crossed book
+        # 检查 crossed book。
         if len(bid_book) > 0 and len(ask_book) > 0:
             best_bid_int = int64(0)
             for p in bid_book:
@@ -673,10 +664,10 @@ def _numba_reconstruct_lob(
             if best_bid_int > best_ask_int:
                 crossed_count += 1
 
-        # Take snapshot at regular intervals
+        # 处理到首条满足 interval 的消息时记录 snapshot。
         if last_snapshot_ts < 0 or (ts - last_snapshot_ts) >= snapshot_interval_ns:
             if len(bid_book) > 0 and len(ask_book) > 0:
-                # Find best bid and ask
+                # 查找 best bid 与 best ask。
                 best_bid_int = int64(0)
                 best_bid_size = int64(0)
                 for p in bid_book:
@@ -691,16 +682,16 @@ def _numba_reconstruct_lob(
                         best_ask_int = p
                         best_ask_size = ask_book[p]
 
-                # Convert back to float prices
+                # 把 price4 整数还原为 float 价格。
                 best_bid = best_bid_int / 10000.0
                 best_ask = best_ask_int / 10000.0
 
-                # Compute OFI for this interval
+                # 计算当前 interval 的 OFI。
                 ofi = float64(curr_bid_add - curr_bid_remove) - float64(
                     curr_ask_add - curr_ask_remove
                 )
 
-                # Record snapshot
+                # 写入 snapshot 数组。
                 snap_timestamps[n_snapshots] = ts
                 snap_best_bid[n_snapshots] = best_bid
                 snap_best_ask[n_snapshots] = best_ask
@@ -717,7 +708,7 @@ def _numba_reconstruct_lob(
                 n_snapshots += 1
                 last_snapshot_ts = ts
 
-                # Reset OFI accumulators for next interval
+                # 为下一个 interval 清空累积量。
                 curr_bid_add = int64(0)
                 curr_bid_remove = int64(0)
                 curr_ask_add = int64(0)
@@ -751,50 +742,48 @@ def reconstruct_lob_with_ofi(
     snapshot_freq: str = "1s",
     show_progress: bool = True,
 ) -> pl.DataFrame:
-    """
-    Numba-accelerated LOB reconstruction with OFI computation.
+    """使用 Numba 加速 LOB 重建与 OFI 计算。
 
-    ~10-50x faster than Python version for large message sets.
-    Computes Order Flow Imbalance (OFI) during the reconstruction pass.
+    处理大型消息集时，比 Python 版本快约 10-50 倍。在重建过程中计算订单流不平衡
+    （Order Flow Imbalance，OFI）：
 
-    OFI = (Bid Adds - Bid Removes) - (Ask Adds - Ask Removes)
+    ``OFI = (Bid Adds - Bid Removes) - (Ask Adds - Ask Removes)``
 
-    This captures the net order flow pressure: positive OFI indicates
-    buying pressure (more bids added/asks removed), negative indicates
-    selling pressure.
+    该指标反映净订单流压力：正 OFI 表示买入压力，即新增买盘或移除卖盘更多；负 OFI
+    表示卖出压力。
 
     Parameters
     ----------
     add_orders : pl.DataFrame
-        Combined A and F messages with add orders
+        合并后的 A、F Add 消息。
     deletes : pl.DataFrame
-        D messages (full order deletion)
+        D 消息，删除整笔订单的剩余量。
     cancels : pl.DataFrame
-        X messages (partial cancellation)
+        X 消息，部分撤单。
     executions : pl.DataFrame
-        E messages (order executions)
+        E 消息，订单成交。
     executions_c : pl.DataFrame, optional
-        C messages (order executed with price)
+        C 消息，带成交价的订单成交。
     replaces : pl.DataFrame, optional
-        U messages (order replacements)
+        U 消息，订单替换。
     n_levels : int
-        Number of price levels to track (currently returns top-of-book)
+        每侧追踪的价位档数；当前返回 top-of-book。
     snapshot_freq : str
-        Frequency for LOB snapshots (e.g., '1s', '100ms', '1min')
+        snapshot 最小时间间隔，例如 ``"1s"``、``"100ms"``、``"1min"``。
     show_progress : bool
-        Whether to show progress (pre-processing only, Numba is fast)
+        是否显示进度；进度仅涉及预处理，Numba 本身速度很快。
 
     Returns
     -------
     pl.DataFrame
-        Time series of LOB snapshots with columns:
-        - timestamp: Snapshot time
-        - best_bid, best_ask, mid_price, spread: Quote data
-        - bid_size_0, ask_size_0: Top-of-book depth
-        - ofi: Order Flow Imbalance for the interval
-        - bid_add, bid_remove, ask_add, ask_remove: OFI components
+        LOB snapshot 时间序列，主要字段为：
+        - ``timestamp``：snapshot 时间；
+        - ``best_bid``、``best_ask``、``mid_price``、``spread``：报价；
+        - ``bid_size_0``、``ask_size_0``：top-of-book 深度；
+        - ``ofi``：当前 interval 的订单流不平衡；
+        - ``bid_add``、``bid_remove``、``ask_add``、``ask_remove``：OFI 组成项。
     """
-    # Parse snapshot frequency to nanoseconds
+    # 将 snapshot 频率转换为纳秒。
     freq_ns_map = {
         "100ms": 100_000_000,
         "500ms": 500_000_000,
@@ -805,11 +794,11 @@ def reconstruct_lob_with_ofi(
     }
     snapshot_interval_ns = freq_ns_map.get(snapshot_freq, 1_000_000_000)
 
-    # Build message arrays
+    # 构造传入 Numba 内核的消息数组。
     if show_progress:
         print("Preparing messages for Numba kernel...")
 
-    # Count total messages for pre-allocation
+    # 统计消息总量，用于预分配。
     n_add = len(add_orders)
     n_del = len(deletes) if deletes is not None else 0
     n_cancel = len(cancels) if cancels is not None else 0
@@ -818,7 +807,7 @@ def reconstruct_lob_with_ofi(
     n_replace = len(replaces) if replaces is not None and len(replaces) > 0 else 0
     n_total = n_add + n_del + n_cancel + n_exec + n_exec_c + n_replace
 
-    # Pre-allocate arrays
+    # 预分配统一消息数组。
     timestamps = np.zeros(n_total, dtype=np.int64)
     tracking_numbers = np.zeros(n_total, dtype=np.int64)
     msg_types = np.zeros(n_total, dtype=np.int64)
@@ -830,7 +819,7 @@ def reconstruct_lob_with_ofi(
 
     idx = 0
 
-    # Add orders (A/F)
+    # 新增（Add，A/F）。
     if n_add > 0:
         ts_col = add_orders["timestamp"].to_numpy().astype("datetime64[ns]").astype(np.int64)
         timestamps[idx : idx + n_add] = ts_col
@@ -841,14 +830,14 @@ def reconstruct_lob_with_ofi(
         )
         msg_types[idx : idx + n_add] = MSG_ADD
         order_refs[idx : idx + n_add] = add_orders["order_reference_number"].to_numpy()
-        # Convert side: 'B' -> 0, 'S' -> 1
+        # 将方向编码为 B->0、S->1。
         side_strs = add_orders["buy_sell_indicator"].to_list()
         sides[idx : idx + n_add] = np.array([SIDE_BID if s == "B" else SIDE_ASK for s in side_strs])
         prices[idx : idx + n_add] = add_orders["price"].to_numpy()
         shares_arr[idx : idx + n_add] = add_orders["shares"].to_numpy()
         idx += n_add
 
-    # Delete orders (D)
+    # 删除（Delete，D）。
     if n_del > 0:
         ts_col = deletes["timestamp"].to_numpy().astype("datetime64[ns]").astype(np.int64)
         timestamps[idx : idx + n_del] = ts_col
@@ -861,7 +850,7 @@ def reconstruct_lob_with_ofi(
         order_refs[idx : idx + n_del] = deletes["order_reference_number"].to_numpy()
         idx += n_del
 
-    # Cancel orders (X)
+    # 撤单（Cancel，X）。
     if n_cancel > 0:
         ts_col = cancels["timestamp"].to_numpy().astype("datetime64[ns]").astype(np.int64)
         timestamps[idx : idx + n_cancel] = ts_col
@@ -875,7 +864,7 @@ def reconstruct_lob_with_ofi(
         shares_arr[idx : idx + n_cancel] = cancels["cancelled_shares"].to_numpy()
         idx += n_cancel
 
-    # Execute orders (E)
+    # 成交执行（Execute，E）。
     if n_exec > 0:
         ts_col = executions["timestamp"].to_numpy().astype("datetime64[ns]").astype(np.int64)
         timestamps[idx : idx + n_exec] = ts_col
@@ -889,7 +878,7 @@ def reconstruct_lob_with_ofi(
         shares_arr[idx : idx + n_exec] = executions["executed_shares"].to_numpy()
         idx += n_exec
 
-    # Execute with price (C)
+    # 带成交价的 Execute（C）。
     if n_exec_c > 0:
         ts_col = executions_c["timestamp"].to_numpy().astype("datetime64[ns]").astype(np.int64)
         timestamps[idx : idx + n_exec_c] = ts_col
@@ -903,7 +892,7 @@ def reconstruct_lob_with_ofi(
         shares_arr[idx : idx + n_exec_c] = executions_c["executed_shares"].to_numpy()
         idx += n_exec_c
 
-    # Replace orders (U)
+    # 替换（Replace，U）。
     if n_replace > 0:
         ts_col = replaces["timestamp"].to_numpy().astype("datetime64[ns]").astype(np.int64)
         timestamps[idx : idx + n_replace] = ts_col
@@ -921,7 +910,7 @@ def reconstruct_lob_with_ofi(
         shares_arr[idx : idx + n_replace] = replaces["shares"].to_numpy()
         idx += n_replace
 
-    # Sort by (timestamp, tracking_number)
+    # 以 timestamp、tracking_number 排序。
     sort_idx = np.lexsort((tracking_numbers, timestamps))
     timestamps = timestamps[sort_idx]
     tracking_numbers = tracking_numbers[sort_idx]
@@ -935,7 +924,7 @@ def reconstruct_lob_with_ofi(
     if show_progress:
         print(f"Processing {n_total:,} messages with Numba...")
 
-    # Run Numba kernel
+    # 执行 Numba 内核。
     result = _numba_reconstruct_lob(
         timestamps,
         tracking_numbers,
@@ -973,10 +962,10 @@ def reconstruct_lob_with_ofi(
     if len(snap_ts) == 0:
         return pl.DataFrame()
 
-    # Convert timestamps back to datetime
+    # 把纳秒整数还原为 datetime。
     timestamps_dt = snap_ts.astype("datetime64[ns]")
 
-    # Build DataFrame
+    # 组装输出 DataFrame。
     df = pl.DataFrame(
         {
             "timestamp": timestamps_dt,
@@ -1004,39 +993,40 @@ def classify_trades_lee_ready(
     end_time: datetime = None,
     show_progress: bool = True,
 ) -> pl.DataFrame:
-    """
-    Classify trade direction using Lee-Ready algorithm with proper LOB reconstruction.
+    """使用 Lee-Ready 算法和正确的 LOB 重建，对成交方向进行分类。
 
-    Lee-Ready (1991) classifies trades by comparing trade price to quote midpoint:
-    1. Quote test: price > midpoint → buy, price < midpoint → sell
-    2. Tick test (fallback): uptick → buy, downtick → sell
+    Lee–Ready（1991）通过比较成交价与报价中点对成交分类：
+    1. 报价检验（Quote Test）：成交价高于中间价记为买方主动，低于中间价记为卖方主动；
+    2. Tick 检验（后备方法）：价格上涨记为买方主动，价格下跌记为卖方主动。
 
-    This function maintains LOB state while processing trades, using the same
-    correct reconstruction logic as reconstruct_lob().
+    本函数在处理成交的同时维护 LOB 状态，使用与 ``reconstruct_lob()`` 相同的正确重建
+    逻辑。
 
     Parameters
     ----------
     itch_dir : Path
-        Directory containing parsed ITCH message subdirectories
+        已解析 ITCH 消息子目录的根目录。
     symbol : str
-        Stock symbol (e.g., "AAPL")
+        股票代码，例如 ``"AAPL"``。
     start_time : datetime, optional
-        Filter to trades >= this time
+        只加载不早于该时间的消息。
     end_time : datetime, optional
-        Filter to trades <= this time
+        不处理晚于该时间的消息。
     show_progress : bool
-        Whether to show progress bar
+        是否显示进度条。
 
     Returns
     -------
     pl.DataFrame
-        Trades with columns: timestamp, price, shares, side
-        where side is 1 (buy), -1 (sell), or 0 (at midpoint/unknown)
+        字段为 timestamp、price、shares、side 的成交；side=1 表示买方主动，-1 表示
+        卖方主动，0 表示无法分类。
     """
-    # Load all messages for this symbol
-    messages = load_messages_for_symbol(itch_dir, symbol, start_time=start_time, end_time=end_time)
+    # 加载该股票在指定时间窗口内的全部消息。
+    messages = load_messages_for_symbol(
+        itch_dir, symbol, start_time=start_time, end_time=end_time
+    )
 
-    # Combine A and F adds (F messages have extra 'attribution' column we don't need)
+    # 合并 A、F Add；F 的 attribution 字段不参与订单簿状态。
     add_a = messages.get("A", pl.DataFrame())
     add_f = messages.get("F", pl.DataFrame())
     if len(add_f) > 0 and "attribution" in add_f.columns:
@@ -1056,10 +1046,10 @@ def classify_trades_lee_ready(
         print("No trades found")
         return pl.DataFrame()
 
-    # Build unified message stream for LOB + trades
+    # 构造 LOB 更新与 P 成交的统一消息流。
     all_messages = []
 
-    # Add orders
+    # 新增订单（Add）。
     for row in add_orders.iter_rows(named=True):
         all_messages.append(
             {
@@ -1073,7 +1063,7 @@ def classify_trades_lee_ready(
             }
         )
 
-    # Delete orders
+    # 删除订单（Delete）。
     for row in messages.get("D", pl.DataFrame()).iter_rows(named=True):
         all_messages.append(
             {
@@ -1084,7 +1074,7 @@ def classify_trades_lee_ready(
             }
         )
 
-    # Cancel orders
+    # 撤单（Cancel）。
     for row in messages.get("X", pl.DataFrame()).iter_rows(named=True):
         all_messages.append(
             {
@@ -1096,7 +1086,7 @@ def classify_trades_lee_ready(
             }
         )
 
-    # Execute orders
+    # 成交执行（Execute）。
     for row in messages.get("E", pl.DataFrame()).iter_rows(named=True):
         all_messages.append(
             {
@@ -1108,7 +1098,7 @@ def classify_trades_lee_ready(
             }
         )
 
-    # Execute with price
+    # 带成交价的 Execute。
     for row in messages.get("C", pl.DataFrame()).iter_rows(named=True):
         all_messages.append(
             {
@@ -1120,7 +1110,7 @@ def classify_trades_lee_ready(
             }
         )
 
-    # Replace orders
+    # 替换订单（Replace）。
     for row in messages.get("U", pl.DataFrame()).iter_rows(named=True):
         all_messages.append(
             {
@@ -1135,7 +1125,7 @@ def classify_trades_lee_ready(
             }
         )
 
-    # Trades (P messages)
+    # P（Non-Cross Trade）消息。
     for row in trades.iter_rows(named=True):
         all_messages.append(
             {
@@ -1147,11 +1137,11 @@ def classify_trades_lee_ready(
             }
         )
 
-    # Sort by (timestamp, tracking_number) to preserve exchange sequence
+    # 以 timestamp、tracking_number 排序，尽量恢复交易所消息顺序。
     all_messages.sort(key=lambda x: (x["timestamp"], x["tracking_number"]))
     print(f"Processing {len(all_messages):,} messages for Lee-Ready classification...")
 
-    # Process messages and classify trades
+    # 顺序更新订单簿并分类成交。
     submitted_orders: dict[int, dict] = {}
     book = {"B": Counter(), "S": Counter()}
     classified_trades = []
@@ -1208,24 +1198,24 @@ def classify_trades_lee_ready(
                 book[side][price] += shares
 
         elif msg_type == "P":
-            # Trade - classify using Lee-Ready
+            # 使用 Lee–Ready 规则分类成交方向。
             trade_price = msg["price"]
             trade_shares = msg["shares"]
             trade_ts = msg["timestamp"]
 
-            # Get current midpoint
+            # 取得当前 midpoint。
             if book["B"] and book["S"]:
                 best_bid = max(book["B"].keys())
                 best_ask = min(book["S"].keys())
                 midpoint = (best_bid + best_ask) / 2
 
-                # Quote test
+                # 报价检验（Quote Test）。
                 if trade_price > midpoint:
-                    side = 1  # Buy
+                    side = 1  # 买方主动。
                 elif trade_price < midpoint:
-                    side = -1  # Sell
+                    side = -1  # 卖方主动。
                 else:
-                    # At midpoint - use tick test
+                    # 位于 midpoint 时使用 tick test。
                     if last_price is not None:
                         if trade_price > last_price:
                             last_tick_dir = 1
@@ -1233,7 +1223,7 @@ def classify_trades_lee_ready(
                             last_tick_dir = -1
                     side = last_tick_dir
             else:
-                # No book - use tick test only
+                # 订单簿不可用时只做 tick test。
                 if last_price is not None:
                     if trade_price > last_price:
                         side = 1
@@ -1258,7 +1248,7 @@ def classify_trades_lee_ready(
 
     if classified_trades:
         result = pl.DataFrame(classified_trades)
-        # Report classification breakdown
+        # 输出分类覆盖情况。
         buy_count = (result["side"] == 1).sum()
         sell_count = (result["side"] == -1).sum()
         unknown_count = (result["side"] == 0).sum()

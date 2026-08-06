@@ -14,50 +14,49 @@
 # ---
 
 # %% [markdown]
-# # Alternative Data Evaluation: DeFi TVL Case Study
+# # 另类数据评估：DeFi TVL 案例
 #
-# **Chapter 4: Fundamental and Alternative Data**
-# **Docker image**: `ml4t`
-# **Section Reference**: See Section 4.4 for alternative data due diligence concepts
+# **第 4 章：基本面数据与另类数据**
+# **Docker 镜像**：`ml4t`
+# **对应小节**：另类数据尽职调查见 4.4 节
 #
-# ## Purpose
+# ## 研究目的
 #
-# This notebook demonstrates a rigorous alternative data evaluation framework using
-# **real data**: DeFi Llama's Total Value Locked (TVL) metrics. Rather than theoretical
-# checklists, we compute actual signal quality, assess real data gaps, and calculate
-# whether this free dataset justifies integration into a trading pipeline.
+# 本 Notebook 使用**真实数据**，即 DeFi Llama 的总锁仓价值（Total Value Locked，TVL）
+# 指标，展示严格的另类数据评估框架。分析不止停留在理论检查清单，而是实际计算信号质量、
+# 检查数据缺口，并判断该免费数据集是否值得接入交易研究流程。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# After completing this notebook, you will be able to:
-# - Apply a 4-dimension evaluation framework to real alternative data
-# - Calculate Information Coefficients (IC) and signal decay empirically
-# - Assess data quality: coverage, gaps, methodology transparency
-# - Evaluate legal/compliance considerations for blockchain data
-# - Compute break-even alpha requirements for data costs
+# 完成本 Notebook 后，你应能够：
+# - 将四维评估框架应用于真实另类数据；
+# - 计算信息系数（Information Coefficient，IC）并实证分析信号衰减；
+# - 从覆盖率、缺口、方法透明度等维度评估数据质量；
+# - 评估区块链数据的法律与合规问题；
+# - 根据数据成本计算盈亏平衡所需的 alpha。
 #
-# ## The Evaluation Framework
+# ## 评估框架
 #
-# This notebook implements a **four-gate** evaluation (Signal, Data, Legal, Commercial). In the
-# chapter text, these gates expand into a seven-check rubric (uniqueness, decay, quality, coverage,
-# latency, legal, engineering/economics). The goal is to avoid false precision: failing any hard
-# gate (PIT/legal) should block integration regardless of a "score."
+# 本 Notebook 设置四道门槛：**信号、数据、法律与商业**。教材正文将其展开为七项检查：
+# 独特性、衰减、质量、覆盖率、延迟、法律，以及工程与经济性。目标是避免虚假的精确性：
+# 时点数据（PIT）或法律合规等硬性门槛只要有一项不通过，无论综合得分多高，都应阻止
+# 数据接入。
 #
-# | Gate | Key Questions |
-# |------|---------------|
-# | **Signal** | Does it predict returns? How quickly does the signal decay? |
-# | **Data** | Coverage? Gaps? Methodology? Point-in-time available? |
-# | **Legal** | Data source legality? MNPI risk? Usage restrictions? |
-# | **Commercial** | Cost vs value? Build vs buy? API reliability? |
+# | 门槛 | 核心问题 |
+# |------|----------|
+# | **信号** | 能否预测收益率？信号衰减有多快？ |
+# | **数据** | 覆盖率、缺口和方法如何？是否具备时点数据？ |
+# | **法律** | 数据来源是否合法？是否存在重大非公开信息（MNPI）风险或使用限制？ |
+# | **商业** | 成本与价值是否匹配？应自行构建还是采购？API 是否可靠？ |
 #
-# ## Cross-References
+# ## 前后关联
 #
-# - **Data Source**: [`09_onchain_fundamentals`](09_onchain_fundamentals.ipynb) loads the TVL data
-# - **Framework**: This evaluation methodology applies to ANY alternative dataset
-# - **Downstream**: Use findings to decide whether to integrate into Chapter 8 features
+# - **数据源**：[`09_onchain_fundamentals`](09_onchain_fundamentals.ipynb) 加载 TVL 数据；
+# - **框架**：该评估方法适用于任意另类数据集；
+# - **下游**：根据评估结果决定是否接入第 8 章特征体系。
 
 # %%
-"""Alternative Data Evaluation: DeFi TVL Case Study — measure four evaluation dimensions on a real alt-data feed."""
+"""使用真实 DeFi TVL 数据源评估另类数据的四个维度。"""
 
 import warnings
 
@@ -76,30 +75,28 @@ print("Alternative Data Evaluation: DeFi TVL Case Study")
 
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 默认配置；CI 中由 Papermill 注入覆盖参数
 
 # %% [markdown]
 # ---
 #
-# ## Section 1: Load the Data
+# ## 第 1 节：加载数据
 #
-# We evaluate whether DeFi TVL predicts ETH returns. Both feeds come
-# from the canonical on-chain downloader — run once, then work offline:
+# 评估 DeFi TVL 能否预测 ETH 收益率。两组数据均来自统一的链上数据下载器；执行一次后
+# 即可离线工作：
 #
 # ```bash
 # python data/crypto/onchain/download.py
 # ```
 #
-# Loaders raise `DataNotFoundError` with the exact command if an
-# expected parquet is missing, so there is no hidden network path.
+# 若预期 Parquet 文件缺失，加载器会抛出 `DataNotFoundError` 并给出准确命令，不会隐式
+# 访问网络。
 
 # %%
 tvl_data = load_defillama_chain_tvl("total").with_columns((pl.col("tvl_usd") / 1e9).alias("tvl_bn"))
 
-# CoinGecko returns two rows for the download day (an intraday roll-up
-# and a daily summary); collapse to one row per date by taking the last
-# observation. Without this, the inner join below would propagate the
-# duplicate into every downstream feature.
+# CoinGecko 在下载日返回两行：日内汇总与日度汇总。这里取最后一条观测，将每个日期压缩为
+# 一行；否则下方内连接会把重复记录传播到全部下游特征。
 eth_data = (
     load_coingecko_ohlcv("ethereum")
     .select(pl.col("timestamp"), pl.col("price_usd").alias("eth_price"))
@@ -115,7 +112,7 @@ print(
     f"ETH observations: {len(eth_data):,} ({eth_data['timestamp'].min()} → {eth_data['timestamp'].max()})"
 )
 
-# CoinGecko free tier is 365 days, so the merge is bounded by ETH coverage.
+# CoinGecko 免费层只覆盖 365 日，因此合并区间受 ETH 数据覆盖范围限制
 data = tvl_data.join(eth_data, on="timestamp", how="inner").sort("timestamp")
 print(
     f"Combined dataset: {data.shape}, range: {data['timestamp'].min()} → {data['timestamp'].max()}"
@@ -125,28 +122,28 @@ data.tail(5)
 # %% [markdown]
 # ---
 #
-# ## Section 2: Signal Quality Assessment
+# ## 第 2 节：信号质量评估
 #
-# The most important question: **Does this data predict returns?**
+# 首要问题是：**该数据能否预测收益率？**
 #
-# We'll calculate:
-# - Information Coefficient (IC): Correlation between signal and forward returns
-# - Signal decay: How quickly does predictive power diminish?
-# - Regime analysis: Does the signal work in different market conditions?
+# 计算内容：
+# - 信息系数（IC）：信号与远期收益率的相关性；
+# - 信号衰减：预测能力以多快速度衰减；
+# - 市场状态分析：信号在不同市场条件下是否有效。
 
 # %%
-# Create features and forward returns
+# 构造特征与远期收益率
 analysis = (
     data.with_columns(
         [
-            # TVL momentum signals
+            # TVL 动量信号
             pl.col("tvl_bn").pct_change(7).alias("tvl_growth_7d"),
             pl.col("tvl_bn").pct_change(30).alias("tvl_growth_30d"),
             (
                 (pl.col("tvl_bn") - pl.col("tvl_bn").rolling_mean(90))
                 / pl.col("tvl_bn").rolling_std(90)
             ).alias("tvl_zscore"),
-            # Forward returns at various horizons
+            # 不同预测周期的远期收益率
             pl.col("eth_price").pct_change(7).shift(-7).alias("fwd_return_7d"),
             pl.col("eth_price").pct_change(14).shift(-14).alias("fwd_return_14d"),
             pl.col("eth_price").pct_change(30).shift(-30).alias("fwd_return_30d"),
@@ -160,12 +157,9 @@ analysis = (
 print(f"Analysis dataset: {analysis.shape}")
 
 # %% [markdown]
-# Classical t-statistics are not valid here: forward-return horizons
-# overlap by construction (every 30-day forward return shares 29 days
-# with the next), inducing strong autocorrelation that inflates naive
-# significance. The ICs below are *screening diagnostics*, not hypothesis
-# tests. For inference, use HAC / Newey-West standard errors or a block
-# bootstrap on non-overlapping samples.
+# 经典 t 统计量在此无效：远期收益率区间天然重叠，例如每个 30 日远期收益率与下一样本
+# 共享 29 日，因此产生强自相关，并夸大未经修正的显著性。下方 IC 只是筛选诊断，不是假设
+# 检验。正式推断应使用 HAC/Newey-West 标准误，或在不重叠样本上执行区块自助法。
 
 # %%
 signals = ["tvl_growth_7d", "tvl_growth_30d", "tvl_zscore"]
@@ -187,12 +181,12 @@ ic_df = ic_long.filter(pl.col("n_obs") > 30)
 ic_df
 
 # %%
-# Create IC heatmap (signals × horizons)
-# Reshape data for heatmap
+# 构造 IC 热力图，即信号 × 预测周期
+# 将数据整理为热力图所需的形状
 signal_order = ["tvl_growth_7d", "tvl_growth_30d", "tvl_zscore"]
 horizon_order = ["fwd_return_7d", "fwd_return_14d", "fwd_return_30d", "fwd_return_60d"]
 
-# Build matrix
+# 构造矩阵
 ic_matrix = []
 for signal in signal_order:
     row = []
@@ -204,22 +198,22 @@ for signal in signal_order:
     ic_matrix.append(row)
 
 # %%
-# Clean labels
+# 整理标签
 signal_labels = ["TVL Growth 7d", "TVL Growth 30d", "TVL Z-Score"]
 horizon_labels = ["7d", "14d", "30d", "60d"]
 
-# Create heatmap with custom colorscale
+# 使用自定义色阶构造热力图
 fig = go.Figure(
     data=go.Heatmap(
         z=ic_matrix,
         x=horizon_labels,
         y=signal_labels,
         colorscale=[
-            [0.0, "#C62828"],  # negative IC (red)
-            [0.5, "#F5F5F5"],  # zero IC (neutral)
-            [1.0, "#2E7D32"],  # positive IC (green)
+            [0.0, "#C62828"],  # 负 IC，红色
+            [0.5, "#F5F5F5"],  # IC 为零，中性色
+            [1.0, "#2E7D32"],  # 正 IC，绿色
         ],
-        zmid=0,  # Center colorscale at 0
+        zmid=0,  # 色阶以 0 为中心
         text=[[f"{v:.3f}" for v in row] for row in ic_matrix],
         texttemplate="%{text}",
         textfont={"size": 14, "color": "black"},
@@ -240,7 +234,7 @@ fig.show()
 ic_df.sort(pl.col("IC").abs(), descending=True).head(3)
 
 # %%
-# Visualize IC by horizon (signal decay)
+# 按预测周期绘制 IC，即信号衰减
 pivot_data = ic_df.filter(pl.col("signal") == "tvl_growth_30d")
 
 fig = go.Figure()
@@ -264,11 +258,10 @@ fig.update_layout(
 fig.show()
 
 # %% [markdown]
-# ### Rolling IC stability
+# ### Rolling IC 稳定性
 #
-# A point estimate hides regime dependence. The next cell rolls a
-# 180-day window across the joined sample to expose how variable the
-# IC actually is.
+# 单点估计会掩盖市场状态依赖性。下一个单元在合并样本上使用 180 日滚动窗口，展示 IC 的
+# 实际波动程度。
 
 # %%
 rolling_window = 180
@@ -316,7 +309,7 @@ fig.add_hline(
     annotation_text=f"Mean: {ic_mean:.3f}",
 )
 
-# Add bands for positive/negative regions
+# 为正负区域增加色带
 fig.add_hrect(y0=0, y1=0.2, fillcolor=COLORS["positive"], opacity=0.05)
 fig.add_hrect(y0=-0.2, y1=0, fillcolor=COLORS["negative"], opacity=0.05)
 
@@ -332,20 +325,18 @@ fig.show()
 # %% [markdown]
 # ---
 #
-# ## Section 3: Data Quality Assessment
+# ## 第 3 节：数据质量评估
 #
-# Beyond signal quality, we need to assess the data itself:
-# - **Coverage**: What time period? What assets/chains?
-# - **Gaps**: Missing data? Inconsistencies?
-# - **Methodology**: How is TVL calculated? What's included/excluded?
-# - **Point-in-Time**: Can we reconstruct historical views without lookahead bias?
+# 除信号质量外，还需评估数据本身：
+# - **覆盖范围**：覆盖何种时间区间、资产与区块链；
+# - **数据缺口**：是否存在缺失数据或前后不一致；
+# - **方法说明**：TVL 如何计算，包含或排除哪些内容；
+# - **时点数据**：能否在不引入前视偏差的情况下重建历史视图。
 
 # %% [markdown]
-# DefiLlama's series begins in September 2017 when total TVL was a few
-# hundred thousand dollars; once we restrict to the post-2019 era when
-# TVL exceeded \$100M the early-curve noise drops out and the gap /
-# extreme-move statistics describe the modern regime that any signal
-# would actually trade.
+# DefiLlama 序列始于 2017 年 9 月，当时总 TVL 只有数十万美元。将样本限制在 2019 年以后、
+# TVL 超过 1 亿美元的时期，可排除早期曲线噪声，使数据缺口与极端变动统计量更能代表信号
+# 实际可交易的现代市场阶段。
 
 # %%
 tvl_modern = tvl_data.filter(pl.col("tvl_bn") >= 0.1).sort("timestamp")
@@ -371,13 +362,10 @@ tvl_modern.select(
 
 
 # %% [markdown]
-# A weighted composite is a teaching scaffold, not a calibrated metric:
-# the weights below come from the chapter rubric, and the absolute
-# number is meaningful only relative to other datasets scored the same
-# way. Coverage is bounded at 25 because longer-than-five-year history
-# adds little marginal evidence for a strategy with a one-year holdout.
-# The PIT term gets 15 points because backfill risk is the single most
-# common path to inflated alt-data backtests.
+# 加权综合得分只是教学用框架，不是经过校准的指标。下方权重来自本章评分标准，绝对分数
+# 只有在与采用同一标准的其他数据集比较时才有意义。覆盖范围上限为 25 分，因为对使用一年
+# 留出期的策略而言，超过五年的历史带来的边际证据很少。时点数据项为 15 分，因为历史回填
+# 风险是夸大另类数据回测表现最常见的来源。
 
 
 # %%
@@ -411,8 +399,8 @@ quality = DataQualityMetrics(
     missing_pct=missing_pct,
     gap_days=int(gaps["days_gap"].max()) if len(gaps) > 0 else 0,
     extreme_moves_pct=extreme_pct,
-    methodology_transparent=True,  # docs.llama.fi documents TVL aggregation
-    pit_available=False,  # no vintage endpoint; historical revisions possible
+    methodology_transparent=True,  # docs.llama.fi 记录 TVL 汇总方法
+    pit_available=False,  # 无历史版本端点；历史数据可能修订
 )
 
 pl.DataFrame(
@@ -441,19 +429,17 @@ pl.DataFrame(
 # %% [markdown]
 # ---
 #
-# ## Section 4: Legal and Compliance Assessment
+# ## 第 4 节：法律与合规评估
 #
-# Alternative data carries legal risks. Key considerations:
-# - **Source legality**: Is the data legally obtained?
-# - **MNPI risk**: Could this constitute material non-public information?
-# - **Usage rights**: Any restrictions on use?
+# 另类数据可能带来法律风险，重点考虑：
+# - **来源合法性**：数据是否合法取得；
+# - **MNPI 风险**：是否可能构成重大非公开信息；
+# - **使用权**：是否存在使用限制。
 
 # %% [markdown]
-# Legal review is qualitative and deal-killer logic dominates: any
-# CRITICAL flag (e.g. unlicensed scraping, MNPI exposure) outweighs
-# every quantitative score elsewhere. The rubric below records the
-# four standard inputs (source legitimacy, MNPI exposure, usage
-# restrictions, jurisdictional notes) for the DefiLlama feed.
+# 法律审查属于定性评估，并遵循一票否决逻辑：任何严重风险标记，例如未授权抓取或 MNPI
+# 暴露，都优先于其他量化得分。下方评分表记录 DefiLlama 数据源的四项标准输入：来源
+# 合法性、MNPI 暴露、使用限制与司法辖区说明。
 
 # %%
 legal = {
@@ -482,19 +468,14 @@ pl.DataFrame(
 # %% [markdown]
 # ---
 #
-# ## Section 5: Commercial Viability Assessment
+# ## 第 5 节：商业可行性评估
 #
-# Even free data has costs: integration time, maintenance, opportunity cost.
-# We calculate whether the signal justifies the investment.
+# 免费数据同样有成本，包括接入时间、维护成本与机会成本。这里计算信号是否足以覆盖该投资。
 
 # %% [markdown]
-# Even free data has costs: integration hours, ongoing maintenance,
-# engineer attention diverted from other research. The break-even alpha
-# is the gross trading return required to justify the *total* annual
-# cost, scaled to the fraction of AUM that actually deploys this
-# signal. The 3× ROI target below is conservative — research budgets
-# typically demand a multiple of return-over-cost before continuing
-# investment.
+# 免费数据的成本包括接入工时、持续维护，以及从其他研究任务转移过来的工程投入。盈亏平衡
+# alpha 是覆盖**年度总成本**所需的交易毛收益，并按实际部署该信号的 AUM 比例缩放。下方
+# 3 倍投资回报目标较为保守；研究预算通常要求收益成本比达到一定倍数，才会继续投入。
 
 
 # %%
@@ -542,12 +523,9 @@ cost_table = pl.DataFrame(
 cost_table
 
 # %% [markdown]
-# An IC magnitude does not translate directly to basis points of alpha
-# without a full strategy design — portfolio construction, turnover,
-# transaction costs, risk model, and capacity constraints all enter
-# between IC and realised PnL. The numbers below are screening
-# diagnostics that establish whether deeper prototyping is warranted,
-# not deployable performance estimates.
+# 没有完整策略设计时，IC 大小不能直接转换为以基点计量的 alpha。从 IC 到实际损益之间，
+# 还需考虑投资组合构建、换手率、交易成本、风险模型与容量约束。下方数值只是筛选诊断，
+# 用于判断是否值得进一步开发原型，而不是可部署的业绩估计。
 
 # %%
 best_ic = ic_df["IC"].abs().max()
@@ -575,14 +553,13 @@ pl.DataFrame(
 # %% [markdown]
 # ---
 #
-# ## Section 6: Final Evaluation Summary
+# ## 第 6 节：最终评估汇总
 #
-# With all the components in place, we can synthesize an informed decision.
+# 汇总全部组成部分，形成有证据支持的判断。
 
 # %%
-# Build the four-panel dashboard in a SINGLE cell so the inline backend
-# does not capture progressive-render intermediates with only the first
-# (or first two) gauges populated (feedback_split_cell_figure_bug).
+# 在单个单元中构造四面板仪表盘，避免行内绘图后端捕捉渐进渲染的中间状态，出现只显示
+# 第一或前两个仪表的问题，即 `feedback_split_cell_figure_bug`。
 fig = make_subplots(
     rows=2,
     cols=2,
@@ -600,11 +577,11 @@ fig = make_subplots(
     horizontal_spacing=0.12,
 )
 
-# Signal quality gauge
+# 信号质量仪表
 fig.add_trace(
     go.Indicator(
         mode="gauge+number",
-        value=avg_ic * 100,  # Convert to percentage for readability
+        value=avg_ic * 100,  # 转为百分比，便于阅读
         title={"text": "Average |IC| × 100"},
         gauge={
             "axis": {"range": [0, 10]},
@@ -625,7 +602,7 @@ fig.add_trace(
     col=1,
 )
 
-# Data quality gauge
+# 数据质量仪表
 fig.add_trace(
     go.Indicator(
         mode="gauge+number",
@@ -645,7 +622,7 @@ fig.add_trace(
     col=2,
 )
 
-# Rolling IC and cost-benefit panels
+# 滚动 IC 与成本收益面板
 fig.add_trace(
     go.Scatter(
         x=rolling_ic_df["timestamp"],
@@ -660,9 +637,8 @@ fig.add_trace(
     row=2,
     col=1,
 )
-# Add zero line on the rolling-IC subplot. Mixed-spec make_subplots places the
-# row=2,col=1 scatter on the primary x/y axes (indicator subplots don't claim
-# numbered axes), so reference the first scatter axes directly via "x domain".
+# 在滚动 IC 子图上增加零线。混合类型的 `make_subplots` 将第 2 行第 1 列的散点图放在主
+# 横纵轴上；指标子图不占用编号坐标轴，因此通过 `x domain` 直接引用第一个散点图坐标轴。
 fig.add_shape(
     type="line",
     x0=0,
@@ -680,7 +656,7 @@ dimension_scores = [
     min(100, avg_ic * 1000),
     quality.score,
     risk_to_score[legal["mnpi_risk"]],
-    85,  # free data + ~$9k/yr engineering at the median fund size
+    85,  # 免费数据；以中型基金计，工程成本约 9K 美元/年
 ]
 dimension_colors = [
     COLORS["positive"] if s >= 60 else (COLORS["amber"] if s >= 40 else COLORS["negative"])
@@ -706,10 +682,9 @@ fig.update_layout(
     template="plotly_white",
     margin=dict(t=90, b=60, l=60, r=60),
 )
-# Force the rolling-IC subplot (row=2, col=1) x-axis to render as datetime.
-# In mixed-spec make_subplots (indicator + scatter + bar) the subplot xaxis can
-# default to numeric epoch ticks when traces are added before the layout pass;
-# the explicit type+range below pins it to the actual data window.
+# 强制滚动 IC 子图，即第 2 行第 1 列的横轴按日期时间渲染。混合类型的 `make_subplots`
+# 组合指标图、散点图与柱状图时，如果先添加图形轨迹再处理布局，子图横轴可能默认使用数值型
+# Unix 纪元刻度；下方显式指定类型与范围，将其固定到实际数据区间。
 _ts_min = rolling_ic_df["timestamp"].min()
 _ts_max = rolling_ic_df["timestamp"].max()
 fig.update_xaxes(type="date", range=[_ts_min, _ts_max], row=2, col=1)
@@ -718,12 +693,10 @@ fig.update_yaxes(title_text="Dimension Score (0–100)", range=[0, 110], row=2, 
 fig.show()
 
 # %% [markdown]
-# ### Evidence summary
+# ### 证据汇总
 #
-# The framework records measurements; it does not declare a single answer.
-# The table below restates the four-dimension findings together with
-# the most important caveats so a research lead can decide whether to
-# fund a TVL prototype or close the file.
+# 该框架记录测量结果，而不直接给出单一答案。下表汇总四个维度的发现及最重要的限制条件，
+# 供研究负责人判断是投入 TVL 原型，还是终止研究。
 
 # %%
 evidence_summary = pl.DataFrame(
@@ -746,64 +719,46 @@ evidence_summary = pl.DataFrame(
 evidence_summary
 
 # %% [markdown]
-# Reading this evidence:
+# 证据解读：
 #
-# - The **signal** dimension passes the screening bar in magnitude
-#   (`avg |IC|` exceeds 0.05) but the rolling-window analysis shows it
-#   is regime-dependent and the sign flips with horizon, which is
-#   characteristic of mean-reverting rather than directional alpha. A
-#   prototype should test a *reversal* specification before a momentum
-#   one.
-# - The **data** dimension scores well on coverage and completeness but
-#   fails on point-in-time availability — the binding limitation for
-#   any production backtest. Either build a snapshot archive going
-#   forward or accept that historical performance may be optimistic.
-# - The **legal** dimension is clean for the DefiLlama feed itself; the
-#   institutional friction is downstream compliance review of the
-#   underlying smart-contract exposure, not the data acquisition.
-# - The **commercial** dimension is permissive at scale but punishing
-#   at small AUM; the break-even calculation should drive whether the
-#   project even starts.
+# - **信号**维度在强度上通过初筛，`avg |IC|` 超过 0.05；但滚动窗口分析表明它依赖市场
+#   状态，且符号随预测周期翻转，更符合均值回归 alpha，而不是方向性 alpha。原型研究应先
+#   测试反转设定，再测试动量设定；
+# - **数据**维度在覆盖率与完整性上得分较高，但时点数据可用性不通过；这是生产级回测的
+#   关键限制。要么从现在开始建立历史快照档案，要么接受历史业绩可能偏乐观；
+# - **法律**维度中，DefiLlama 数据源本身较为清晰。机构部署的阻力来自对底层智能合约敞口
+#   的下游合规审查，而不是数据获取；
+# - **商业**维度在规模较大时较宽松，在 AUM 较小时成本负担明显。是否启动项目，应由
+#   盈亏平衡计算驱动。
 #
-# None of these dimensions is decisive in isolation. Combine them with
-# the strategy hypothesis and the fund's research-budget constraints
-# before committing to a prototype.
+# 任一维度单独都不足以做最终判断。投入原型开发前，应与策略假设及基金的研究预算约束
+# 一并考虑。
 
 # %% [markdown]
 # ---
 #
-# ## Key Takeaways
+# ## 核心结论
 #
-# 1. **The IC matrix shows horizon-dependent sign flips.** The TVL
-#    z-score reaches IC = -0.28 at the 60-day horizon over the joined
-#    window — strong in magnitude but consistent with mean reversion,
-#    not directional alpha. The 30-day TVL growth signal peaks around
-#    the 14-day horizon and decays past 60 days.
-# 2. **Rolling IC stability is the discriminator.** A point estimate
-#    near 0.10 is uninformative when the rolling 180-day mean sits
-#    close to zero (and turns negative in segments) while the share of
-#    positive windows hovers around 50% — record point IC, rolling
-#    mean, and the share-positive together, never just the headline.
-# 3. **Composite scores are scaffolds.** The data-quality 0-100 score is
-#    only meaningful relative to other datasets scored with the same
-#    rubric; the binding constraint here is the absence of point-in-time
-#    vintages, not the headline number.
-# 4. **Legal clearance is necessary but not sufficient.** Public on-chain
-#    data clears MNPI; institutional deployment still requires a
-#    compliance review of the underlying smart-contract exposure.
-# 5. **Cost recovery scales with AUM.** Free data still costs roughly
-#    \$9,000/year in engineering; small funds need three-digit basis
-#    points of alpha to justify it, large funds need single digits.
+# 1. **IC 矩阵显示符号随预测周期翻转**：在合并样本区间内，TVL z-score 在 60 日预测周期
+#    上达到 IC=-0.28。信号强度较高，但符合均值回归，而不是方向性 alpha。30 日 TVL 增长
+#    信号在 14 日预测周期附近达到峰值，60 日后衰减；
+# 2. **滚动 IC 稳定性是关键判别依据**：如果 180 日滚动均值接近零、部分区间转负，且正值
+#    窗口比例在 50% 左右，则接近 0.10 的单点估计信息有限。应同时记录单点 IC、滚动均值
+#    与正值占比，不能只报告摘要指标；
+# 3. **综合得分只是一套辅助框架**：数据质量的 0 至 100 分只适合与采用同一评分标准的其他数据集
+#    比较。这里的关键约束是缺少时点历史版本，而不是摘要得分；
+# 4. **法律许可必要但不充分**：公开链上数据不构成 MNPI，但机构部署仍需对底层智能合约
+#    敞口做合规审查；
+# 5. **成本回收随 AUM 变化**：免费数据每年仍约需 9,000 美元工程成本。小型基金需要三位数
+#    基点 alpha 才能覆盖，大型基金只需个位数。
 #
-# ## Applying This Framework
+# ## 应用该评估框架
 #
-# The same workflow applies to any alt-data candidate:
+# 同一流程可用于任意另类数据候选项：
 #
-# 1. Load real history; never theorise about availability.
-# 2. Compute signal magnitude *and* stability (point IC + rolling IC + sign behaviour vs horizon).
-# 3. Score data quality on the same axes, treating the composite as relative.
-# 4. Document the legal posture, including downstream compliance
-#    constraints, not just data acquisition.
-# 5. Compute break-even alpha at the relevant fund size.
-# 6. Surface the four-dimension evidence to the research lead — let
-#    them combine it with the strategy hypothesis to make the call.
+# 1. 加载真实历史，不要只在理论上讨论可用性；
+# 2. 同时计算信号强度与稳定性，即单点 IC、滚动 IC，以及符号随预测周期的变化；
+# 3. 使用相同维度评估数据质量，并将综合得分视为相对指标；
+# 4. 记录法律与合规状况，不仅包括数据获取，也包括下游合规约束；
+# 5. 按相应基金规模计算盈亏平衡 alpha；
+# 6. 向研究负责人呈现四个维度的证据，由其结合策略假设做最终判断。

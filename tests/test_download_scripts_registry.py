@@ -1,11 +1,9 @@
-"""Coverage-ratchet tests for the download-script registry.
+"""测试下载脚本 registry 的 coverage ratchet。
 
-``download_all.py`` dispatches by shelling out to the paths in
-``DOWNLOAD_SCRIPTS``. If a downloader is renamed or moved without updating the
-map, dispatch silently degrades to "Script not found" at runtime — invisible to
-CI until a reader hits it. These tests keep the map and the on-disk scripts in
-lock-step, in both directions, and fail when a *new* ``download.py`` is added
-without wiring it in (so coverage can't rot as later beats ship more datasets).
+``download_all.py`` 通过 shell 调用 ``DOWNLOAD_SCRIPTS`` 中登记的路径进行分发。
+如果下载器重命名或移动后未更新映射，运行时会静默退化为 "Script not found"，CI
+通常无法发现，直到读者实际执行。以下测试双向保证映射与磁盘脚本同步；新增
+``download.py`` 却未登记时立即失败，防止后续发布更多数据集时覆盖率退化。
 """
 
 from __future__ import annotations
@@ -18,11 +16,10 @@ import data.download_all as da
 
 DATA_DIR = Path(da.__file__).parent
 
-# The free datasets a reader gets with ``download_all.py --free-only`` (no API
-# key, or a free key). Single source of truth: the registry ratchet below pins
-# that these ship, and ``tests/test_download_coverage.py`` (Phase 4) pins that
-# each keeps a live drift smoke — so a newly shipped free dataset can't land
-# without both a registry entry and an external-drift test.
+# 读者通过 ``download_all.py --free-only`` 获取的免费数据集，无需 API key 或只需
+# 免费 key。该列表是 SSOT：下方 registry ratchet 固定这些脚本必须随仓库发布，
+# ``tests/test_download_coverage.py``（阶段 4）则保证每个脚本都有在线漂移冒烟测试。
+# 新增免费数据集必须同时具备 registry 条目和外部漂移测试。
 FREE_TIER_SCRIPTS = (
     "etfs/market/download.py",
     "crypto/market/download.py",
@@ -37,14 +34,14 @@ FREE_TIER_SCRIPTS = (
 
 
 def _discovered_download_scripts() -> set[str]:
-    """All download scripts on disk, as paths relative to ``data/``."""
+    """返回磁盘上的全部下载脚本，路径相对于 ``data/``。"""
     found = set(DATA_DIR.glob("**/download.py")) | set(DATA_DIR.glob("**/*_download.py"))
     return {str(p.relative_to(DATA_DIR)) for p in found}
 
 
 @pytest.mark.parametrize("script_name,relative_path", sorted(da.DOWNLOAD_SCRIPTS.items()))
 def test_registered_script_exists(script_name, relative_path):
-    """Every entry in DOWNLOAD_SCRIPTS resolves to a real file."""
+    """``DOWNLOAD_SCRIPTS`` 中的每个条目都必须对应真实文件。"""
     assert (DATA_DIR / relative_path).is_file(), (
         f"DOWNLOAD_SCRIPTS['{script_name}'] -> {relative_path} does not exist; "
         "a downloader was renamed/moved without updating download_all.py"
@@ -52,7 +49,7 @@ def test_registered_script_exists(script_name, relative_path):
 
 
 def test_every_download_script_is_registered():
-    """Coverage ratchet: no download script may be orphaned from the registry."""
+    """Coverage ratchet：任何下载脚本都不能游离于 registry 之外。"""
     registered = set(da.DOWNLOAD_SCRIPTS.values())
     discovered = _discovered_download_scripts()
     unregistered = discovered - registered
@@ -63,7 +60,7 @@ def test_every_download_script_is_registered():
 
 
 def test_free_tier_scripts_present():
-    """The free datasets a reader gets with `download_all.py --free-only` all ship."""
+    """``download_all.py --free-only`` 提供的全部免费数据集脚本都必须随仓库发布。"""
     missing = [p for p in FREE_TIER_SCRIPTS if not (DATA_DIR / p).is_file()]
     assert not missing, f"free-tier download scripts missing: {missing}"
 

@@ -1,14 +1,14 @@
-"""Shared utilities for ML4T data download scripts.
+"""ML4T 数据下载脚本共用工具。
 
-Provides:
-- Standardized argument parsing with --dry-run, --data-path, --force, --verbose
-- Standardized path resolution via utils.config
-- YAML config helpers for dataset download scripts
-- Import checking with helpful errors
-- Consistent output formatting
-- Atomic file writes
-- Download summary reporting
-- DataBento cost acknowledgment
+主要功能：
+- 统一解析 ``--dry-run``、``--data-path``、``--force``、``--verbose`` 参数；
+- 通过 ``utils.config`` 统一解析路径；
+- 为数据下载脚本提供 YAML 配置辅助函数；
+- 检查 import，并给出可操作的错误信息；
+- 统一输出格式；
+- 原子写入文件；
+- 输出下载汇总；
+- 要求用户确认 DataBento 成本。
 """
 
 from __future__ import annotations
@@ -23,17 +23,17 @@ _repo_root = Path(__file__).parent.parent
 
 
 # ---------------------------------------------------------------------------
-# Path resolution
+# 路径解析
 # ---------------------------------------------------------------------------
 
 
 def resolve_data_dir(cli_arg: Path | None = None) -> Path:
-    """Resolve data directory with standardized precedence.
+    """按统一优先级解析数据目录。
 
-    Priority:
-    1. CLI argument (highest)
-    2. ML4T_DATA_PATH environment variable (from utils.config)
-    3. <repo>/data (default)
+    优先级：
+    1. CLI 参数，优先级最高；
+    2. ``utils.config`` 提供的 ``ML4T_DATA_PATH`` 环境变量；
+    3. ``<repo>/data``，作为默认值。
     """
     if cli_arg is not None:
         path = Path(cli_arg).expanduser().resolve()
@@ -61,12 +61,12 @@ def resolve_data_dir(cli_arg: Path | None = None) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# Environment
+# 环境变量
 # ---------------------------------------------------------------------------
 
 
 def load_dotenv(env_file: Path | None = None):
-    """Load environment variables from .env file."""
+    """从 ``.env`` 文件加载环境变量。"""
     if env_file is None:
         env_file = _repo_root / ".env"
 
@@ -88,7 +88,7 @@ def load_dotenv(env_file: Path | None = None):
 
 
 def require_env(var: str, hint: str | None = None) -> str:
-    """Get required environment variable or exit with helpful message."""
+    """读取必需环境变量；缺失时输出说明并退出。"""
     value = os.getenv(var)
     if not value:
         print(f"ERROR: {var} not set")
@@ -101,7 +101,7 @@ def require_env(var: str, hint: str | None = None) -> str:
 
 
 def check_import(module: str, install_hint: str):
-    """Check if module can be imported, exit with helpful message if not."""
+    """检查模块能否导入；失败时输出说明并退出。"""
     try:
         __import__(module)
     except ImportError as e:
@@ -112,12 +112,12 @@ def check_import(module: str, install_hint: str):
 
 
 # ---------------------------------------------------------------------------
-# YAML config helpers (from book_config)
+# YAML 配置辅助函数，源自 book_config
 # ---------------------------------------------------------------------------
 
 
 def load_section(config_path: str | Path, section: str) -> dict[str, Any]:
-    """Load a top-level YAML section from a config file."""
+    """从配置文件加载 YAML 顶层配置段。"""
     import yaml
 
     path = Path(config_path).expanduser()
@@ -127,14 +127,14 @@ def load_section(config_path: str | Path, section: str) -> dict[str, Any]:
 
 
 def resolve_storage_path(data_root: Path, configured_path: str | None, fallback: str) -> Path:
-    """Resolve storage path relative to the selected ML4T data root."""
+    """相对于当前 ML4T 数据根目录解析存储路径。"""
     raw_path = configured_path or fallback
     path = Path(raw_path).expanduser()
     return path if path.is_absolute() else data_root / path
 
 
 def flatten_group_values(groups: dict[str, Any], values_key: str) -> list[str]:
-    """Flatten grouped config values like symbols or pairs into a unique ordered list."""
+    """将 symbols、pairs 等分组配置值展平为保持顺序的唯一值列表。"""
     values: list[str] = []
     seen: set[str] = set()
 
@@ -157,7 +157,7 @@ def save_dataset_profile(
     timestamp_col: str = "timestamp",
     symbol_col: str | None = "symbol",
 ) -> Path:
-    """Generate and save a dataset profile next to a data file."""
+    """生成数据集 profile，并保存到数据文件旁。"""
     from ml4t.data.storage.data_profile import generate_profile, get_profile_path, save_profile
 
     path = Path(data_path)
@@ -175,7 +175,7 @@ def save_dataset_profile(
 
 
 def patch_databento_symbology():
-    """Patch databento 0.72.0 bug where insert_metadata expects 'asset' key."""
+    """修补 databento 0.72.0 中 insert_metadata 要求 ``asset`` 键的问题。"""
     try:
         import databento.common.symbology as sym
     except ImportError:
@@ -195,7 +195,7 @@ def patch_databento_symbology():
                         entry["asset"] = entry["symbol"]
 
         class _PatchedMeta:
-            """Thin wrapper that returns fixed mappings."""
+            """返回修正后映射的轻量 wrapper。"""
 
             def __init__(self, orig, fixed_mappings):
                 self._orig = orig
@@ -242,7 +242,7 @@ ESTIMATED COST FOR THIS DOWNLOAD: ${estimated_cost:.2f}
 
 
 def databento_acknowledge(estimated_cost: float, force: bool = False) -> bool:
-    """Display DataBento cost warning and require explicit acknowledgment."""
+    """显示 DataBento 成本警告，并要求显式确认。"""
     print(DATABENTO_WARNING.format(estimated_cost=estimated_cost))
 
     if force:
@@ -270,7 +270,7 @@ def databento_acknowledge(estimated_cost: float, force: bool = False) -> bool:
 
 
 def databento_estimate_only_notice(estimated_cost: float) -> None:
-    """Print cost estimate without prompting for download."""
+    """只输出成本估算，不询问是否下载。"""
     print("\n" + "=" * 70)
     print("DATABENTO COST ESTIMATE (No download - estimate only)")
     print("=" * 70)
@@ -284,19 +284,19 @@ def databento_estimate_only_notice(estimated_cost: float) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Output formatting
+# 输出格式
 # ---------------------------------------------------------------------------
 
 
 def print_section(title: str, char: str = "=", width: int = 60):
-    """Print a formatted section header."""
+    """输出格式化的分段标题。"""
     print("\n" + char * width)
     print(title)
     print(char * width)
 
 
 def atomic_write_parquet(df, path: Path):
-    """Write Polars DataFrame to parquet with atomic rename."""
+    """将 Polars DataFrame 原子写入 parquet。"""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -312,12 +312,12 @@ def atomic_write_parquet(df, path: Path):
 
 
 def get_repo_root() -> Path:
-    """Get repository root directory."""
+    """返回仓库根目录。"""
     return _repo_root
 
 
 def create_base_parser(description: str) -> argparse.ArgumentParser:
-    """Create argument parser with standard ML4T download flags."""
+    """创建带 ML4T 标准下载参数的 argument parser。"""
     parser = argparse.ArgumentParser(
         description=description,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -348,7 +348,7 @@ def create_base_parser(description: str) -> argparse.ArgumentParser:
 
 
 def print_download_summary(stats: dict, dry_run: bool = False) -> None:
-    """Print standardized download summary."""
+    """输出标准化下载汇总。"""
     prefix = "[DRY RUN] " if dry_run else ""
     print_section(f"{prefix}SUMMARY")
     for key, value in stats.items():
@@ -362,7 +362,7 @@ def print_download_summary(stats: dict, dry_run: bool = False) -> None:
 
 
 def print_dry_run_notice() -> None:
-    """Print notice that this is a dry run."""
+    """输出当前为 dry run 的提示。"""
     print("\n" + "=" * 60)
     print("DRY RUN - No data will be downloaded")
     print("Remove --dry-run to actually download")

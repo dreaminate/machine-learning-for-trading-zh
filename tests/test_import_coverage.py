@@ -1,19 +1,14 @@
-"""Scanner-driven import-coverage test.
+"""由扫描器驱动的 import 覆盖测试。
 
-Uses ``envs.scan_imports`` to extract every third-party top-level import
-that appears anywhere in the book's source code, then verifies each one
-that's expected to resolve in the current Docker image actually does.
+测试使用 ``envs.scan_imports`` 提取全书源码中出现的所有第三方顶层 import，
+再确认当前 Docker 镜像应支持的包均可实际导入。
 
-The point of this test is **drift detection**. When a chapter adds a
-new dependency, the scanner picks it up automatically — no hand-edited
-list to remember to update. If the new package isn't installed in the
-image a reader built (or isn't classified in ``IMAGE_OVERRIDES``), the
-test fails loudly instead of waiting for a reader to hit the missing
-import mid-notebook.
+本测试用于检测依赖漂移。章节新增依赖后，扫描器会自动发现，无需人工维护包清单。
+如果新包未安装在读者构建的镜像中，或未在 ``IMAGE_OVERRIDES`` 中正确分类，测试会
+直接失败，避免读者运行到 notebook 中途才遇到缺失 import。
 
-The current image is taken from the ``ML4T_IMAGE`` environment variable
-(defaulting to ``"ml4t"``). Each Docker image's entrypoint should set
-``ML4T_IMAGE=<image-id>`` so the right set of imports gets exercised.
+当前镜像由环境变量 ``ML4T_IMAGE`` 指定，默认值为 ``"ml4t"``。每个 Docker 镜像的
+entrypoint 都应设置 ``ML4T_IMAGE=<image-id>``，以测试对应的 import 集合。
 """
 
 from __future__ import annotations
@@ -32,13 +27,13 @@ from envs.scan_imports import (
     try_import,
 )
 
-# The default image for agent / CI runs without an explicit ML4T_IMAGE
+# agent 或 CI 未显式设置 ML4T_IMAGE 时使用的默认镜像
 _DEFAULT_IMAGE = "ml4t"
 
 
 @pytest.fixture(scope="module")
 def scanned_imports() -> set[str]:
-    """Run the scanner once per module — it walks the whole tree."""
+    """每个测试模块只运行一次扫描器；该操作会遍历整个源码树。"""
     return scan_repo()
 
 
@@ -48,15 +43,15 @@ def classified(scanned_imports) -> dict[str, set[str]]:
 
 
 # -----------------------------------------------------------------------------
-# Sanity: the scanner finds things
+# 基本检查：扫描器能够发现依赖
 # -----------------------------------------------------------------------------
 
 
 def test_scanner_discovers_reasonable_number_of_external_imports(scanned_imports) -> None:
-    """A healthy scan finds 50-200 third-party imports across 27 chapters +
-    9 case studies. Outside that envelope indicates the filter is broken
-    (too few: stdlib/first-party leaking in; too many: everything is being
-    called third-party).
+    """正常扫描应在 27 章和 9 个案例中发现 50 至 200 个第三方 import。
+
+    数量超出该区间通常说明筛选器失效：过少可能把第三方包误判为标准库或项目内部包，
+    过多则可能把所有 import 都归为第三方。
     """
     assert 50 <= len(scanned_imports) <= 200, (
         f"Scanner found {len(scanned_imports)} external imports — "
@@ -65,20 +60,20 @@ def test_scanner_discovers_reasonable_number_of_external_imports(scanned_imports
 
 
 def test_scanner_finds_core_stack(scanned_imports) -> None:
-    """The book's core stack must appear in every scan."""
+    """每次扫描都必须发现本书的核心技术栈。"""
     core = {"numpy", "pandas", "polars", "matplotlib", "scipy", "sklearn", "torch"}
     missing = core - scanned_imports
     assert not missing, f"core stack packages not detected: {missing}"
 
 
 def test_scanner_excludes_stdlib(scanned_imports) -> None:
-    """Basic regression: no stdlib name should appear in external imports."""
+    """基本回归检查：外部 import 集合中不得出现标准库名称。"""
     stdlib_leak = scanned_imports & {"os", "sys", "json", "pathlib", "re", "ast"}
     assert not stdlib_leak, f"stdlib names leaked into external set: {stdlib_leak}"
 
 
 def test_scanner_excludes_first_party(scanned_imports) -> None:
-    """First-party names must be auto-filtered by the scanner."""
+    """扫描器必须自动过滤项目内部包名。"""
     first_party_leak = scanned_imports & {
         "utils",
         "data",
@@ -89,20 +84,20 @@ def test_scanner_excludes_first_party(scanned_imports) -> None:
 
 
 # -----------------------------------------------------------------------------
-# Classification invariants
+# 分类不变量
 # -----------------------------------------------------------------------------
 
 
 def test_every_image_override_targets_a_valid_image() -> None:
-    """Every package in IMAGE_OVERRIDES must map to a recognized image id."""
+    """``IMAGE_OVERRIDES`` 中的每个包都必须映射到已识别的镜像 ID。"""
     invalid = {pkg: img for pkg, img in IMAGE_OVERRIDES.items() if img not in VALID_IMAGES}
     assert not invalid, f"packages mapped to unknown images: {invalid}"
 
 
 def test_every_override_target_appears_in_at_least_one_source_file(scanned_imports) -> None:
-    """Trim dead entries: a package in IMAGE_OVERRIDES should actually be
-    imported somewhere. If none of the code uses it, the classification
-    entry is stale.
+    """清理无效项：``IMAGE_OVERRIDES`` 中的包必须至少在一处源码中被导入。
+
+    如果代码已不再使用该包，对应分类项就是陈旧配置。
     """
     stale = set(IMAGE_OVERRIDES) - scanned_imports
     assert not stale, (
@@ -112,7 +107,7 @@ def test_every_override_target_appears_in_at_least_one_source_file(scanned_impor
 
 
 def test_classify_groups_partition_the_scanned_set(classified, scanned_imports) -> None:
-    """The union of all image buckets must equal the scanned set (no orphans)."""
+    """所有镜像分组的并集必须等于扫描结果，不能留下未分类的包。"""
     union: set[str] = set()
     for bucket in classified.values():
         union |= bucket
@@ -120,16 +115,15 @@ def test_classify_groups_partition_the_scanned_set(classified, scanned_imports) 
 
 
 # -----------------------------------------------------------------------------
-# The real test: every expected import resolves in this image
+# 核心检查：当前镜像中的每个预期 import 都能成功解析
 # -----------------------------------------------------------------------------
 
 
 def test_every_expected_import_resolves_in_current_image(classified) -> None:
-    """Attempt to import every package the scanner classified for this image.
+    """逐一导入扫描器归入当前镜像的所有包。
 
-    The image id comes from ``$ML4T_IMAGE`` (default ``ml4t``). Each Docker
-    entrypoint should set this variable. Running pytest locally picks up
-    the default.
+    镜像 ID 来自 ``$ML4T_IMAGE``，默认值为 ``ml4t``。每个 Docker entrypoint
+    都应设置该变量；本地运行 pytest 时使用默认值。
     """
     image = os.environ.get("ML4T_IMAGE", _DEFAULT_IMAGE)
     expected = sorted(classified[image])
@@ -149,7 +143,7 @@ def test_every_expected_import_resolves_in_current_image(classified) -> None:
 
 
 # -----------------------------------------------------------------------------
-# Smoke: first-party packages we ship must import too (readers installed us)
+# 冒烟检查：仓库提供的项目内部包也必须能够导入
 # -----------------------------------------------------------------------------
 
 
@@ -166,7 +160,6 @@ def test_every_expected_import_resolves_in_current_image(classified) -> None:
     ],
 )
 def test_first_party_modules_import(module: str) -> None:
-    """First-party packages must load cleanly — regression guard for refactors
-    that break the data/* or case_studies/* package tree."""
+    """项目内部包必须正常加载，用于防止重构破坏 ``data/*`` 或 ``case_studies/*`` 包树。"""
     ok, err = try_import(module)
     assert ok, f"first-party import failed: {module}: {err[:200]}"

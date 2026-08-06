@@ -6,7 +6,7 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
-#       jupytext_version: 1.19.1
+#       jupytext_version: 1.19.3
 #   kernelspec:
 #     display_name: Python 3 (ipykernel)
 #     language: python
@@ -14,31 +14,30 @@
 # ---
 
 # %% [markdown]
-# # ETFs: Label Engineering
+# # ETF：标签工程
 #
-# This notebook implements label engineering for the ETFs case study.
-# Labels encode the economic hypothesis: can risk-adjusted momentum predict
-# forward returns across a multi-asset ETF universe?
+# 本 notebook 为 ETF 案例研究构建标签。标签对应的经济假设是：在多资产 ETF
+# 投资范围内，风险调整后的动量能否预测未来收益？
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# - Compute regression labels at 21-day (primary) and 5-day (variant) horizons
-# - Construct cross-sectional quintile labels for relative ranking prediction
-# - Filter to eligible ETFs before computing quintiles (point-in-time)
-# - Evaluate label quality: class balance, IC of raw momentum baseline
-# - Generate walk-forward CV configuration from `setup.yaml`
+# - 计算 21 日（主要期限）与 5 日（对照期限）的回归标签
+# - 构建用于相对排序预测的截面五分位数标签
+# - 计算五分位数前，按 point-in-time 原则筛选当时可交易的 ETF
+# - 从类别平衡和原始动量基线 IC 两方面评估标签质量
+# - 根据 `setup.yaml` 生成 walk-forward CV 配置
 #
-# ## Book Reference
+# ## 教材对应内容
 #
-# Chapter 7, Section 7.2 (Label Engineering)
+# 第 7 章第 7.2 节（标签工程）
 #
-# ## Prerequisites
+# ## 前置条件
 #
-# - [`01_feasibility_analysis`](01_feasibility_analysis.ipynb) must have been run (produces `eligibility.csv`)
-# - ETF data available via `load_etfs()`
+# - 已运行 [`01_feasibility_analysis`](01_feasibility_analysis.ipynb)，并生成 `eligibility.csv`
+# - 可通过 `load_etfs()` 获取 ETF 数据
 
 # %%
-"""ETFs: Label Engineering."""
+"""ETF 案例研究：标签工程。"""
 
 import warnings
 
@@ -56,22 +55,20 @@ LABELS_DIR = CASE_DIR / "labels"
 
 
 def as_float(value: object | None) -> float | None:
-    """Convert Polars scalar outputs to plain float for summaries."""
+    """将 Polars 标量输出转为普通 float，便于汇总展示。"""
     if value is None:
         return None
     return float(str(value))
 
 
 # %%
-# Production defaults — Papermill injects overrides for CI
+# 生产环境默认值：CI 运行时由 Papermill 注入覆盖参数。
 
 # %% [markdown]
-# ## 1. Load Data
+# ## 1. 加载数据
 #
-# Load ETF prices and point-in-time eligibility. The eligibility table
-# ensures quintile labels are computed only on ETFs that were tradable at
-# each decision date, avoiding inflation of the cross-section breadth
-# in early years.
+# 加载 ETF 价格和 point-in-time 可交易资格。资格表确保每个决策日的五分位数标签
+# 只基于当时可交易的 ETF 计算，避免人为扩大早期年份的截面宽度。
 
 # %%
 prices = (
@@ -80,7 +77,7 @@ prices = (
     .sort(["symbol", "timestamp"])
 )
 
-# Load eligibility table from 01_feasibility_analysis.py
+# 加载 `01_feasibility_analysis.py` 生成的资格表。
 eligibility = pl.read_csv(CASE_DIR / "eligibility.csv")
 
 n_assets = prices["symbol"].n_unique()
@@ -90,27 +87,27 @@ print(f"Date range: {date_range}")
 print(f"Eligibility: {len(eligibility):,} (asset, year) pairs")
 
 # %% [markdown]
-# **Note**: The `close` column from `load_etfs()` is adjusted for splits and
-# dividends (verified in [`01_feasibility_analysis`](01_feasibility_analysis.ipynb) via SPY 2006 price level check).
+# **说明**：`load_etfs()` 返回的 `close` 列已对拆股和分红进行复权。
+# [`01_feasibility_analysis`](01_feasibility_analysis.ipynb) 已通过核对 SPY 在 2006 年的价格水平验证这一点。
 
 # %% [markdown]
-# ## 2. Label Functions
+# ## 2. 标签函数
 #
-# Two label types:
+# 这里定义两类标签：
 #
-# 1. **Regression** (`fwd_ret_Nd`): Simple forward return over $N$ trading days.
-#    Non-overlapping at monthly cadence avoids serial correlation in targets.
+# 1. **回归标签**（`fwd_ret_Nd`）：未来 $N$ 个交易日的简单收益率。
+#    按月取样时，各标签窗口不重叠，可以降低目标变量的序列相关性。
 #
-# 2. **Quintile classification** (`fwd_quintile_Nd`): Cross-sectional quintile of
-#    forward returns. Ranks ETFs relative to peers at each date. Computed only
-#    on eligible ETFs to keep quintile boundaries meaningful.
+# 2. **五分位数分类标签**（`fwd_quintile_Nd`）：前瞻收益率的截面五分位数。
+#    每个日期都按 ETF 相对于同类标的的收益排序，并且只使用当时具备交易资格的 ETF，
+#    从而保证分位数边界具有实际意义。
 
 
 # %%
 def create_regression_labels(df: pl.DataFrame, horizon: int = 21) -> pl.DataFrame:
-    """Create forward return labels for regression.
+    """创建用于回归任务的前瞻收益率标签。
 
-    Uses close-to-close returns shifted forward by `horizon` trading days.
+    使用向前移动 `horizon` 个交易日的收盘价计算 close-to-close 收益率。
     """
     return df.with_columns(
         (pl.col("close").shift(-horizon).over("symbol") / pl.col("close") - 1).alias(
@@ -120,40 +117,39 @@ def create_regression_labels(df: pl.DataFrame, horizon: int = 21) -> pl.DataFram
 
 
 # %% [markdown]
-# ## 3. Apply Labels
+# ## 3. 生成标签
 #
-# We compute two label types:
-# - `fwd_ret_21d`: Primary regression label (matches monthly rebalancing)
-# - `fwd_ret_5d`: Variant regression label (tests weekly horizon)
+# 计算两个期限的回归标签：
+# - `fwd_ret_21d`：主要回归标签，与月度调仓频率对应
+# - `fwd_ret_5d`：对照回归标签，用于检验周度预测期限
 
 # %%
 labels_df = prices.sort(["symbol", "timestamp"])
 
-# Regression labels at two horizons
+# 生成两个期限的回归标签。
 labels_df = create_regression_labels(labels_df, horizon=21)
 labels_df = create_regression_labels(labels_df, horizon=5)
 print("Created regression labels: fwd_ret_21d, fwd_ret_5d")
 
 # %% [markdown]
-# ## 4. Label Distribution Summary
+# ## 4. 标签分布汇总
 
 # %%
-# Regression 21d
+# 21 日回归标签
 ret21 = labels_df.select("fwd_ret_21d").drop_nulls()
 print(f"Regression (fwd_ret_21d): {len(ret21):,} samples")
 print(f"  Mean: {ret21['fwd_ret_21d'].mean():.4f}, Std: {ret21['fwd_ret_21d'].std():.4f}")
 
-# Regression 5d
+# 5 日回归标签
 ret5 = labels_df.select("fwd_ret_5d").drop_nulls()
 print(f"\nRegression (fwd_ret_5d): {len(ret5):,} samples")
 print(f"  Mean: {ret5['fwd_ret_5d'].mean():.4f}, Std: {ret5['fwd_ret_5d'].std():.4f}")
 
 # %% [markdown]
-# ### Label Autocorrelation
+# ### 标签自相关
 #
-# With daily labels at a 21-day horizon, consecutive labels overlap by 20 days,
-# creating strong mechanical autocorrelation. This has implications for IC
-# estimation (requires HAC adjustment) and purge gap sizing.
+# 对 21 日期限的日频标签而言，相邻标签有 20 个交易日的窗口重叠，因此会产生较强的
+# 机械性自相关。这会影响 IC 推断（需要 HAC 调整）以及 purge gap 的设定。
 
 # %%
 spy_labels = labels_df.filter(pl.col("symbol") == "SPY").sort("timestamp")
@@ -167,36 +163,35 @@ for lag in acf_lags:
         print(f"  Lag {lag:2d}: {acf_val:.3f}")
 
 # %% [markdown]
-# ## 5. Baseline IC: Raw Momentum vs Labels
+# ## 5. 基线 IC：原始动量与标签
 #
-# Before feature engineering, we establish baseline signal quality.
-# The IC of raw 126-day momentum against each label type sets the bar
-# that engineered features must clear.
+# 在特征工程之前，先建立信号质量基线。原始 126 日动量相对于各期限标签的 IC，
+# 是后续工程化特征需要超越的基准。
 
 # %%
-# Compute raw 126d momentum as baseline signal
+# 计算原始 126 日动量，作为基线信号。
 baseline_df = labels_df.with_columns(
     (pl.col("close") / pl.col("close").shift(126).over("symbol") - 1).alias("raw_mom_126d")
 ).drop_nulls(subset=["raw_mom_126d", "fwd_ret_21d"])
 
 
-# IC = rank correlation between signal and label
+# IC 等于信号与标签之间的秩相关系数。
 def compute_ic_by_date(df: pl.DataFrame, signal_col: str, label_col: str) -> pl.DataFrame:
-    """Compute cross-sectional rank IC at each date."""
-    # Rank both signal and label within each date
+    """计算每个日期的截面秩 IC。"""
+    # 在每个日期内分别对信号和标签排序。
     ranked = df.with_columns(
         pl.col(signal_col).rank().over("timestamp").alias("_signal_rank"),
         pl.col(label_col).rank().over("timestamp").alias("_label_rank"),
     )
 
-    # Pearson correlation of ranks = Spearman IC
+    # 秩之间的 Pearson 相关系数等于 Spearman IC。
     ic_by_date = (
         ranked.group_by("timestamp")
         .agg(
             pl.corr("_signal_rank", "_label_rank").alias("ic"),
             pl.len().alias("n"),
         )
-        .filter(pl.col("n") >= 20)  # Need sufficient cross-section for reliable IC
+        .filter(pl.col("n") >= 20)  # 保留具有足够截面宽度的日期，以提高 IC 可靠性。
         .sort("timestamp")
     )
     return ic_by_date
@@ -204,7 +199,7 @@ def compute_ic_by_date(df: pl.DataFrame, signal_col: str, label_col: str) -> pl.
 
 ic_21d = compute_ic_by_date(baseline_df, "raw_mom_126d", "fwd_ret_21d")
 
-# Also compute for 5d label
+# 同时计算 5 日标签对应的 IC。
 baseline_5d = labels_df.with_columns(
     (pl.col("close") / pl.col("close").shift(126).over("symbol") - 1).alias("raw_mom_126d")
 ).drop_nulls(subset=["raw_mom_126d", "fwd_ret_5d"])
@@ -226,19 +221,17 @@ print(f"  vs fwd_ret_21d: {_fmt_ic(ic_21d_mean, ic_21d['ic'])}")
 print(f"  vs fwd_ret_5d:  {_fmt_ic(ic_5d_mean, ic_5d['ic'])}")
 
 # %% [markdown]
-# **Interpretation**: The baseline IC sets expectations for downstream feature
-# engineering. The IC range for 126-day momentum against monthly returns is
-# consistent with the cross-asset momentum literature (Moskowitz, Ooi, and
-# Pedersen 2012). The 5-day label IC helps assess whether weekly rebalancing
-# could improve signal capture despite higher turnover costs.
+# **结果解读**：基线 IC 给出了后续特征工程的合理预期。126 日动量相对于月度收益的
+# IC 区间与跨资产动量文献（Moskowitz、Ooi 与 Pedersen，2012）基本一致。
+# 5 日标签 IC 用于判断：在换手成本更高的情况下，周度调仓能否提高信号捕获能力。
 
 # %% [markdown]
-# ## 6. Save Artifacts
+# ## 6. 保存研究产物
 #
-# Outputs:
-# - `labels/fwd_ret_21d.parquet` -- Primary regression label
-# - `labels/fwd_ret_5d.parquet` -- Variant regression label
-# - `cv_config.json` -- Walk-forward CV configuration
+# 输出文件：
+# - `labels/fwd_ret_21d.parquet`：主要回归标签
+# - `labels/fwd_ret_5d.parquet`：对照期限回归标签
+# - `cv_config.json`：walk-forward CV 配置
 
 # %%
 labels_out = labels_df
@@ -246,7 +239,7 @@ label_keys = ["timestamp", "symbol"]
 
 LABELS_DIR.mkdir(parents=True, exist_ok=True)
 
-# Regression labels
+# 保存回归标签。
 labels_out.select(label_keys + ["fwd_ret_21d"]).drop_nulls().write_parquet(
     LABELS_DIR / "fwd_ret_21d.parquet"
 )
@@ -255,23 +248,21 @@ labels_out.select(label_keys + ["fwd_ret_5d"]).drop_nulls().write_parquet(
 )
 print("Saved labels/fwd_ret_21d.parquet, labels/fwd_ret_5d.parquet")
 
-# CV config
+# 保存 CV 配置。
 cv_config = get_cv_config("etfs")
 cv_config.to_json(CASE_DIR / "config" / "cv_config.json")
 print(f"Saved cv_config.json (n_splits={cv_config.n_splits})")
 # %% [markdown]
-# ## 7. Results Collection
+# ## 7. 汇总结果
 
 # %%
 # %% [markdown]
-# ## Key Takeaways
+# ## 主要结论
 #
-# 1. **Two regression horizons** (21d primary, 5d variant) enable horizon
-#    sensitivity analysis: if IC is higher at 5d, weekly rebalancing may
-#    improve signal capture despite higher costs
-# 2. **Baseline IC** of raw 126d momentum establishes the bar for Ch8 features
-# 3. **CV config** saved from `setup.yaml` ensures downstream chapters use
-#    identical walk-forward splits
+# 1. **两个回归期限**（21 日为主、5 日为对照）支持期限敏感性分析。如果 5 日 IC
+#    更高，说明即使交易成本上升，周度调仓仍可能改善信号捕获效果。
+# 2. 原始 126 日动量的**基线 IC**为第 8 章特征设定了比较基准。
+# 3. 根据 `setup.yaml` 保存的 **CV 配置**确保后续章节使用完全相同的
+#    walk-forward 划分。
 #
-# **Next**: `03_financial_features.py` builds engineered features and evaluates them
-# against these labels.
+# **下一步**：`03_financial_features.py` 将构建工程化特征，并基于这些标签进行评估。

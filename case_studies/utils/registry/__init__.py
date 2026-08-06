@@ -1,14 +1,13 @@
-"""Unified experiment registry with content-addressed storage.
+"""采用内容寻址存储的统一实验 registry。
 
-Three-level entity model::
+三级实体模型::
 
     training_run → prediction_set → backtest_run
 
-Each level is identified by a deterministic hash of its spec (the
-identity-defining configuration).  The DB is a lean queryable index;
-the filesystem ``spec.json`` is the source of truth.
+每一级都由 spec，即定义身份的配置，生成确定性 hash 作为标识。数据库是精简、
+可查询的索引；文件系统中的 ``spec.json`` 是事实来源。
 
-Usage::
+用法::
 
     from case_studies.utils.registry import (
         build_training_spec,
@@ -23,28 +22,28 @@ Usage::
         load_prediction_metrics,
     )
 
-    # Build spec from preset + context
+    # 根据 preset 与上下文构建 spec
     spec = build_training_spec("gbm", "leaves_15_huber", "fwd_ret_21d",
                                n_folds=8, max_bin=63)
 
-    # Register a training run
+    # 登记训练运行
     training_hash = register_training_run("etfs", spec=spec)
 
-    # Register predictions at a checkpoint
+    # 登记检查点预测
     prediction_hash = register_prediction_set(
         "etfs", training_hash,
         checkpoint_value=150, checkpoint_kind="tree_limit",
         predictions=predictions_df,
     )
 
-    # Register metrics for those predictions
+    # 登记对应预测指标
     register_prediction_metrics("etfs", prediction_hash, {
         "ic_mean": 0.031,
         "ic_std": 0.015,
     })
 """
 
-# --- completeness ---
+# 完整性
 from .completeness import (
     BacktestRunStatus,
     TrainingRunStatus,
@@ -54,7 +53,7 @@ from .completeness import (
     training_run_status,
 )
 
-# --- metrics ---
+# 指标
 from .metrics import (
     compute_backtest_fold_metrics,
     compute_classification_metrics_from_predictions,
@@ -63,7 +62,7 @@ from .metrics import (
     compute_regression_vs_binary_auc,
 )
 
-# --- queries ---
+# 查询
 from .queries import (
     backfill_stages,
     backtest_dir,
@@ -88,7 +87,7 @@ from .queries import (
     training_dir,
 )
 
-# --- registration ---
+# 登记
 from .registration import (
     register_backtest_fold_metrics,
     register_backtest_metrics,
@@ -101,7 +100,7 @@ from .registration import (
     register_training_run,
 )
 
-# --- specs ---
+# spec
 from .specs import (
     DEFAULT_SEED,
     HASH_LENGTH,
@@ -114,7 +113,7 @@ from .specs import (
     training_hash_from_spec,
 )
 
-# --- store ---
+# 存储
 from .store import (
     REGISTRY_SCHEMA_SQL,
     VALID_STAGES,
@@ -122,7 +121,7 @@ from .store import (
 )
 
 __all__ = [
-    # specs
+    # spec
     "DEFAULT_SEED",
     "HASH_LENGTH",
     "canonical_json",
@@ -132,11 +131,11 @@ __all__ = [
     "backtest_hash_from_parts",
     "load_preset",
     "build_training_spec",
-    # store
+    # 存储
     "REGISTRY_SCHEMA_SQL",
     "VALID_STAGES",
     "get_training_dir",
-    # registration
+    # 登记
     "register_training_run",
     "register_epoch_checkpoint",
     "register_prediction_set",
@@ -146,20 +145,20 @@ __all__ = [
     "register_backtest_metrics",
     "register_backtest_fold_metrics",
     "register_paired_metrics",
-    # completeness
+    # 完整性
     "TrainingRunStatus",
     "BacktestRunStatus",
     "training_run_status",
     "backtest_run_status",
     "skip_training_if_complete",
     "skip_backtest_if_complete",
-    # metrics
+    # 指标
     "compute_prediction_fold_metrics",
     "compute_backtest_fold_metrics",
     "compute_fold_metrics_from_predictions",
     "compute_classification_metrics_from_predictions",
     "compute_regression_vs_binary_auc",
-    # queries
+    # 查询
     "load_training_runs",
     "load_prediction_sets",
     "load_prediction_metrics",

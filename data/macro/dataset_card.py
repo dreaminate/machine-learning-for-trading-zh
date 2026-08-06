@@ -1,21 +1,21 @@
 # %% [markdown]
-# # FRED Macro Indicators Dataset
+# # FRED 宏观指标数据集
 #
-# Treasury yields and economic indicators for regime filtering.
+# 用于市场状态筛选的美国国债收益率与经济指标。
 #
-# | Property | Value |
+# | 属性 | 取值 |
 # |----------|-------|
-# | **Provider** | FRED (Federal Reserve) |
-# | **Asset Class** | Macro/Economic |
-# | **Frequency** | Daily (treasury), Monthly (economic) |
-# | **Series** | 17+ indicators |
-# | **Coverage** | 2000-2025 |
-# | **Size** | ~5 MB |
-# | **API Key** | `FRED_API_KEY` (free) |
-# | **Loader** | `load_macro()` |
+# | **数据提供方** | FRED（Federal Reserve） |
+# | **资产类别** | 宏观/经济 |
+# | **频率** | 国债日频、经济指标月频 |
+# | **序列** | 17 项以上指标 |
+# | **覆盖区间** | 2000-2025 |
+# | **数据大小** | 约 5 MB |
+# | **API Key** | `FRED_API_KEY`，免费 |
+# | **加载器** | `load_macro()` |
 
 # %%
-"""FRED Macro Indicators - download, explore, and update workflow."""
+"""FRED 宏观指标的数据下载、探索与更新流程。"""
 
 import json
 import os
@@ -25,17 +25,17 @@ import polars as pl
 import yaml
 from dotenv import load_dotenv
 
-# Load environment variables
+# 加载环境变量
 load_dotenv()
 
 # %% [markdown]
-# ## 1. Configuration
+# ## 1. 配置
 #
-# The macro series are defined in `config.yaml`. Primary use: Treasury yields
-# for regime filtering (risk-on/risk-off based on yield curve slope).
+# 宏观序列在 `config.yaml` 中定义，主要用于根据收益率曲线斜率判断 risk-on/risk-off
+# 状态，并据此进行策略状态筛选。
 
 # %%
-# Load and display configuration
+# 加载并显示配置
 config_path = Path("config.yaml")
 config = yaml.safe_load(config_path.read_text())
 macro_config = config["macro"]
@@ -52,25 +52,25 @@ for group_name, info in macro_config["series"].items():
             print(f"    - {s}")
 
 # %% [markdown]
-# ## 2. API Key Setup
+# ## 2. API Key 配置
 #
-# FRED requires a free API key.
+# FRED 需要免费 API key。
 #
-# ### Getting a FRED API Key
+# ### 获取 FRED API Key
 #
-# 1. Go to [FRED API Key Signup](https://fredaccount.stlouisfed.org/login/secure/)
-# 2. Create a free account or sign in
-# 3. Navigate to **API Keys** and create a new key
-# 4. Add to your `.env` file in the repository root:
+# 1. 打开 [FRED API Key 注册页](https://fredaccount.stlouisfed.org/login/secure/)；
+# 2. 创建免费账户或登录；
+# 3. 进入 **API Keys** 并创建新 key；
+# 4. 将 key 写入仓库根目录的 `.env` 文件：
 #
 # ```bash
 # FRED_API_KEY=your-32-character-api-key
 # ```
 #
-# FRED is free with generous rate limits (120 requests/minute).
+# FRED 免费使用，rate limit 为每分钟 120 次请求。
 
 # %%
-# Verify API key is configured
+# 检查 API key 是否已配置
 api_key = os.getenv("FRED_API_KEY")
 if api_key:
     print(f"FRED_API_KEY: {api_key[:8]}... (configured)")
@@ -80,15 +80,15 @@ else:
     print("Add to .env file: FRED_API_KEY=your-key-here")
 
 # %% [markdown]
-# ## 3. Download Data
+# ## 3. 下载数据
 #
-# The download fetches multiple economic series and aligns them to a daily calendar.
-# Different series have different native frequencies (daily, weekly, monthly, quarterly).
+# 下载流程获取多条经济序列，并对齐到日频日历。各序列原始频率可能为日频、周频、
+# 月频或季频。
 
 # %%
-# Key macro indicators with native frequency
+# 主要宏观指标及其原始频率
 FRED_SERIES = {
-    # Daily series
+    # 日频序列
     "DFF": ("Fed Funds Rate", "daily"),
     "DGS10": ("10-Year Treasury", "daily"),
     "DGS2": ("2-Year Treasury", "daily"),
@@ -96,14 +96,14 @@ FRED_SERIES = {
     "DGS30": ("30-Year Treasury", "daily"),
     "T10Y2Y": ("10Y-2Y Spread", "daily"),
     "VIXCLS": ("VIX Volatility Index", "daily"),
-    # Weekly series
+    # 周频序列
     "ICSA": ("Initial Jobless Claims", "weekly"),
-    # Monthly series
+    # 月频序列
     "CPIAUCSL": ("CPI All Urban Consumers", "monthly"),
     "UNRATE": ("Unemployment Rate", "monthly"),
     "PAYEMS": ("Non-Farm Payrolls", "monthly"),
     "INDPRO": ("Industrial Production", "monthly"),
-    # Quarterly series
+    # 季频序列
     "GDP": ("Gross Domestic Product", "quarterly"),
 }
 
@@ -111,12 +111,12 @@ FRED_SERIES = {
 def download_macro_data(
     dry_run: bool = False, force: bool = False, series: list[str] | None = None
 ):
-    """Download macro data from FRED.
+    """从 FRED 下载宏观数据。
 
-    Args:
-        dry_run: If True, show what would be downloaded without doing it
-        force: If True, re-download even if data exists
-        series: Specific series to download (default: all from FRED_SERIES)
+    参数：
+        dry_run: 为 True 时只显示待下载内容，不执行下载。
+        force: 为 True 时即使数据已存在也重新下载。
+        series: 指定待下载序列；默认下载 FRED_SERIES 中的全部序列。
     """
     from ml4t.data.providers import FREDProvider
 
@@ -126,8 +126,8 @@ def download_macro_data(
     if not api_key and not dry_run:
         raise ValueError("FRED_API_KEY not set. See API Key Setup section.")
 
-    # Load config for date range (resolved relative to this script for cwd-independence;
-    # __file__ is undefined in papermill/notebook execution, so fall back to cwd).
+    # 从配置加载日期区间。路径相对当前脚本解析，不依赖 cwd；在 papermill/notebook
+    # 执行中 __file__ 未定义时，回退到 cwd。
     try:
         here = Path(__file__).parent
     except NameError:
@@ -154,17 +154,17 @@ def download_macro_data(
             print(f"  {series_id:12s} ({freq:9s}) {name}")
         return
 
-    # Check existing
+    # 检查已有数据
     if output_path.exists() and not force:
         existing = pl.read_parquet(output_path)
         print(f"\nData already exists ({len(existing):,} rows).")
         print("Use force=True to re-download.")
         return existing
 
-    # Initialize provider
+    # 初始化数据提供方
     provider = FREDProvider(api_key=api_key)
 
-    # Download each series
+    # 逐条下载序列
     all_series = []
     print(f"\nDownloading {len(series_to_download)} series...")
     for series_id, (name, frequency) in series_to_download.items():
@@ -176,7 +176,7 @@ def download_macro_data(
                 end=macro_config["end"],
                 frequency=frequency,
             )
-            # Rename close to series_id
+            # 将 close 重命名为 series_id
             series_df = df.select(
                 [
                     pl.col("timestamp").cast(pl.Date).alias("date"),
@@ -193,7 +193,7 @@ def download_macro_data(
     if not all_series:
         raise RuntimeError("No series downloaded!")
 
-    # Create daily date range for alignment
+    # 创建日频日期区间以便对齐
     from datetime import datetime
 
     dates = pl.date_range(
@@ -203,13 +203,13 @@ def download_macro_data(
     )
     result = pl.DataFrame({"date": dates})
 
-    # Join all series and forward-fill
+    # 连接全部序列并向前填充
     for series_df in all_series:
         series_col = [c for c in series_df.columns if c != "date"][0]
         result = result.join(series_df, on="date", how="left")
         result = result.with_columns(pl.col(series_col).forward_fill())
 
-    # Save
+    # 保存数据
     output_dir.mkdir(parents=True, exist_ok=True)
     result.write_parquet(output_path)
 
@@ -222,27 +222,27 @@ def download_macro_data(
 
 
 # %% [markdown]
-# ### Download All Series
+# ### 下载全部序列
 
 # %%
-# Uncomment to download all macro data
+# 取消下一行注释即可下载全部宏观数据
 # download_macro_data()
 
 # %% [markdown]
-# ### Dry Run (Preview)
+# ### Dry Run（预览）
 
 # %%
 download_macro_data(dry_run=True)
 
 # %% [markdown]
-# ## 4. Load and Explore
+# ## 4. 加载与探索
 #
-# Once downloaded, use the loader throughout the book:
+# 下载完成后，全书统一使用以下 loader：
 
 # %%
 from data import load_macro
 
-# Load all macro data
+# 加载全部宏观数据
 df = load_macro()
 
 print(f"Shape: {df.shape}")
@@ -251,18 +251,18 @@ print(f"Date range: {df['timestamp'].min()} to {df['timestamp'].max()}")
 print(f"Memory: {df.estimated_size('mb'):.1f} MB")
 
 # %%
-# Schema
+# 数据结构（Schema）
 df.schema
 
 # %%
-# Preview
+# 预览
 df.head(10)
 
 # %% [markdown]
-# ### Treasury Yield Statistics
+# ### 美国国债收益率统计
 
 # %%
-# Treasury yield summary
+# 美国国债收益率汇总
 yield_cols = [c for c in df.columns if c.startswith("dgs")]
 if yield_cols:
     print("Treasury Yield Summary:")
@@ -273,10 +273,10 @@ if yield_cols:
         )
 
 # %% [markdown]
-# ### Yield Curve Slope
+# ### 收益率曲线斜率
 
 # %%
-# Yield curve slope (10Y - 2Y)
+# 收益率曲线斜率（10Y - 2Y）
 if all(c in df.columns for c in ["dgs10", "dgs2"]):
     df_with_slope = df.with_columns((pl.col("dgs10") - pl.col("dgs2")).alias("yield_curve_slope"))
 
@@ -287,12 +287,12 @@ if all(c in df.columns for c in ["dgs10", "dgs2"]):
     print(f"  % Inverted (< 0): {(slope < 0).sum() / len(slope) * 100:.1f}%")
 
 # %% [markdown]
-# ## 5. Data Profile
+# ## 5. 数据 Profile
 
 # %%
 from utils import ML4T_DATA_PATH
 
-# Check for existing profile
+# 检查已有 profile
 profile_path = ML4T_DATA_PATH / "macro" / "profile.json"
 
 if profile_path.exists():
@@ -306,77 +306,77 @@ else:
     print("Generate with: python generate_profiles.py --dataset macro")
 
 # %% [markdown]
-# ## 6. Loader Options
+# ## 6. Loader 选项
 #
-# The loader supports filtering by series and date range:
+# loader 支持按序列和日期区间筛选：
 
 # %%
-# Specific series
+# 指定序列
 yields_only = load_macro(series=["DGS2", "DGS10", "DGS30"])
 print(f"Treasury yields only: {yields_only.shape}")
 
 # %%
-# Date range
+# 日期区间
 recent = load_macro(start_date="2020-01-01")
 print(f"2020 onwards: {recent.shape}")
 
 # %%
-# Combined filters
+# 组合筛选
 filtered = load_macro(
     series=["DGS10", "DGS2", "VIXCLS"], start_date="2020-01-01", end_date="2023-12-31"
 )
 print(f"Yields + VIX, 2020-2023: {filtered.shape}")
 
 # %% [markdown]
-# ## 7. Documentation
+# ## 7. 参考资料
 #
 # ### FRED API
 # - [FRED API Documentation](https://fred.stlouisfed.org/docs/api/)
 # - [API Key Request](https://fredaccount.stlouisfed.org/login/secure/)
-# - Rate limit: 120 requests/minute (generous)
+# - Rate limit：每分钟 120 次请求。
 #
-# ### Regime Filtering
+# ### 市场状态筛选
 #
-# The yield curve slope is commonly used for regime detection:
+# 收益率曲线斜率常用于识别市场状态：
 #
-# | Slope Range | Regime | Interpretation |
+# | 斜率区间 | 状态 | 含义 |
 # |-------------|--------|----------------|
-# | > 0.5% | Risk-on | Normal economic expansion |
-# | 0% to 0.5% | Caution | Late cycle |
-# | < 0% | Risk-off | Inverted curve, recession signal |
+# | > 0.5% | Risk-on | 正常经济扩张 |
+# | 0%-0.5% | 谨慎 | 经济周期后段 |
+# | < 0% | Risk-off | 收益率曲线倒挂，可能预示衰退 |
 #
-# Chapter 6 strategies use this for conditional signal weighting.
+# 第 6 章策略据此对信号进行条件权重调整。
 #
-# ### Data Quality Notes
-# - Treasury yields are daily (excluding weekends/holidays)
-# - Economic series are forward-filled to daily alignment
-# - VIX is close price (not intraday high)
+# ### 数据质量说明
+# - 国债收益率为日频，不含周末与节假日；
+# - 经济序列通过向前填充对齐到日频；
+# - VIX 使用收盘值，不是日内最高值。
 
 # %% [markdown]
-# ## 8. Updating Data
+# ## 8. 更新数据
 #
-# To update with the latest data:
+# 更新到最新数据：
 #
 # ```python
-# # Update all series
+# # 更新全部序列
 # download_macro_data()
 #
-# # Force full re-download
+# # 强制重新下载全部数据
 # download_macro_data(force=True)
 # ```
 #
-# **Tip**: Update the `end` date in `config.yaml` before re-downloading.
+# **提示**：重新下载前先更新 `config.yaml` 中的 `end` 日期。
 
 # %% [markdown]
-# ## Summary
+# ## 小结
 #
-# | Item | Value |
+# | 项目 | 取值 |
 # |------|-------|
-# | Series | 13+ (treasury yields, economic indicators) |
-# | Frequency | Daily (aligned from native frequencies) |
-# | Coverage | 2000-2025 |
-# | Provider | FRED (free API key) |
-# | Config | `config.yaml` |
-# | Loader | `load_macro(series, start_date, end_date)` |
+# | 序列 | 13 项以上，包括国债收益率与经济指标 |
+# | 频率 | 日频，由各原始频率对齐 |
+# | 覆盖区间 | 2000-2025 |
+# | 数据提供方 | FRED，免费 API key |
+# | 配置 | `config.yaml` |
+# | 加载器 | `load_macro(series, start_date, end_date)` |
 #
-# **Primary use**: Yield curve slope for regime filtering in strategy signals.
+# **主要用途**：使用收益率曲线斜率对策略信号进行市场状态筛选。

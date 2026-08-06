@@ -13,47 +13,45 @@
 # ---
 
 # %% [markdown]
-# # Information-Driven Bars: Beyond Time Sampling
+# # 信息驱动 Bar：超越等时间间隔采样
 #
-# **Chapter 3: Market Microstructure**
+# **第 3 章：市场微观结构**
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
+# ## 研究目的
 #
-# Build the four bar families §3.4 walks through (time, tick, volume, dollar
-# plus imbalance/run information bars) from a single AAPL ITCH trading day,
-# compare their statistical properties (normality, autocorrelation), and
-# generate the Figure 3.4 sampling-comparison panel.
+# 使用 AAPL 单个 ITCH 交易日，构造 3.4 节介绍的各类 bar：时间 bar、tick bar、成交量 bar、
+# 成交额 bar，以及不平衡 bar 和游程 bar；比较其统计性质，包括正态性和自相关，并生成
+# 图 3.4 的采样方法比较面板。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# After completing this notebook, you will be able to:
-# - Construct tick, volume, dollar, and imbalance bars from raw trades using
-#   `ml4t.engineer.bars` (vectorized polars + numba).
-# - Quantify the gain in normality (lower JB stat, lower kurtosis) when moving
-#   from time bars to volume/dollar bars.
-# - Apply Lee-Ready aggressor-side classification on ITCH (which lacks the
-#   aggressor field) and contrast tick-test vs midpoint-based imbalance bars.
+# 完成本 Notebook 后，你应能够：
+# - 使用基于向量化 Polars 与 Numba 的 `ml4t.engineer.bars`，根据原始成交构造 tick bar、
+#   成交量 bar、成交额 bar 与不平衡 bar；
+# - 比较从时间 bar 切换到成交量或成交额 bar 后正态性的改善，表现为更低的 JB 统计量
+#   与峰度；
+# - 对不含主动方字段的 ITCH 数据应用 Lee-Ready 主动买卖方分类，并比较 tick test 与
+#   基于报价中点的不平衡 bar。
 #
-# ## Book reference
+# ## 教材位置
 #
-# Section §3.4, *The Art of Sampling: From Ticks to Bars*. Notebook generates
-# Figure 3.4 (2-hour window, 10:00-12:00 ET).
+# 3.4 节“采样的艺术：从 Tick 到 Bar”。本 Notebook 生成图 3.4，时间窗口为
+# 10:00 至 12:00（美国东部时间），共 2 小时。
 #
-# ## Prerequisites
+# ## 先修条件
 #
-# - Parsed ITCH `P`/`A`/`F`/`D`/`X`/`E`/`C`/`U` parquets at the canonical
-#   loader path (output of `01_itch_parser`). The Lee-Ready section
-#   reconstructs the LOB on the fly from these messages.
+# - 统一 loader 路径下已解析的 ITCH `P`/`A`/`F`/`D`/`X`/`E`/`C`/`U` Parquet，
+#   即 `01_itch_parser` 的输出。Lee-Ready 部分会根据这些消息动态重建 LOB。
 #
 # ---
 
 # %% [markdown]
-# ## Setup
+# ## 环境设置
 
 # %%
-"""Information-Driven Bars — constructing tick, volume, dollar, and imbalance bars from raw trades."""
+"""根据原始成交构造 tick、成交量、成交额与不平衡 bar。"""
 
 import warnings
 
@@ -66,7 +64,7 @@ import polars as pl
 import seaborn as sns
 from limit_orderbook import classify_trades_lee_ready
 
-# ML4T Engineer - Bar samplers
+# ML4T Engineer bar 采样器
 from ml4t.engineer.bars import (
     DollarBarSampler,
     FixedTickImbalanceBarSampler,
@@ -82,27 +80,27 @@ from utils.paths import get_output_dir
 # %% tags=["parameters"]
 SYMBOL = "AAPL"
 TRADING_DATE = "2020-01-30"
-MAX_TRADES = 0  # 0 = all trades
+MAX_TRADES = 0  # 0 表示使用全部成交
 
 # %%
 sns.set_style("whitegrid")
 
-# Normalize MAX_TRADES: 0 means no limit
+# 标准化 MAX_TRADES：0 表示不设上限
 if MAX_TRADES == 0:
     MAX_TRADES = None
 
 # %%
-# Input: Pre-parsed ITCH messages from canonical data location
+# 输入：统一数据目录中预先解析的 ITCH 消息
 MESSAGE_DIR = load_nasdaq_itch(get_base_path=True)
 
-# Output: This notebook's bar outputs
+# 输出：本 Notebook 生成的 bar
 OUTPUT_DIR = get_output_dir(3, "nasdaq_itch") / "bars"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 print(f"Input directory (messages): {MESSAGE_DIR}")
 print(f"Output directory (bars): {OUTPUT_DIR}")
 
-# Validate parsed ITCH data — produced by 01_itch_parser or Rust parser
+# 核验由 `01_itch_parser` 或 Rust 解析器生成的 ITCH 数据
 assert MESSAGE_DIR.exists(), (
     f"Parsed ITCH data not found at {MESSAGE_DIR}.\n"
     "Run the ITCH pipeline first:\n"
@@ -114,56 +112,51 @@ assert "P" in msg_types, f"Trade messages (P) not found in {MESSAGE_DIR}. Availa
 print(f"\nAvailable message types: {msg_types}")
 
 # %% [markdown]
-# ## 1. Load Trade Data from ITCH
+# ## 1. 从 ITCH 加载成交数据
 #
-# We use trade messages (type 'P') from ITCH data. These represent actual
-# executions on the exchange, providing the raw tick stream for bar construction.
+# 使用 ITCH 数据中类型为 `P` 的成交消息。这些消息代表交易所中的真实成交，为 bar 构造
+# 提供原始逐笔成交序列。
 
 
 # %%
 def load_itch_trades(symbol: str, max_trades: int | None = None) -> pl.DataFrame:
-    """Load trade messages from ITCH parquet files, tick-test classified.
+    """从 ITCH Parquet 加载成交消息，并使用 tick test 分类。
 
-    Args:
-        symbol: Stock symbol to filter
-        max_trades: Maximum (chronological) trades to return
+    参数：
+        symbol: 待筛选的股票代码；
+        max_trades: 按时间顺序返回的最大成交笔数。
 
-    The ml4t.engineer.bars module expects:
-    - timestamp: datetime column
-    - price: numeric price
-    - volume: trade size
-    - side: 1 for buyer-initiated, -1 for seller-initiated
+    `ml4t.engineer.bars` 模块要求以下字段：
+    - `timestamp`：日期时间列；
+    - `price`：数值价格；
+    - `volume`：成交量；
+    - `side`：主动买入为 1，主动卖出为 -1。
 
-    ITCH Trade (P) messages carry ``buy_sell_indicator='B'`` for *every*
-    execution — the field reflects the resting (non-displayed) order's side,
-    not the aggressor, so it cannot signal direction. We therefore infer the
-    aggressor with the **tick test** (Lee & Ready 1991): an uptick is
-    buyer-initiated (+1), a downtick seller-initiated (-1), and a zero-tick
-    inherits the previous non-zero direction. This is the cheap ~78%-accurate
-    classifier; §7 reconstructs the LOB for the ~94%-accurate Lee-Ready
-    quote-midpoint version and contrasts the two.
+    ITCH 成交（P）消息中，每笔成交的 `buy_sell_indicator` 均为 `'B'`。该字段表示簿中
+    非显示委托的方向，而不是主动成交方，不能用于判断交易方向。因此使用 **tick test**
+    （Lee & Ready, 1991）推断主动方：价格上涨记为主动买入（+1），价格下跌记为主动卖出
+    （-1），零价格变动继承前一个非零方向。该低成本分类器的准确率约为 78%；第 7 节将
+    重建 LOB，使用准确率约 94% 的 Lee-Ready 报价中点方法，并比较两者。
     """
     trade_dir = MESSAGE_DIR / "P"
     assert trade_dir.exists(), f"No trade data at {trade_dir}"
 
-    # Use lazy scan with predicate pushdown for efficiency
-    # Filter is pushed down to parquet read, reducing memory
+    # 使用支持谓词下推的惰性扫描，提高效率
+    # 将筛选条件下推到 Parquet 读取阶段，减少内存占用
     df = (
         pl.scan_parquet(trade_dir / "*.parquet")
         .filter(pl.col("stock") == symbol)
         .collect()
-        # The tick test is path-dependent, so classify on the chronological
-        # stream (and take the first N chronological trades, not an arbitrary
-        # parquet-order slice, when capped).
+        # Tick test 依赖成交路径，因此必须在按时间排序的序列上分类。设置上限时，取时间上
+        # 最早的 N 笔成交，而不是按任意 Parquet 顺序截取。
         .sort("timestamp")
         .with_columns((pl.col("price") / 10000).alias("price"))
     )
     if max_trades is not None:
         df = df.head(max_trades)
 
-    # Tick test: sign of the price change, with zero-ticks carried forward from
-    # the last directional trade. The very first trade has no predecessor, so it
-    # defaults to buyer-initiated.
+    # Tick test：使用价格变化的符号；零价格变动继承上一笔有方向成交。首笔成交没有前序
+    # 记录，默认记为主动买入。
     trades = (
         df.with_columns(
             pl.when(pl.col("price").diff() > 0)
@@ -195,13 +188,13 @@ def load_itch_trades(symbol: str, max_trades: int | None = None) -> pl.DataFrame
 
 
 # %% [markdown]
-# **Note**: The `classify_trades_lee_ready` function is imported from `utils.limit_orderbook` where
-# it shares the correct LOB reconstruction logic with `02_itch_lob_reconstruction`.
-# This ensures consistent order pool tracking and proper handling of Replace (U) chains.
+# **注意**：`classify_trades_lee_ready` 从 `utils.limit_orderbook` 导入，与
+# `02_itch_lob_reconstruction` 共用同一套 LOB 重建逻辑，确保委托池跟踪一致，并正确处理
+# Replace（U）消息链。
 
 # %%
-# Load trades for our symbol
-# Initialize variables for graceful handling when data missing
+# 加载目标股票的成交
+# 预先初始化变量，使数据缺失时可以平稳处理
 all_trades = None
 trades = None
 time_1m = None
@@ -226,42 +219,40 @@ if MESSAGE_DIR.exists():
         print(f"  Dollar volume: ${(all_trades['price'] * all_trades['volume']).sum():,.0f}")
 
 # %%
-# Filter to regular trading hours (9:30 AM - 4:00 PM ET)
-# Note: ITCH timestamps are in US/Eastern (exchange local time), timezone-naive.
-# This filter assumes the data is already in ET. For DST-aware filtering,
-# you would need to localize timestamps first.
+# 筛选常规交易时段：9:30 至 16:00（美国东部时间）
+# 注意：ITCH 时间戳使用 US/Eastern，即交易所当地时间，但不含时区信息。以下筛选假设数据
+# 已经采用美国东部时间。若要正确处理夏令时，需先为时间戳指定时区。
 if all_trades is not None and len(all_trades) > 0:
     start_time = pd.Timestamp(f"{TRADING_DATE} 09:30:00")
     end_time = pd.Timestamp(f"{TRADING_DATE} 16:00:00")
 
     trades = all_trades.filter(
         (pl.col("timestamp") >= start_time) & (pl.col("timestamp") <= end_time)
-    ).sort("timestamp")  # Must be sorted for group_by_dynamic
+    ).sort("timestamp")  # group_by_dynamic 要求按 timestamp 排序
 
     print(f"\nTrades in regular hours: {len(trades):,}")
     print(f"Pre-market trades excluded: {len(all_trades) - len(trades):,}")
 
 # %% [markdown]
-# ## 2. Create All Bar Types Using ml4t.engineer
+# ## 2. 使用 ml4t.engineer 构造全部 Bar 类型
 #
-# The `ml4t.engineer.bars` module provides vectorized bar construction:
-# - **TickBarSampler**: Fixed number of trades per bar
-# - **VolumeBarSampler**: Fixed total volume per bar
-# - **DollarBarSampler**: Fixed dollar volume per bar
-# - **FixedTickImbalanceBarSampler**: Bars close when the signed tick imbalance
-#   exceeds a fixed threshold (stable; avoids the adaptive feedback loop)
-# - **TickRunBarSampler**: Bars close when a "run" of same-side trades exceeds expected length
+# `ml4t.engineer.bars` 模块提供向量化的 bar 构造方法：
+# - **TickBarSampler**：每根 bar 包含固定成交笔数；
+# - **VolumeBarSampler**：每根 bar 包含固定成交量；
+# - **DollarBarSampler**：每根 bar 包含固定成交额；
+# - **FixedTickImbalanceBarSampler**：带符号的 tick 不平衡度超过固定阈值时结束 bar；
+#   该方法稳定，可避免自适应反馈循环；
+# - **TickRunBarSampler**：同方向成交的游程超过预期长度时结束 bar。
 #
-# The imbalance and run families are signed: they need a buyer/seller label per
-# trade. Here that label is the **tick test** computed at load time (§1); §7
-# rebuilds the imbalance family with the more accurate Lee-Ready quote-midpoint
-# classifier and contrasts the two.
+# 不平衡 bar 与游程 bar 均有方向，需要为每笔成交提供买卖方标签。这里使用第 1 节加载时
+# 计算的 **tick test** 标签；第 7 节将使用更准确的 Lee-Ready 报价中点分类器重新构造
+# 不平衡 bar，并比较两者。
 
 # %%
 if trades is not None and len(trades) > 0:
     print("Creating bars using ml4t.engineer...")
 
-    # Time bars using Polars resample (standard approach)
+    # 使用 Polars 重采样构造时间 bar
     time_1m = (
         trades.group_by_dynamic("timestamp", every="1m")
         .agg(
@@ -278,40 +269,37 @@ if trades is not None and len(trades) > 0:
     )
     print(f"Time bars (1-min): {len(time_1m):,}")
 
-    # Tick bars - 100 trades per bar (AAPL has fewer trades than NVDA)
+    # Tick bar：每根 100 笔成交；AAPL 的成交笔数少于 NVDA
     tick_sampler = TickBarSampler(ticks_per_bar=100)
     tick_bars = tick_sampler.sample(trades)
     print(f"Tick bars (100): {len(tick_bars):,}")
 
-    # Volume bars - 10K shares per bar (AAPL pre-split had ~$320 price)
+    # 成交量 bar：每根 10K 股；拆股前 AAPL 价格约为 320 美元
     volume_sampler = VolumeBarSampler(volume_per_bar=10_000)
     volume_bars = volume_sampler.sample(trades)
     print(f"Volume bars (10K): {len(volume_bars):,}")
 
-    # Dollar bars - $3M per bar (adjusted for ~$320 price)
+    # 成交额 bar：每根 3M 美元；根据约 320 美元的价格调整
     dollar_sampler = DollarBarSampler(dollars_per_bar=3_000_000)
     dollar_bars = dollar_sampler.sample(trades)
     print(f"Dollar bars ($3M): {len(dollar_bars):,}")
 
 # %%
-# Imbalance bars - close when the signed tick imbalance exceeds a fixed threshold
-# AFML tick-imbalance statistic: θ = Σ b_t (fixed threshold, not adaptive E[θ_T])
+# 不平衡 bar：带符号的 tick 不平衡度超过固定阈值时结束
+# AFML 的 tick 不平衡统计量：θ = Σ b_t，使用固定阈值，而不是自适应 E[θ_T]
 if trades is not None and len(trades) > 0:
-    # A meaningful imbalance/run bar needs genuine two-sided flow. Require BOTH
-    # directions to be present — an all-one-side stream (e.g. the raw ITCH
-    # buy_sell_indicator before tick-test classification) would make signed
-    # imbalance monotonic and degenerate the bars into near-tick bars.
+    # 有意义的不平衡 bar 和游程 bar 需要真实的双边订单流，因此必须同时存在两个方向。若
+    # 成交序列只有单一方向，例如 tick test 分类前的原始 ITCH `buy_sell_indicator`，带符号
+    # 不平衡度会单调变化，使不平衡 bar 退化为近似 tick bar。
     n_buy = trades.filter(pl.col("side") == 1).height
     n_sell = trades.filter(pl.col("side") == -1).height
     has_valid_sides = n_buy > 0 and n_sell > 0
 
-    # Use a FIXED imbalance threshold rather than the adaptive (EWMA) sampler.
-    # The adaptive E[θ_T] = E[T] × |2P[b=1] − 1| feeds back on its own bar
-    # lengths and threshold-spirals on persistently one-sided flow — the
-    # instability this section warns about. The fixed-threshold sampler the
-    # library recommends for production is stable and reproducible. threshold=20
-    # yields ~130 imbalance bars on this ~15k-trade AAPL day (comparable to the
-    # volume/dollar bars above).
+    # 使用固定不平衡阈值，而不是自适应 EWMA 采样器。自适应阈值
+    # E[θ_T] = E[T] × |2P[b=1] − 1| 会对自身 bar 长度形成反馈；订单流持续单边时，阈值会
+    # 螺旋上升，产生本节所述不稳定性。工具库建议实际使用固定阈值采样器，因其稳定且可
+    # 复现。`threshold=20` 在约 15K 笔成交的 AAPL 当日样本上生成约 130 根不平衡 bar，
+    # 与上方成交量和成交额 bar 的数量接近。
     if has_valid_sides:
         imbalance_sampler = FixedTickImbalanceBarSampler(threshold=20)
         imbalance_bars = imbalance_sampler.sample(trades)
@@ -321,14 +309,14 @@ if trades is not None and len(trades) > 0:
         imbalance_bars = pl.DataFrame()
 
 # %%
-# Run bars - close when cumulative run count exceeds expected threshold
-# AFML formula: θ = max(cumulative_buys, cumulative_sells)
-# Bars form when one side dominates, signaling sustained directional flow
+# 游程 bar：累计同向成交笔数超过预期阈值时结束
+# AFML 公式：θ = max(累计主动买入笔数, 累计主动卖出笔数)
+# 一侧占据主导时形成 bar，表示持续的方向性订单流
 if trades is not None and len(trades) > 0 and has_valid_sides:
     try:
         run_sampler = TickRunBarSampler(
-            expected_ticks_per_bar=50,  # Initial E[T]
-            alpha=0.001,  # small EWMA decay: keeps the adaptive threshold stable
+            expected_ticks_per_bar=50,  # 初始 E[T]
+            alpha=0.001,  # 较小的 EWMA 衰减系数，使自适应阈值保持稳定
         )
         run_bars = run_sampler.sample(trades)
         print(f"Tick run bars: {len(run_bars):,}")
@@ -340,30 +328,30 @@ elif trades is not None and len(trades) > 0:
     run_bars = pl.DataFrame()
 
 # %% [markdown]
-# ## 3. Compare Statistical Properties
+# ## 3. 比较统计性质
 #
-# We compare key properties that affect ML model performance:
-# - **Return distribution**: Closer to normal is better
-# - **Autocorrelation**: Lower is better (more IID)
-# - **Heteroskedasticity**: More stable variance is better
+# 比较会影响机器学习模型表现的关键性质：
+# - **收益率分布**：越接近正态分布越好；
+# - **自相关**：越低越好，表示更接近独立同分布（IID）；
+# - **异方差性**：方差越稳定越好。
 
 
 # %%
 def analyze_returns(bars: pl.DataFrame, bar_type: str) -> dict | None:
-    """Analyze return statistics for a bar type."""
+    """分析指定 bar 类型的收益率统计量。"""
     if "close" not in bars.columns or len(bars) < 10:
         return None
 
-    # Convert to pandas for scipy stats
+    # 转为 pandas，供 scipy.stats 使用
     returns = bars["close"].pct_change().drop_nulls().to_numpy()
 
     if len(returns) < 10:
         return None
 
-    # Normality test (Jarque-Bera)
+    # Jarque-Bera 正态性检验
     jb_stat, jb_pval = stats.jarque_bera(returns)
 
-    # Autocorrelation at lag 1
+    # 一阶自相关
     autocorr = np.corrcoef(returns[:-1], returns[1:])[0, 1] if len(returns) > 1 else 0
 
     return {
@@ -381,7 +369,7 @@ def analyze_returns(bars: pl.DataFrame, bar_type: str) -> dict | None:
 
 # %%
 if time_1m is not None:
-    # Analyze all bar types
+    # 分析全部 bar 类型
     results = []
 
     bar_list = [
@@ -391,7 +379,7 @@ if time_1m is not None:
         (dollar_bars, "Dollar ($3M)"),
         (imbalance_bars, "Imbalance"),
     ]
-    # Add run bars if available
+    # 若可用，则加入游程 bar
     if run_bars is not None and len(run_bars) > 0:
         bar_list.append((run_bars, "Run"))
 
@@ -405,16 +393,16 @@ if time_1m is not None:
     print(stats_df.round(4).to_string())
 
 # %% [markdown]
-# ### Interpretation
+# ### 结果解读
 #
-# | Metric | Meaning | Better Value |
-# |--------|---------|--------------|
-# | JB Stat | Distance from normality | Lower |
-# | Autocorr | Serial dependence | Closer to 0 |
-# | Kurtosis | Fat tails (excess over 3) | Lower |
+# | 指标 | 含义 | 更优取值 |
+# |------|------|----------|
+# | JB 统计量 | 与正态分布的距离 | 越低越好 |
+# | 自相关 | 序列依赖程度 | 越接近 0 越好 |
+# | 峰度 | 厚尾程度，即超过 3 的部分 | 越低越好 |
 
 # %% [markdown]
-# ## 4. Visualize Return Distributions
+# ## 4. 可视化收益率分布
 
 # %%
 if time_1m is not None:
@@ -433,12 +421,12 @@ if time_1m is not None:
         ax = axes[i]
         if "close" in bars.columns and len(bars) > 10:
             returns = bars["close"].pct_change().drop_nulls().to_numpy() * 100
-            returns = returns[(returns > -2) & (returns < 2)]  # Clip outliers
+            returns = returns[(returns > -2) & (returns < 2)]  # 截断极端值
 
             if len(returns) > 5:
                 ax.hist(returns, bins=50, density=True, alpha=0.7, color="steelblue")
 
-                # Overlay normal distribution
+                # 叠加正态分布
                 x = np.linspace(returns.min(), returns.max(), 100)
                 ax.plot(
                     x,
@@ -453,7 +441,7 @@ if time_1m is not None:
             ax.set_ylabel("Density")
             ax.legend()
 
-    # Hide empty subplot
+    # 隐藏空子图
     axes[5].axis("off")
 
     plt.suptitle(f"{SYMBOL} - Return Distributions by Bar Type ({TRADING_DATE})", fontsize=14)
@@ -461,10 +449,9 @@ if time_1m is not None:
     plt.show()
 
 # %% [markdown]
-# ## 5. Bar Duration Analysis
+# ## 5. Bar 形成间隔分析
 #
-# Information-driven bars have variable duration - they are faster during
-# high activity periods and slower during quiet periods.
+# 信息驱动 bar 的形成间隔可变：市场活跃时形成较快，平静时形成较慢。
 
 # %%
 if tick_bars is not None:
@@ -480,7 +467,7 @@ if tick_bars is not None:
     for i, (bars, name) in enumerate(bar_types):
         ax = axes[i // 2, i % 2]
 
-        # Calculate duration between bars
+        # 计算相邻 bar 之间的形成间隔
         timestamps = bars["timestamp"].to_numpy()
         if len(timestamps) > 1:
             durations = np.diff(timestamps).astype("timedelta64[s]").astype(float)
@@ -503,32 +490,29 @@ if tick_bars is not None:
     plt.show()
 
 # %% [markdown]
-# ## 6. Buy/Sell Volume Decomposition
+# ## 6. 买卖成交量分解
 #
-# The ml4t.engineer bar samplers track buy and sell volume separately from the
-# per-trade `side` label. Because **ITCH Trade (P) messages do not carry true
-# aggressor direction** — the `buy_sell_indicator` field is uniformly 'B' for
-# every trade in this dataset — the decomposition below rests on the **tick-test**
-# classification from §1, not an exchange-provided aggressor field. Treat it as a
-# ~78%-accurate proxy.
+# `ml4t.engineer` bar 采样器根据逐笔成交的 `side` 标签分别跟踪主动买入量与主动卖出量。
+# **ITCH 成交（P）消息不包含真实主动方方向**；本数据集中每笔成交的
+# `buy_sell_indicator` 均为 `'B'`。因此，下方分解基于第 1 节的 **tick test** 分类，而不是
+# 交易所提供的主动方字段，应将其视为准确率约 78% 的替代估计。
 #
-# More accurate alternatives:
-# - **Lee-Ready algorithm**: compare trade price to quote midpoint (§7 below)
-# - **Order matching**: track which book side was reduced by execution
-# - **DataBento MBO+MBP-1**: harmonized data with a true trade-direction field
+# 更准确的替代方法：
+# - **Lee-Ready 算法**：将成交价格与报价中点比较，见下方第 7 节；
+# - **委托匹配**：跟踪成交减少了订单簿的哪一侧；
+# - **Databento MBO+MBP-1**：提供经过统一处理的真实成交方向字段。
 
 # %%
 if volume_bars is not None and "buy_volume" in volume_bars.columns:
-    # Check if we have actual buy/sell variance
+    # 检查是否存在真实的买卖方向差异
     volume_bars_pd = volume_bars.to_pandas()
     has_sell_volume = volume_bars_pd["sell_volume"].sum() > 0
 
     if has_sell_volume:
         print("=== Order Flow Analysis ===\n")
 
-        # Compute signed imbalance in [-1, 1]. buy_volume/sell_volume are unsigned
-        # (uint32), so cast to float BEFORE subtracting — an unsigned difference
-        # underflows to ~2^32 on every sell-dominated bar.
+        # 计算位于 [-1,1] 的带符号不平衡度。`buy_volume` 和 `sell_volume` 是无符号 uint32，
+        # 因此相减前必须转为浮点数；否则每根卖方主导 bar 的无符号差值会下溢到约 2^32。
         buy_v = volume_bars_pd["buy_volume"].astype("float64")
         sell_v = volume_bars_pd["sell_volume"].astype("float64")
         volume_bars_pd["imbalance"] = (buy_v - sell_v) / (buy_v + sell_v)
@@ -546,7 +530,7 @@ if volume_bars is not None and "buy_volume" in volume_bars.columns:
     if volume_bars_pd["sell_volume"].sum() > 0:
         fig, axes = plt.subplots(1, 2, figsize=(14, 5))
 
-        # Imbalance over time
+        # 不平衡度随时间变化
         ax = axes[0]
         colors = ["green" if x > 0 else "red" for x in volume_bars_pd["imbalance"]]
         ax.bar(
@@ -561,7 +545,7 @@ if volume_bars is not None and "buy_volume" in volume_bars.columns:
         ax.set_xlabel("Bar Index")
         ax.set_ylabel("(Buy - Sell) / Total")
 
-        # Imbalance vs returns
+        # 不平衡度与收益率
         ax = axes[1]
         volume_bars_pd["return"] = volume_bars_pd["close"].pct_change()
         ax.scatter(
@@ -580,32 +564,31 @@ if volume_bars is not None and "buy_volume" in volume_bars.columns:
         plt.show()
 
 # %% [markdown]
-# ## 7. Lee-Ready Trade Classification
+# ## 7. Lee–Ready 成交方向分类
 #
-# Since ITCH Trade (P) messages don't provide aggressor direction, we implement
-# the **Lee-Ready algorithm** to classify trades. **Validated accuracy: ~94%**
-# (compared to ~78% for tick-test alone; see `15_itch_lee_ready` for details).
+# ITCH 成交（P）消息不提供主动方方向，因此使用 **Lee-Ready 算法**分类成交。
+# **验证准确率约为 94%**；单独使用 tick test 约为 78%，详见
+# `15_itch_lee_ready`。
 #
-# **Quote test** (primary):
-# - Compare trade price to midpoint of best bid/ask
-# - Price > midpoint → buy-initiated
-# - Price < midpoint → sell-initiated
+# **报价检验（Quote Test）**，作为主要方法：
+# - 将成交价格与最优买卖报价中点比较；
+# - 成交价 > 中间价 → 主动买入；
+# - 成交价 < 中间价 → 主动卖出。
 #
-# **Tick test** (fallback for trades at midpoint):
-# - Uptick from previous trade → buy
-# - Downtick → sell
-# - Zero tick → use last tick direction
+# **Tick test**，用于报价中点上的成交：
+# - 相对前一笔成交价格上涨 → 主动买入；
+# - 向下跳动（downtick）→ 卖出；
+# - 零价格变动 → 使用上一笔成交方向。
 #
-# **Why tick-test alone fails**: 83% of consecutive trades have the same price.
-# The continuous tick test carries forward the previous direction, but errors
-# propagate and decorrelate from actual aggressor intent.
+# **单独使用 tick test 容易失效的原因**：83% 的连续成交价格相同。连续 tick test 会延续
+# 前一个方向，但误差会持续传播，逐渐偏离真实主动方意图。
 #
-# This requires reconstructing the LOB state at each trade timestamp—see
-# `02_itch_lob_reconstruction` for the complete LOB state machine.
+# 该方法需要在每个成交时间戳重建 LOB 状态；完整 LOB 状态机见
+# `02_itch_lob_reconstruction`。
 
 # %%
-# Lee-Ready classification (slower but accurate)
-# Only run in full mode due to computational cost
+# Lee-Ready 分类速度较慢，但更准确
+# 计算成本较高，因此只在完整模式下运行
 lee_ready_trades = None
 lee_ready_imbalance_bars = None
 
@@ -615,8 +598,8 @@ if MESSAGE_DIR.exists():
     print("(Using shared utils.limit_orderbook with correct order pool tracking)\n")
 
     try:
-        # Use shared function from utils.limit_orderbook with proper LOB reconstruction
-        # Filter to regular trading hours (9:30 AM - 4:00 PM)
+        # 使用 utils.limit_orderbook 的共享函数正确重建 LOB
+        # 筛选常规交易时段：9:30 至 16:00
         from datetime import datetime
 
         start_time = datetime.strptime(f"{TRADING_DATE} 09:30:00", "%Y-%m-%d %H:%M:%S")
@@ -629,7 +612,7 @@ if MESSAGE_DIR.exists():
             end_time=end_time,
         )
 
-        # Rename 'shares' to 'volume' for ImbalanceBarSampler compatibility
+        # 将 shares 重命名为 volume，兼容 ImbalanceBarSampler
         if lee_ready_trades is not None and len(lee_ready_trades) > 0:
             lee_ready_trades = lee_ready_trades.rename({"shares": "volume"})
 
@@ -639,23 +622,23 @@ if MESSAGE_DIR.exists():
 
 # %%
 if lee_ready_trades is not None and len(lee_ready_trades) > 0:
-    # Build imbalance bars with Lee-Ready classification
+    # 使用 Lee-Ready 分类构造不平衡 bar
     usable = lee_ready_trades.filter(pl.col("side") != 0)
     if len(usable) > len(lee_ready_trades) * 0.5:
         print("\nBuilding tick imbalance bars with Lee-Ready classification...")
-        # Same sampler (fixed threshold=20) as the §2 tick-test imbalance bars so
-        # the comparison below isolates the classification method, not the binning.
+        # 使用与第 2 节 tick-test 不平衡 bar 相同的采样器，即固定 `threshold=20`，
+        # 使下方比较只反映分类方法差异，而不是分箱差异。
         imb_sampler = FixedTickImbalanceBarSampler(threshold=20)
         lee_ready_imbalance_bars = imb_sampler.sample(lee_ready_trades)
         print(f"Lee-Ready Imbalance bars: {len(lee_ready_imbalance_bars):,}")
 
-        # Compare to tick-test imbalance bars
+        # 与 tick-test 不平衡 bar 比较
         if imbalance_bars is not None:
             print("\n=== Classification Method Comparison ===")
             print(f"Tick-test imbalance bars: {len(imbalance_bars):,}")
             print(f"Lee-Ready imbalance bars: {len(lee_ready_imbalance_bars):,}")
 
-            # Compare JB stats
+            # 比较 JB 统计量
             from scipy import stats as sp_stats
 
             def jb_stat(bars):
@@ -669,8 +652,7 @@ if lee_ready_trades is not None and len(lee_ready_trades) > 0:
             )
 
             if tick_jb and lr_jb:
-                # Lower Jarque-Bera = closer to normal. Report both and let
-                # the difference speak for itself.
+                # Jarque-Bera 统计量越低，越接近正态分布；同时报告两者
                 diff = abs(lr_jb - tick_jb)
                 closer = "Lee-Ready" if lr_jb < tick_jb else "Tick-test"
                 print("\nJarque-Bera (lower = closer to normal):")
@@ -679,23 +661,22 @@ if lee_ready_trades is not None and len(lee_ready_trades) > 0:
                 print(f"  Difference: {diff:.1f} (closer to normal: {closer})")
 
 # %% [markdown]
-# ## 8. Intraday Pattern Analysis
+# ## 8. 日内模式分析
 #
-# ITCH data captures the full trading day, allowing us to analyze
-# intraday patterns in bar formation.
+# ITCH 数据覆盖完整交易日，因此可以分析 bar 形成的日内模式。
 
 # %%
 if tick_bars is not None and len(tick_bars) > 0:
-    # Add hour column
+    # 增加小时列
     tick_bars_pd = tick_bars.to_pandas()
     tick_bars_pd["hour"] = tick_bars_pd["timestamp"].dt.hour
 
-    # Count bars per hour
+    # 统计每小时 bar 数
     bars_per_hour = tick_bars_pd.groupby("hour").size()
 
     fig, axes = plt.subplots(1, 2, figsize=(14, 5))
 
-    # Bars per hour
+    # 每小时 bar 数
     ax = axes[0]
     bars_per_hour.plot(kind="bar", ax=ax, color="steelblue", alpha=0.7)
     ax.set_title(f"{SYMBOL} - Tick Bars per Hour")
@@ -703,7 +684,7 @@ if tick_bars is not None and len(tick_bars) > 0:
     ax.set_ylabel("Number of Bars")
     ax.set_xticklabels([f"{h}:00" for h in bars_per_hour.index], rotation=45)
 
-    # Volume per hour
+    # 每小时成交量
     ax = axes[1]
     volume_per_hour = tick_bars_pd.groupby("hour")["volume"].sum()
     volume_per_hour.plot(kind="bar", ax=ax, color="green", alpha=0.7)
@@ -720,11 +701,11 @@ if tick_bars is not None and len(tick_bars) > 0:
     print("Closing hour has high activity due to portfolio rebalancing and MOC orders.")
 
 # %% [markdown]
-# ## 9. Save Results
+# ## 9. 保存结果
 
 # %%
 if time_1m is not None:
-    # Save bar data
+    # 保存 bar 数据
     bar_outputs = [
         (time_1m, "time_1m"),
         (tick_bars, "tick_100"),
@@ -740,49 +721,48 @@ if time_1m is not None:
             print(f"Saved: {output_file.name}")
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 核心结论
 #
-# ### Bar Type Selection Guidelines
+# ### Bar 类型选择指南
 #
-# | Bar Type | Best For | Pros | Cons |
+# | Bar 类型 | 适用任务 | 优势 | 局限 |
 # |----------|----------|------|------|
-# | **Time** | Calendar alignment | Simple, universal | Unequal information |
-# | **Tick** | Order flow analysis | Equal trades | Ignores size |
-# | **Volume** | Activity sampling | Size-weighted | Irregular timing |
-# | **Dollar** | Economic activity | Price-adjusted | Complex to compute |
-# | **Imbalance** | Informed trading | Captures signals | Parameter-sensitive |
+# | **时间 bar** | 日历对齐 | 简单、通用 | 每根 bar 信息量不等 |
+# | **Tick bar** | 订单流分析 | 成交笔数相等 | 忽略单笔成交量 |
+# | **成交量 bar** | 市场活跃度采样 | 按成交量加权 | 形成时间不规则 |
+# | **成交额 bar** | 经济活动采样 | 经价格调整 | 计算较复杂 |
+# | **不平衡 bar** | 知情交易分析 | 捕捉方向性信号 | 对参数敏感 |
 #
-# ### Trade Classification Methods (Validated Accuracy)
+# ### 成交方向分类方法（验证准确率）
 #
-# | Method | Accuracy | Coverage | Data Required | Use Case |
-# |--------|----------|----------|---------------|----------|
-# | **Direct aggressor** | 100% | 100% | DataBento MBO, CME FIX | Production systems |
-# | **Lee-Ready** | **~94%** | 100% | LOB + trades | ITCH reconstruction |
-# | **Tick test only** | **~78%** | 100% | Trade prices only | Weak fallback |
+# | 方法 | 准确率 | 覆盖率 | 所需数据 | 适用场景 |
+# |------|-------:|---------:|----------|----------|
+# | **直接主动方标记** | 100% | 100% | Databento MBO、CME FIX | 实际系统 |
+# | **Lee-Ready** | **约 94%** | 100% | LOB + 成交 | ITCH 重建 |
+# | **仅 Tick test** | **约 78%** | 100% | 仅成交价格 | 较弱的替代方法 |
 #
-# **Critical finding**: The tick test alone (~78% accuracy) substantially underperforms
-# Lee-Ready (~94%). Zero-tick trades (same price as previous) propagate classification
-# errors. Do not use tick-test alone for imbalance bars.
+# **关键结论**：单独使用 tick test 的准确率约为 78%，显著低于约 94% 的 Lee-Ready。
+# 零价格变动成交，即与上一笔成交价格相同，会传播分类误差。构造不平衡 bar 时，不应单独
+# 使用 tick test。
 #
-# Lee-Ready achieves ~94% accuracy by using LOB midpoint for classification,
-# falling back to tick-test only for the minority of trades at the midpoint.
-# Direct aggressor field (DataBento, CME) is always preferred when available.
-# See `15_itch_lee_ready` for full multi-day validation results.
+# Lee-Ready 使用 LOB 报价中点分类，仅对少数位于中点的成交回退到 tick test，因而达到
+# 约 94% 准确率。若存在直接主动方字段，例如 Databento、CME，应始终优先使用。完整的
+# 多日验证结果见 `15_itch_lee_ready`。
 #
-# ### ITCH Data Advantages
+# ### ITCH 数据的优势
 #
-# 1. **Complete day coverage**: All stocks, all messages for entire trading day
-# 2. **Message-level granularity**: See every order add, cancel, execute
-# 3. **Free sample data**: NASDAQ provides sample files for research
-# 4. **Lee-Ready possible**: Can reconstruct LOB for trade classification
+# 1. **完整交易日覆盖**：覆盖全日全部股票与全部消息；
+# 2. **消息级粒度**：可观察每次委托新增、撤单与成交；
+# 3. **免费样本数据**：NASDAQ 提供研究用样本文件；
+# 4. **可使用 Lee-Ready**：能够重建 LOB，完成成交方向分类。
 #
-# ### ml4t.engineer Bar Library
+# ### `ml4t.engineer` Bar 工具库
 #
-# 1. **Vectorized**: 10,000+ rows/sec with Polars/Numba on the comparison run above
-# 2. **Buy/Sell tracking**: Order-flow decomposition built into the bar output
-# 3. **Consistent API**: Same interface for tick, volume, dollar, and imbalance bars
-# 4. **Typed and tested**: type hints throughout; covered by the library's test suite
+# 1. **向量化实现**：上方对照运行中，Polars/Numba 每秒处理 10,000 行以上；
+# 2. **买卖方向跟踪**：bar 输出内置订单流分解；
+# 3. **一致 API**：tick、成交量、成交额与不平衡 bar 使用相同接口；
+# 4. **类型与测试覆盖**：全程使用类型提示，并由工具库测试套件覆盖。
 #
 # ---
 #
-# **Reference**: López de Prado, M. (2018). *Advances in Financial Machine Learning*. Wiley.
+# **参考资料**：López de Prado, M. (2018). *Advances in Financial Machine Learning*. Wiley.

@@ -5,7 +5,7 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
-#       jupytext_version: 1.19.1
+#       jupytext_version: 1.19.3
 #   kernelspec:
 #     display_name: Python 3 (ipykernel)
 #     language: python
@@ -13,52 +13,52 @@
 # ---
 
 # %% [markdown] papermill={"duration": 0.002264, "end_time": "2026-04-05T18:47:14.348860+00:00", "exception": false, "start_time": "2026-04-05T18:47:14.346596+00:00", "status": "completed"}
-# # Storage Benchmark: Database Engines
+# # 存储基准测试：数据库引擎
 #
-# **Docker image**: `benchmark`
+# **Docker 镜像**：`benchmark`
 #
-# > **Docker required**: This notebook depends on the `benchmark` environment and
-# > database services. Run with:
+# > **必须使用 Docker**：本 Notebook 依赖 `benchmark` 环境及相应数据库服务。
+# > 运行命令如下：
 # > ```bash
 # > docker compose --profile benchmark up -d timescaledb clickhouse questdb influxdb
 # > docker compose --profile benchmark run --rm benchmark python 02_financial_data_universe/21_storage_benchmark_database.py
 # > ```
 #
-# **Focus**: Query-capable databases for financial time-series
+# **测试对象**：支持查询的金融时间序列数据库
 #
-# ## Database Categories
+# ## 数据库类别
 #
-# | Category | Examples | Characteristics |
-# |----------|----------|-----------------|
-# | **Embedded** | SQLite, DuckDB, ArcticDB | In-process, no server required |
-# | **Time-Series Servers** | ClickHouse, QuestDB, TimescaleDB | Production-scale, Docker required |
-# | **General Purpose** | PostgreSQL, InfluxDB | Baseline comparisons |
-# | **HFT Specialized** | kdb+/PyKX | Industry standard for trading |
+# | 类别 | 示例 | 特点 |
+# |------|------|------|
+# | **嵌入式** | SQLite、DuckDB、ArcticDB | 进程内运行，无需服务器 |
+# | **时间序列服务器** | ClickHouse、QuestDB、TimescaleDB | 面向生产规模，需要 Docker |
+# | **通用数据库** | PostgreSQL、InfluxDB | 作为基准参照 |
+# | **HFT 专用** | kdb+/PyKX | 交易行业常用方案 |
 #
-# ## Operations Benchmarked
+# ## 测试操作
 #
-# 1. **Write** - Bulk insert performance
-# 2. **Read** - Full table scan
-# 3. **Range Query** - 7-day time window (backtesting workflow)
-# 4. **OHLCV Aggregation** - Resample to bars
-# 5. **ASOF Join** - Trade-quote alignment (critical for microstructure)
+# 1. **写入**：批量插入性能。
+# 2. **读取**：全表扫描。
+# 3. **区间查询**：7 日时间窗口，对应常见回测流程。
+# 4. **OHLCV 聚合**：重采样为 bar。
+# 5. **ASOF Join**：成交与报价对齐，是市场微观结构研究的关键操作。
 #
-# ## Quick Start
+# ## 快速开始
 #
 # ```bash
-# # Embedded only (no Docker needed)
+# # 仅测试嵌入式数据库，无需 Docker
 # BENCHMARK_SCALE=S uv run python storage_benchmark_databases.py
 #
-# # With server databases (start Docker first)
+# # 同时测试服务器数据库，需先启动 Docker
 # docker compose --profile benchmark up -d timescaledb clickhouse questdb influxdb
 # BENCHMARK_SCALE=L uv run python storage_benchmark_databases.py
 # ```
 
 # %% [markdown] papermill={"duration": 0.001744, "end_time": "2026-04-05T18:47:14.352749+00:00", "exception": false, "start_time": "2026-04-05T18:47:14.351005+00:00", "status": "completed"}
-# ## Setup
+# ## 环境准备
 
 # %% papermill={"duration": 0.387845, "end_time": "2026-04-05T18:47:14.742264+00:00", "exception": false, "start_time": "2026-04-05T18:47:14.354419+00:00", "status": "completed"}
-"""Storage Benchmark — Database engine comparison for financial time-series."""
+"""面向金融时间序列的数据库引擎存储基准测试。"""
 
 import contextlib
 import gc
@@ -109,19 +109,19 @@ OUTPUT_DIR = get_output_dir(2, "storage_benchmark")
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产规模默认值；CI 通过 Papermill 注入覆盖参数。
 
 # %% [markdown] papermill={"duration": 0.001656, "end_time": "2026-04-05T18:47:14.745786+00:00", "exception": false, "start_time": "2026-04-05T18:47:14.744130+00:00", "status": "completed"}
-# ## Check Available Databases
+# ## 检查可用数据库
 
 # %% papermill={"duration": 0.229543, "end_time": "2026-04-05T18:47:14.976949+00:00", "exception": false, "start_time": "2026-04-05T18:47:14.747406+00:00", "status": "completed"}
-# Track benchmark status
+# 记录各数据库的预期状态与实测状态。
 benchmark_status = {
-    # Embedded (always available if package installed)
+    # 嵌入式数据库：安装相应 Python 包后即可使用。
     "SQLite": {"expected": True, "tested": False, "category": "embedded"},
     "DuckDB": {"expected": False, "tested": False, "category": "embedded"},
     "ArcticDB": {"expected": False, "tested": False, "category": "embedded"},
-    # Servers (need Docker)
+    # 服务器数据库：需要 Docker 服务。
     "ClickHouse": {"expected": True, "tested": False, "category": "server"},
     "QuestDB": {"expected": True, "tested": False, "category": "server"},
     "TimescaleDB": {"expected": True, "tested": False, "category": "server"},
@@ -134,10 +134,9 @@ print("=" * 70)
 print(f"DATABASE BENCHMARK - Scale: {ACTIVE_SCALE}")
 print("=" * 70)
 
-# === Check Embedded Databases ===
-# DuckDB ships in both the `benchmark` (ARM64) and `benchmark-full` (x86)
-# images. ArcticDB is x86-only — it lives in `benchmark-full`. SQLite is
-# always available via stdlib.
+# === 检查嵌入式数据库 ===
+# DuckDB 同时包含在 `benchmark`（ARM64）和 `benchmark-full`（x86）镜像中。
+# ArcticDB 仅支持 x86，因此只在 `benchmark-full` 中提供。SQLite 由标准库提供。
 try:
     import duckdb  # noqa: F401
 except ImportError as exc:
@@ -164,7 +163,7 @@ except ImportError:
     print("○ ArcticDB: Not installed (x86-only — use the benchmark-full image)")
 
 # %% papermill={"duration": 0.1, "end_time": "2026-04-05T18:47:14.850000+00:00", "exception": false, "start_time": "2026-04-05T18:47:14.750000+00:00", "status": "completed"}
-# === Check Server Databases ===
+# === 检查服务器数据库 ===
 print("\n### Server Databases (Docker required)")
 
 # ClickHouse
@@ -194,7 +193,7 @@ except Exception:
     print("[FAIL] QuestDB: Not available (start Docker)")
 
 # %%
-# Check TimescaleDB and InfluxDB availability
+# 检查 TimescaleDB 与 InfluxDB 是否可用。
 try:
     import psycopg2
 
@@ -234,7 +233,7 @@ except Exception:
     print("[FAIL] InfluxDB: Not available (start Docker)")
 
 # %%
-# PostgreSQL (vanilla, separate from TimescaleDB)
+# 原生 PostgreSQL，与 TimescaleDB 分开测试。
 try:
     import psycopg2
 
@@ -254,28 +253,28 @@ except Exception:
     print("[FAIL] PostgreSQL: Not available (start Docker)")
 
 # %% papermill={"duration": 0.01, "end_time": "2026-04-05T18:47:14.960000+00:00", "exception": false, "start_time": "2026-04-05T18:47:14.950000+00:00", "status": "completed"}
-# PyKX/kdb+ (IPC mode with external q process)
+# PyKX/kdb+：通过外部 q 进程使用 IPC 模式。
 HAS_PYKX = False
 Q_BINARY: Path | None = None
 
-# Check multiple locations for q binary (host install or Docker mount)
+# 依次检查宿主机安装位置与 Docker 挂载位置中的 q 二进制文件。
 Q_BINARY_LOCATIONS = [
-    Path.home() / ".kx" / "bin" / "q",  # Standard location
-    Path("/opt/kx/bin/q"),  # Alternative system location
+    Path.home() / ".kx" / "bin" / "q",  # 标准安装位置
+    Path("/opt/kx/bin/q"),  # 备用系统路径
 ]
 KX_LICENSE_DIRS = [Path.home() / ".pykx", Path.home() / ".kx"]
 
 try:
-    os.environ["PYKX_UNLICENSED"] = "1"  # Import PyKX without license check
+    os.environ["PYKX_UNLICENSED"] = "1"  # 导入 PyKX 时暂不检查许可证
     import pykx as kx
 
-    # Find q binary
+    # 查找 q 二进制文件。
     for q_path in Q_BINARY_LOCATIONS:
         if q_path.exists() and q_path.is_file():
             Q_BINARY = q_path
             break
 
-    # Check for license
+    # 检查许可证文件。
     has_license = any((d / "kc.lic").exists() or (d / "k4.lic").exists() for d in KX_LICENSE_DIRS)
 
     if Q_BINARY and has_license:
@@ -293,8 +292,8 @@ except ImportError:
     print("○ PyKX/kdb+: Not installed (optional - uv pip install pykx)")
 
 # %%
-# Availability summary
-n_embedded = 2 + int(HAS_ARCTICDB)  # sqlite + duckdb (+ arcticdb if x86)
+# 可用性汇总。
+n_embedded = 2 + int(HAS_ARCTICDB)  # SQLite + DuckDB；x86 环境另计 ArcticDB
 n_servers = sum([HAS_CLICKHOUSE, HAS_QUESTDB, HAS_TIMESCALEDB, HAS_INFLUXDB, HAS_POSTGRES])
 n_hft = int(HAS_PYKX)
 
@@ -307,7 +306,7 @@ if n_servers == 0:
     )
 
 # %% [markdown] papermill={"duration": 0.001799, "end_time": "2026-04-05T18:47:14.980817+00:00", "exception": false, "start_time": "2026-04-05T18:47:14.979018+00:00", "status": "completed"}
-# ## Generate Test Data
+# ## 生成测试数据
 
 # %% papermill={"duration": 0.042695, "end_time": "2026-04-05T18:47:15.025187+00:00", "exception": false, "start_time": "2026-04-05T18:47:14.982492+00:00", "status": "completed"}
 scale_cfg = get_scale_config(ACTIVE_SCALE)
@@ -317,39 +316,39 @@ print(f"Tick: {N_TICKS_TRADES:,} trades, {N_TICKS_QUOTES:,} quotes")
 
 print("\n=== Generating synthetic data ===\n")
 
-# Generate OHLCV data
+# 生成 OHLCV 数据。
 ohlcv_df = generate_ohlcv_data(n_symbols=N_SYMBOLS, n_rows=N_ROWS_PER_SYMBOL)
 total_rows = len(ohlcv_df)
 memory_mb = estimate_memory_mb(ohlcv_df)
 print(f"OHLCV data: {total_rows:,} rows ({memory_mb:.2f} MB)")
 
-# Generate tick data for ASOF joins
+# 生成用于 ASOF Join 的逐笔数据。
 trades_df, quotes_df = generate_tick_data(
     n_trades=N_TICKS_TRADES, n_quotes=N_TICKS_QUOTES, n_symbols=N_SYMBOLS
 )
 print(f"Tick data: {len(trades_df):,} trades, {len(quotes_df):,} quotes")
 
-# pandas versions (some tools require pandas)
+# 部分工具仅接受 pandas，因此同时保留 pandas 版本。
 ohlcv_pandas = ohlcv_df.to_pandas()
 trades_pandas = trades_df.to_pandas()
 quotes_pandas = quotes_df.to_pandas()
 
-# Results collection
+# 汇总基准测试结果。
 results: list[BenchmarkResult] = []
 
 # %% [markdown] papermill={"duration": 0.00154, "end_time": "2026-04-05T18:47:15.029228+00:00", "exception": false, "start_time": "2026-04-05T18:47:15.027688+00:00", "status": "completed"}
 # ---
-# # Part 1: Embedded Databases
+# # 第一部分：嵌入式数据库
 # ---
 
 # %% [markdown] papermill={"duration": 0.001632, "end_time": "2026-04-05T18:47:15.032364+00:00", "exception": false, "start_time": "2026-04-05T18:47:15.030732+00:00", "status": "completed"}
-# ## SQLite (Embedded RDBMS)
+# ## SQLite（嵌入式 RDBMS）
 #
-# SQLite is an embedded relational database:
-# - ACID compliant, single-file database
-# - Good for transactional workloads (OLTP)
-# - Limited analytical query optimization
-# - No native ASOF join
+# SQLite 是嵌入式关系数据库：
+# - 符合 ACID，数据存储在单个文件中；
+# - 适合事务型负载（OLTP）；
+# - 分析查询优化能力有限；
+# - 不原生支持 ASOF Join。
 
 # %% papermill={"duration": 0.615305, "end_time": "2026-04-05T18:47:15.649225+00:00", "exception": false, "start_time": "2026-04-05T18:47:15.033920+00:00", "status": "completed"}
 print("\n" + "=" * 70)
@@ -360,7 +359,7 @@ benchmark_status["SQLite"]["tested"] = True
 sqlite_path = BENCHMARK_DIR / f"ohlcv_{ACTIVE_SCALE.lower()}.db"
 
 
-# Write
+# 写入。
 def write_sqlite():
     if sqlite_path.exists():
         sqlite_path.unlink()
@@ -375,7 +374,7 @@ sqlite_size = sqlite_path.stat().st_size
 results.append(BenchmarkResult("SQLite", "write", write_time, sqlite_size, total_rows))
 
 # %% [markdown]
-# ### SQLite Read and Aggregation
+# ### SQLite 读取与聚合
 
 
 # %%
@@ -391,7 +390,7 @@ validate_result(sqlite_result, total_rows, "SQLite read")
 results.append(BenchmarkResult("SQLite", "read", read_time, sqlite_size, total_rows))
 
 # %% [markdown]
-# ### SQLite OHLCV Aggregation
+# ### SQLite OHLCV 聚合
 
 
 # %%
@@ -417,13 +416,13 @@ print(f"  Aggregation: {agg_time:.3f}s ({len(agg_result):,} daily bars)")
 print("  Note: No native ASOF join")
 
 # %% [markdown] papermill={"duration": 0.002293, "end_time": "2026-04-05T18:47:15.653422+00:00", "exception": false, "start_time": "2026-04-05T18:47:15.651129+00:00", "status": "completed"}
-# ## DuckDB (Embedded Analytics)
+# ## DuckDB（嵌入式分析引擎）
 #
-# DuckDB is designed for analytical workloads (OLAP):
-# - Columnar storage, vectorized execution
-# - Native ASOF join support (v1.1+)
-# - Zero-copy reads from Parquet
-# - Out-of-core processing for data larger than RAM
+# DuckDB 面向分析型负载（OLAP）设计：
+# - 采用列式存储与向量化执行；
+# - 从 v1.1 起原生支持 ASOF Join；
+# - 可对 Parquet 执行零拷贝读取；
+# - 支持处理超过内存容量的数据。
 
 # %%
 print("\n" + "=" * 70)
@@ -434,11 +433,11 @@ benchmark_status["DuckDB"]["tested"] = True
 duckdb_path = BENCHMARK_DIR / f"ohlcv_{ACTIVE_SCALE.lower()}.duckdb"
 parquet_path = BENCHMARK_DIR / f"ohlcv_{ACTIVE_SCALE.lower()}.parquet"
 
-# Save to Parquet for DuckDB's preferred workflow
+# 先保存为 Parquet，以采用 DuckDB 常见的数据处理流程。
 ohlcv_df.write_parquet(parquet_path)
 
 
-# Write DuckDB native
+# 写入 DuckDB 原生表。
 def write_duckdb():
     if duckdb_path.exists():
         duckdb_path.unlink()
@@ -453,7 +452,7 @@ duckdb_size = duckdb_path.stat().st_size
 results.append(BenchmarkResult("DuckDB", "write", write_time, duckdb_size, total_rows))
 
 
-# Read
+# 读取。
 def read_duckdb():
     conn = duckdb.connect(str(duckdb_path), read_only=True)
     df = conn.execute("SELECT * FROM ohlcv").pl()
@@ -468,7 +467,7 @@ results.append(BenchmarkResult("DuckDB", "read", read_time, duckdb_size, total_r
 
 
 # %%
-# Aggregation
+# 聚合。
 def duckdb_aggregation():
     conn = duckdb.connect(str(duckdb_path), read_only=True)
     result = conn.execute("""
@@ -485,7 +484,7 @@ gc.collect()
 agg_time, agg_result = time_operation(duckdb_aggregation)
 results.append(BenchmarkResult("DuckDB", "aggregation", agg_time, 0, len(agg_result)))
 
-# ASOF Join
+# ASOF Join。
 trades_path = BENCHMARK_DIR / f"trades_{ACTIVE_SCALE.lower()}.parquet"
 quotes_path = BENCHMARK_DIR / f"quotes_{ACTIVE_SCALE.lower()}.parquet"
 trades_df.sort(["symbol", "timestamp"]).write_parquet(trades_path)
@@ -515,12 +514,12 @@ print(f"  Aggregation: {agg_time:.3f}s ({len(agg_result):,} daily bars)")
 print(f"  ASOF Join: {asof_time:.3f}s ({N_TICKS_TRADES / asof_time / 1e6:.2f}M trades/s)")
 
 # %% [markdown] papermill={"duration": 0.001821, "end_time": "2026-04-05T18:47:16.218340+00:00", "exception": false, "start_time": "2026-04-05T18:47:16.216519+00:00", "status": "completed"}
-# ## ArcticDB (Versioned DataFrames)
+# ## ArcticDB（带版本控制的 DataFrame 存储）
 #
-# ArcticDB is designed for versioned time-series storage:
-# - "Git for DataFrames" - version history, time travel
-# - Optimized for financial time-series
-# - LMDB backend (local), S3/Azure (cloud)
+# ArcticDB 面向带版本控制的时间序列存储：
+# - 提供类似“DataFrame 版 Git”的版本历史与 time travel；
+# - 针对金融时间序列优化；
+# - 本地使用 LMDB 后端，云端支持 S3/Azure。
 
 # %%
 if HAS_ARCTICDB:
@@ -584,16 +583,16 @@ else:
 
 # %% [markdown] papermill={"duration": 0.001673, "end_time": "2026-04-05T18:47:16.231854+00:00", "exception": false, "start_time": "2026-04-05T18:47:16.230181+00:00", "status": "completed"}
 # ---
-# # Part 2: Server Databases (Docker Required)
+# # 第二部分：服务器数据库（需要 Docker）
 # ---
 
 # %% [markdown] papermill={"duration": 0.002357, "end_time": "2026-04-05T18:47:16.235952+00:00", "exception": false, "start_time": "2026-04-05T18:47:16.233595+00:00", "status": "completed"}
-# ## ClickHouse (OLAP Analytics)
+# ## ClickHouse（OLAP 分析引擎）
 #
-# ClickHouse excels at:
-# - Massive aggregations (billions of rows/second)
-# - Columnar compression (10-15x)
-# - Native ASOF JOIN
+# ClickHouse 的主要优势：
+# - 支持超大规模聚合，吞吐量可达每秒数十亿行；
+# - 列式压缩通常可达到 10–15 倍；
+# - 原生支持 ASOF JOIN。
 
 # %%
 if HAS_CLICKHOUSE:
@@ -613,7 +612,7 @@ if HAS_CLICKHOUSE:
         PARTITION BY toYYYYMM(timestamp) ORDER BY (symbol, timestamp)
     """)
 
-    # Write
+    # 写入。
     def write_clickhouse():
         ch_client.insert_df("ohlcv_benchmark", ohlcv_pandas)
 
@@ -626,7 +625,7 @@ if HAS_CLICKHOUSE:
     )
     results.append(BenchmarkResult("ClickHouse", "write", ch_write_time, ch_size, total_rows))
 
-    # Read
+    # 读取。
     def read_clickhouse():
         return ch_client.query_df("SELECT * FROM ohlcv_benchmark")
 
@@ -636,7 +635,7 @@ if HAS_CLICKHOUSE:
 
 # %%
 if HAS_CLICKHOUSE:
-    # Aggregation
+    # 聚合。
     def clickhouse_ohlcv():
         return ch_client.query_df("""
             SELECT symbol, toStartOfMinute(timestamp) as bar_time,
@@ -650,7 +649,7 @@ if HAS_CLICKHOUSE:
 
 # %%
 if HAS_CLICKHOUSE:
-    # ASOF JOIN
+    # ASOF JOIN。
     ch_client.command("DROP TABLE IF EXISTS ch_trades")
     ch_client.command("DROP TABLE IF EXISTS ch_quotes")
     ch_client.command("""
@@ -700,12 +699,12 @@ else:
     print("\n⊘ ClickHouse benchmark skipped")
 
 # %% [markdown] papermill={"duration": 0.001865, "end_time": "2026-04-05T18:47:16.522944+00:00", "exception": false, "start_time": "2026-04-05T18:47:16.521079+00:00", "status": "completed"}
-# ## QuestDB (High-Throughput Time-Series)
+# ## QuestDB（高吞吐时间序列数据库）
 #
-# QuestDB is optimized for:
-# - Ultra-high ingestion (1M+ rows/second via ILP)
-# - Time-series specific SQL extensions (SAMPLE BY)
-# - Native ASOF JOIN
+# QuestDB 针对以下场景优化：
+# - 通过 ILP 实现每秒百万行以上的高吞吐写入；
+# - 提供面向时间序列的 SQL 扩展，如 `SAMPLE BY`；
+# - 原生支持 ASOF JOIN。
 
 # %%
 if HAS_QUESTDB:
@@ -732,7 +731,7 @@ if HAS_QUESTDB:
         ) timestamp(timestamp) PARTITION BY DAY WAL
     """)
 
-    # Write via ILP
+    # 通过 ILP 写入。
     def write_questdb():
         with Sender.from_conf(
             f"http::addr={DB_CONFIG['questdb']['host']}:{DB_CONFIG['questdb']['http_port']};"
@@ -749,14 +748,14 @@ if HAS_QUESTDB:
 
 # %%
 if HAS_QUESTDB:
-    # Read
+    # 读取。
     def read_questdb():
         return questdb_query("SELECT * FROM ohlcv_benchmark")
 
     qdb_read_time, _ = time_operation(read_questdb, n_runs=min(3, TIMING_RUNS))
     results.append(BenchmarkResult("QuestDB", "read", qdb_read_time, 0, total_rows))
 
-    # OHLCV aggregation (SAMPLE BY)
+    # 使用 `SAMPLE BY` 聚合 OHLCV。
     def questdb_ohlcv():
         return questdb_query("""
             SELECT symbol, timestamp as bar_time,
@@ -778,12 +777,12 @@ else:
     print("\n⊘ QuestDB benchmark skipped")
 
 # %% [markdown] papermill={"duration": 0.003248, "end_time": "2026-04-05T18:47:19.949112+00:00", "exception": false, "start_time": "2026-04-05T18:47:19.945864+00:00", "status": "completed"}
-# ## TimescaleDB (PostgreSQL + Time-Series)
+# ## TimescaleDB（PostgreSQL + 时间序列扩展）
 #
-# TimescaleDB combines PostgreSQL with time-series optimizations:
-# - Hypertables (automatic partitioning)
-# - time_bucket() for aggregations
-# - Full SQL + relational integrity
+# TimescaleDB 在 PostgreSQL 基础上增加时间序列优化：
+# - 使用 hypertable 自动分区；
+# - 使用 `time_bucket()` 执行时间聚合；
+# - 保留完整 SQL 能力与关系完整性约束。
 
 # %%
 if HAS_TIMESCALEDB:
@@ -819,7 +818,7 @@ if HAS_TIMESCALEDB:
 
 # %%
 if HAS_TIMESCALEDB:
-    # Write
+    # 写入。
     def write_timescaledb():
         data = [
             (
@@ -850,7 +849,7 @@ if HAS_TIMESCALEDB:
 
 # %%
 if HAS_TIMESCALEDB:
-    # Read
+    # 读取。
     def read_timescaledb():
         cur.execute("SELECT * FROM ohlcv_benchmark;")
         return cur.fetchall()
@@ -861,7 +860,7 @@ if HAS_TIMESCALEDB:
 
 # %%
 if HAS_TIMESCALEDB:
-    # Aggregation (time_bucket)
+    # 使用 `time_bucket` 聚合。
     def timescaledb_ohlcv():
         cur.execute("""
             SELECT symbol, time_bucket('1 minute', timestamp) as bar_time,
@@ -884,12 +883,11 @@ else:
     print("\n⊘ TimescaleDB benchmark skipped")
 
 # %% [markdown]
-# ## PostgreSQL (Vanilla RDBMS Baseline)
+# ## PostgreSQL（原生 RDBMS 基准）
 #
-# Vanilla PostgreSQL serves as the relational baseline: same SQL surface as
-# TimescaleDB but without hypertables, compression, or time-series functions.
-# The comparison isolates what TimescaleDB's time-series extensions buy you
-# on the same engine.
+# 原生 PostgreSQL 是关系数据库基准。它与 TimescaleDB 使用相同的 SQL 接口，但不含
+# hypertable、压缩和时间序列函数。两者基于同一数据库引擎，可以据此单独衡量
+# TimescaleDB 时间序列扩展带来的收益。
 
 # %%
 if HAS_POSTGRES:
@@ -922,7 +920,7 @@ if HAS_POSTGRES:
 
 # %%
 if HAS_POSTGRES:
-    # Write
+    # 写入。
     def write_postgres():
         data = [
             (
@@ -953,7 +951,7 @@ if HAS_POSTGRES:
 
 # %%
 if HAS_POSTGRES:
-    # Read
+    # 读取。
     def read_postgres():
         pg_cur.execute("SELECT * FROM ohlcv_benchmark;")
         return pg_cur.fetchall()
@@ -964,7 +962,7 @@ if HAS_POSTGRES:
 
 # %%
 if HAS_POSTGRES:
-    # Aggregation (date_trunc to the minute; emulates time_bucket without TimescaleDB extension)
+    # 按分钟执行 `date_trunc`，在不使用 TimescaleDB 扩展时模拟 `time_bucket`。
     def postgres_ohlcv():
         pg_cur.execute("""
             SELECT symbol, date_trunc('minute', timestamp) as bar_time,
@@ -989,12 +987,11 @@ else:
     print("\n⊘ PostgreSQL benchmark skipped")
 
 # %% [markdown]
-# ## InfluxDB (Time-Series Database)
+# ## InfluxDB（时间序列数据库）
 #
-# InfluxDB is a purpose-built time-series database with a tag-based data model
-# and the Flux query language. We benchmark line-protocol writes via the Python
-# client, full-bucket Flux reads, and per-minute aggregation via
-# `aggregateWindow` joined back with `pivot`.
+# InfluxDB 是专用时间序列数据库，采用基于 tag 的数据模型和 Flux 查询语言。本节测试
+# Python 客户端的 line protocol 写入、Flux 全 bucket 读取，以及先通过
+# `aggregateWindow` 按分钟聚合、再用 `pivot` 合并字段的处理性能。
 
 # %%
 if HAS_INFLUXDB:
@@ -1015,7 +1012,7 @@ if HAS_INFLUXDB:
         url=influx_url, token=influx_token, org=influx_org, timeout=60_000
     )
 
-    # Recreate the bucket for a clean run
+    # 重建 bucket，确保每轮测试使用干净环境。
     buckets_api = influx_client.buckets_api()
     existing = buckets_api.find_bucket_by_name(influx_bucket)
     if existing is not None:
@@ -1028,7 +1025,7 @@ if HAS_INFLUXDB:
 
 # %%
 if HAS_INFLUXDB and benchmark_status["InfluxDB"]["tested"]:
-    # Write — build line-protocol Points, batch via the synchronous WriteApi
+    # 写入：构造 line protocol Point，并通过同步 WriteApi 分批提交。
     influx_write_api = influx_client.write_api(write_options=SYNCHRONOUS)
 
     _influx_ts = pd.to_datetime(ohlcv_pandas["timestamp"])
@@ -1039,10 +1036,9 @@ if HAS_INFLUXDB and benchmark_status["InfluxDB"]["tested"]:
     influx_ts_pandas = _influx_ts
 
     def write_influxdb():
-        # Per-row Point construction is timed alongside the write to stay
-        # apples-to-apples with TimescaleDB/PostgreSQL, which build their
-        # rows inside the timed function. Pulling the comprehension out would
-        # bias InfluxDB favorably by excluding serialization cost.
+        # Point 的逐行构造计入写入耗时，与在计时函数内部构造记录的 TimescaleDB 和
+        # PostgreSQL 保持同一口径。若将列表推导移到计时区间之外，会漏计序列化成本，
+        # 从而使 InfluxDB 的结果偏高。
         points = [
             Point("ohlcv")
             .tag("symbol", row.symbol)
@@ -1056,7 +1052,7 @@ if HAS_INFLUXDB and benchmark_status["InfluxDB"]["tested"]:
             .time(ts, WritePrecision.NS)
             for ts, row in zip(influx_ts_pandas, ohlcv_pandas.itertuples(index=False), strict=False)
         ]
-        # Batch writes to keep memory and request size bounded.
+        # 分批写入，控制内存占用和单次请求大小。
         batch_size = 10_000
         for i in range(0, len(points), batch_size):
             influx_write_api.write(
@@ -1069,7 +1065,7 @@ if HAS_INFLUXDB and benchmark_status["InfluxDB"]["tested"]:
 
 # %%
 if HAS_INFLUXDB and benchmark_status["InfluxDB"]["tested"]:
-    # Read — pivot rows back so each timestamp yields one record across all fields
+    # 读取：通过 pivot 合并各字段，使每个时间戳对应一条完整记录。
     influx_query_api = influx_client.query_api()
 
     read_flux = f"""
@@ -1094,11 +1090,10 @@ if HAS_INFLUXDB and benchmark_status["InfluxDB"]["tested"]:
 
 # %%
 if HAS_INFLUXDB and benchmark_status["InfluxDB"]["tested"]:
-    # OHLCV aggregation — bucket to 1-minute bars with the OHLCV-correct
-    # reduction per field (first/max/min/last/sum), matching what TimescaleDB,
-    # QuestDB, and PostgreSQL compute. Single-pass last() across all fields
-    # would yield semantically wrong open/high/low/volume and would also be
-    # artificially fast vs. the mixed-aggregation engines.
+    # OHLCV 聚合：按字段采用 first/max/min/last/sum，将数据聚合为 1 分钟 bar，
+    # 与 TimescaleDB、QuestDB 和 PostgreSQL 的计算口径一致。若对全部字段只执行
+    # 一次 `last()`，open/high/low/volume 的语义会出错，而且相对于混合聚合引擎会
+    # 得到不真实的速度优势。
     agg_flux = f"""
     src = from(bucket: "{influx_bucket}")
       |> range(start: 0)
@@ -1132,18 +1127,18 @@ else:
     print("\n⊘ InfluxDB benchmark skipped")
 
 # %% [markdown] papermill={"duration": 0.004298, "end_time": "2026-04-05T18:47:21.061717+00:00", "exception": false, "start_time": "2026-04-05T18:47:21.057419+00:00", "status": "completed"}
-# ## kdb+/PyKX (HFT Industry Standard)
+# ## kdb+/PyKX（HFT 行业常用方案）
 #
-# kdb+ is the industry standard for high-frequency trading:
-# - In-memory columnar storage
-# - Native ASOF joins (`aj` function)
-# - q language for array programming
+# kdb+ 广泛用于高频交易：
+# - 采用内存列式存储；
+# - 通过 `aj` 函数原生支持 ASOF Join；
+# - 使用面向数组编程的 q 语言。
 #
-# **Setup**: Requires standalone q binary at `~/.kx/bin/q` with valid license
-# in `~/.kx/` or `~/.pykx/`. Personal licenses available from kx.com.
+# **环境准备**：需要在 `~/.kx/bin/q` 放置独立 q 二进制文件，并在 `~/.kx/` 或
+# `~/.pykx/` 中配置有效许可证。个人许可证可从 kx.com 获取。
 #
-# We use IPC mode (connecting to external q process) rather than PyKX's embedded q
-# because it provides more reliable license handling and better reflects production usage.
+# 本节使用连接外部 q 进程的 IPC 模式，而不是 PyKX 的嵌入式 q。前者的许可证处理
+# 更稳定，也更接近生产环境的部署方式。
 
 # %%
 if HAS_PYKX:
@@ -1151,7 +1146,7 @@ if HAS_PYKX:
     print("KDB+/PYKX BENCHMARK (IPC mode)")
     print("=" * 70)
 
-    # Start external q process
+    # 启动外部 q 进程。
     Q_PORT = 5099
     q_proc = None
 
@@ -1163,22 +1158,22 @@ if HAS_PYKX:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
         )
-        time_module.sleep(1.0)  # Wait for q to start
+        time_module.sleep(1.0)  # 等待 q 启动。
 
-        # Check if process started successfully
+        # 检查进程是否成功启动。
         if q_proc.poll() is not None:
             stderr = q_proc.stderr.read().decode() if q_proc.stderr else ""
             raise RuntimeError(f"q process failed to start: {stderr}")
 
-        # Connect via IPC
+        # 通过 IPC 建立连接。
         q = kx.SyncQConnection(port=Q_PORT)
         benchmark_status["kdb+/PyKX"]["tested"] = True
         print(f"Connected to q {q('.z.K').py()} ({q('.z.k').py()})")
 
-        # Convert data to kdb+ format via IPC
+        # 通过 IPC 将数据转换为 kdb+ 格式。
         kdb_ohlcv = kx.toq(ohlcv_pandas)
 
-        # Write (serialization)
+        # 写入，即序列化。
         def write_pykx():
             return q("-8!", kdb_ohlcv)
 
@@ -1195,7 +1190,7 @@ if HAS_PYKX:
 # %%
 if HAS_PYKX and benchmark_status["kdb+/PyKX"]["tested"]:
     try:
-        # Read (deserialization)
+        # 读取，即反序列化。
         def read_pykx():
             return q("-9!", serialized)
 
@@ -1209,7 +1204,7 @@ if HAS_PYKX and benchmark_status["kdb+/PyKX"]["tested"]:
 # %%
 if HAS_PYKX and benchmark_status["kdb+/PyKX"]["tested"]:
     try:
-        # ASOF Join (kdb+'s killer feature)
+        # ASOF Join 是 kdb+ 的核心优势之一。
         kdb_trades = kx.toq(trades_df.to_pandas())
         kdb_quotes = kx.toq(quotes_df.to_pandas())
         q["trades"] = q("`symbol`timestamp xasc", kdb_trades)
@@ -1223,7 +1218,7 @@ if HAS_PYKX and benchmark_status["kdb+/PyKX"]["tested"]:
             BenchmarkResult("kdb+/PyKX", "asof_join", pykx_asof_time, 0, len(pykx_asof_result))
         )
 
-        # Aggregation
+        # 聚合。
         def pykx_ohlcv():
             return q(
                 "{select o:first open, h:max high, l:min low, c:last close, v:sum volume "
@@ -1245,7 +1240,7 @@ if HAS_PYKX and benchmark_status["kdb+/PyKX"]["tested"]:
         benchmark_status["kdb+/PyKX"]["tested"] = False
 
     finally:
-        # Clean up q process
+        # 清理 q 进程。
         if q_proc and q_proc.poll() is None:
             q_proc.terminate()
             q_proc.wait(timeout=5)
@@ -1255,7 +1250,7 @@ else:
 
 # %% [markdown] papermill={"duration": 0.001927, "end_time": "2026-04-05T18:47:21.081995+00:00", "exception": false, "start_time": "2026-04-05T18:47:21.080068+00:00", "status": "completed"}
 # ---
-# # Results Summary
+# # 结果汇总
 # ---
 
 # %%
@@ -1277,7 +1272,7 @@ if results:
         ]
     )
 
-    # Summary by operation
+    # 按操作类型汇总。
     for op in ["write", "read", "aggregation", "asof_join"]:
         op_data = results_df.filter(pl.col("operation") == op).sort("time_s")
         if len(op_data) > 0:
@@ -1286,7 +1281,7 @@ if results:
 
 # %%
 if results:
-    # Visualization
+    # 可视化。
     fig = make_subplots(
         rows=1, cols=2, subplot_titles=["Read Performance", "ASOF Join Performance"]
     )
@@ -1330,7 +1325,7 @@ if results:
         height=500,
         showlegend=False,
     )
-    # Use log scale for better visibility when timing spans orders of magnitude
+    # 当耗时横跨多个数量级时，使用对数坐标便于比较。
     fig.update_xaxes(title_text="Seconds (log scale, lower is better)", type="log")
     fig.show()
 
@@ -1341,12 +1336,12 @@ if results:
             OUTPUT_DIR / "server_database_comparison.png", width=1200, height=600, scale=2
         )
     except (RuntimeError, OSError):
-        pass  # Kaleido/Chrome not available in benchmark image
+        pass  # benchmark 镜像中可能没有 Kaleido/Chrome。
     save_chart(fig, f"database_comparison_{ACTIVE_SCALE.lower()}")
     save_benchmark_results(results, "databases")
 
 # %%
-# Coverage report
+# 覆盖情况报告。
 print("\n### BENCHMARK COVERAGE")
 tested = [k for k, v in benchmark_status.items() if v["tested"]]
 expected = [k for k, v in benchmark_status.items() if v["expected"]]
@@ -1361,13 +1356,13 @@ print("[OK] Database benchmark complete!")
 print("=" * 70)
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# 1. **Columnar formats dominate**: DuckDB and ClickHouse offer the best read/write
-#    throughput thanks to columnar storage and vectorized execution.
-# 2. **ASOF joins vary widely**: kdb+ provides sub-millisecond ASOF joins natively,
-#    while SQL-based databases require more complex query patterns.
-# 3. **Choose by workload**: DuckDB for embedded analytics, ClickHouse for OLAP at scale,
-#    TimescaleDB when PostgreSQL compatibility matters, QuestDB for high-ingest streaming.
+# 1. **列式引擎整体占优**：DuckDB 和 ClickHouse 凭借列式存储与向量化执行，通常能
+#    提供最高的读写吞吐量。
+# 2. **ASOF Join 性能差异明显**：kdb+ 原生支持亚毫秒级 ASOF Join；基于 SQL 的
+#    数据库通常需要更复杂的查询模式。
+# 3. **按负载选型**：嵌入式分析可选 DuckDB，大规模 OLAP 可选 ClickHouse；需要
+#    PostgreSQL 兼容性时使用 TimescaleDB，高吞吐流式写入可考虑 QuestDB。
 #
-# **Next**: See `20_storage_benchmark_file` for file-format benchmarks (Parquet, Arrow, HDF5).
+# **下一节**：`20_storage_benchmark_file` 比较 Parquet、Arrow、HDF5 等文件格式。

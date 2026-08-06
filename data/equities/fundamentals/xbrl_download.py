@@ -1,58 +1,53 @@
 #!/usr/bin/env python3
-"""Download SEC XBRL fundamentals from EDGAR.
+"""从 EDGAR 下载 SEC XBRL 基本面数据。
 
-The SEC XBRL Frames API exposes cross-sectional snapshots of every
-filer's reported XBRL concepts for a given calendar period — far cheaper
-than per-filing XML parsing when you need bulk fundamentals for factor
-engineering.
+SEC XBRL Frames API 提供指定日历期间内所有申报公司的 XBRL concept 横截面快照。
+在因子工程需要批量基本面数据时，该方式远比逐份解析 filing XML 成本更低。
 
-This downloader fetches a fixed set of balance-sheet, income-statement,
-and cash-flow concepts across a CIK/year grid, joins filing dates from
-the Submissions API for point-in-time correctness, and writes a single
-canonical parquet that Chapter 4 NB 04 (`04_sec_xbrl_fundamentals.py`)
-and any downstream factor notebook can consume via the
-`load_sec_xbrl_fundamentals()` loader.
+本下载器在 CIK/year 网格上获取一组固定的资产负债表、利润表与现金流量表 concept，
+再连接 Submissions API 的 filing date 以满足 point-in-time 正确性，最后写入单一
+标准 parquet。第 4 章 NB 04（`04_sec_xbrl_fundamentals.py`）及下游因子 notebook
+均可通过 `load_sec_xbrl_fundamentals()` loader 使用。
 
-Output layout under `$ML4T_DATA_PATH/equities/fundamentals/xbrl/`:
+`$ML4T_DATA_PATH/equities/fundamentals/xbrl/` 下的输出结构：
 
-    fundamentals.parquet                 joined panel (all requested
-                                         concepts × CIKs × quarters)
-    filing_dates/CIK{cik}.parquet        per-CIK accession → filing_date
-                                         cache (avoids re-hitting
-                                         Submissions API on re-runs)
+    fundamentals.parquet                 连接后的面板，覆盖全部请求的
+                                         concepts × CIKs × quarters
+    filing_dates/CIK{cik}.parquet        逐 CIK 的 accession -> filing_date
+                                         缓存，重复运行时避免再次请求
+                                         Submissions API
 
-Schema of ``fundamentals.parquet``:
+``fundamentals.parquet`` 的 schema：
 
-    symbol                ticker from the CIK→symbol mapping (or empty
-                          string for CIKs passed via --ciks that we
-                          don't know the ticker for)
+    symbol                来自 CIK 到 symbol 映射的 ticker；若通过 --ciks
+                          传入且 ticker 未知，则为空字符串
     cik                   int
-    entity_name           SEC's reported entity name
-    fiscal_quarter_end    date  (XBRL "end" field)
-    announcement_date     date  (filing date from Submissions API)
-    accession             str   (SEC accession number)
-    <concept>_lower       one numeric column per fetched concept
-                          (e.g. `assets`, `revenues`, `netincomeloss`)
+    entity_name           SEC 报告的主体名称
+    fiscal_quarter_end    date，XBRL 的 "end" 字段
+    announcement_date     date，来自 Submissions API 的 filing date
+    accession             str，SEC accession number
+    <concept>_lower       每个已获取 concept 对应一个数值字段，
+                          例如 `assets`、`revenues`、`netincomeloss`
 
-Usage:
-    # Default: 20 major US equities, 2022-2024, 11 standard concepts
+用法：
+    # 默认：20 只主要美国股票、2022-2024 年、11 个标准 concept
     python data/equities/fundamentals/xbrl_download.py
 
-    # Wider or narrower year range
+    # 扩大或缩小年份区间
     python data/equities/fundamentals/xbrl_download.py --years 2020,2021,2022,2023,2024
 
-    # Restrict to a single company (CIK)
+    # 限定到单一公司 CIK
     python data/equities/fundamentals/xbrl_download.py --ciks 320193
 
-    # Concept override (semicolon-free comma list; instant vs duration
-    # is auto-detected from the concept list below)
+    # 覆盖 concept 列表，使用不含分号的逗号分隔形式；instant 与 duration
+    # 根据下方 concept 列表自动识别
     python data/equities/fundamentals/xbrl_download.py --concepts Assets,Revenues,NetIncomeLoss
 
-    # Refresh cached filing dates (Submissions API)
+    # 刷新缓存的 filing date（Submissions API）
     python data/equities/fundamentals/xbrl_download.py --force-filing-dates
 
-Rate limits: SEC EDGAR caps at 10 req/sec. We sleep 0.2s between
-requests — conservative and matches the rest of the SEC downloaders.
+Rate limit：SEC EDGAR 上限为每秒 10 次请求。本脚本在请求间等待 0.2 秒，
+采用保守设置，并与其他 SEC 下载器一致。
 """
 
 from __future__ import annotations
@@ -73,9 +68,8 @@ HEADERS = {"User-Agent": "ML4T Book stefan@ml4trading.io"}
 REQUEST_TIMEOUT = 30
 RATE_LIMIT_S = 0.2
 
-# Default CIK → ticker mapping for the 20 large-cap companies used by
-# Chapter 4 NB 04. --ciks overrides this list; unknown CIKs pass
-# through with an empty symbol.
+# 第 4 章 NB 04 使用的 20 家大型公司默认 CIK 到 ticker 映射。--ciks 会覆盖该列表；
+# 未知 CIK 原样保留，symbol 为空。
 DEFAULT_CIK_TO_TICKER: dict[int, str] = {
     320193: "AAPL",
     789019: "MSFT",
@@ -99,7 +93,7 @@ DEFAULT_CIK_TO_TICKER: dict[int, str] = {
     78003: "PFE",
 }
 
-# Instant concepts: balance-sheet items. Period suffix is "I".
+# instant concept：资产负债表项目，period 后缀为 "I"
 DEFAULT_INSTANT_CONCEPTS: list[str] = [
     "Assets",
     "StockholdersEquity",
@@ -108,7 +102,7 @@ DEFAULT_INSTANT_CONCEPTS: list[str] = [
     "Liabilities",
 ]
 
-# Duration concepts: income-statement + cash-flow items. No suffix.
+# duration concept：利润表与现金流量表项目，不使用后缀
 DEFAULT_DURATION_CONCEPTS: list[str] = [
     "Revenues",
     "NetIncomeLoss",
@@ -125,7 +119,7 @@ DEFAULT_YEARS: list[int] = [2022, 2023, 2024]
 def _fetch_xbrl_frame(
     taxonomy: str, concept: str, unit: str, period: str, verbose: bool = False
 ) -> list[dict] | None:
-    """Fetch one XBRL frame (one concept × one calendar period)."""
+    """获取一个 XBRL frame，即一个 concept × 一个日历期间。"""
     url = XBRL_FRAMES_URL.format(taxonomy=taxonomy, concept=concept, unit=unit, period=period)
     try:
         resp = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
@@ -134,8 +128,8 @@ def _fetch_xbrl_frame(
             print(f"    {concept}/{period}: request error ({e})")
         return None
     if resp.status_code == 404:
-        # Not all concepts are reported every quarter (e.g. GrossProfit
-        # for banks). 404 is a normal signal, not a failure.
+        # 并非所有 concept 每季度都会披露，例如银行的 GrossProfit；404 属于正常信号，
+        # 不表示下载失败。
         return []
     if resp.status_code != 200:
         if verbose:
@@ -148,7 +142,7 @@ def _fetch_xbrl_frame(
 
 
 def _fetch_filing_dates(cik: int) -> dict[str, str]:
-    """Fetch accession → filing_date map for one CIK via Submissions API."""
+    """通过 Submissions API 获取单一 CIK 的 accession 到 filing_date 映射。"""
     url = SUBMISSIONS_URL.format(cik_padded=str(cik).zfill(10))
     try:
         resp = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
@@ -189,8 +183,8 @@ def _build_fundamentals(
     years: list[int],
     verbose: bool = False,
 ) -> pl.DataFrame:
-    """Fetch all requested concept/quarter pairs, filter to target CIKs."""
-    # (cik, period_end) → record dict accumulating concepts per (cik, quarter)
+    """获取全部请求的 concept/quarter 组合，并筛选到目标 CIK。"""
+    # (cik, period_end) 到记录字典的映射，用于逐 (cik, quarter) 累积 concept
     records: dict[tuple[int, str], dict] = {}
 
     periods = [(y, q) for y in years for q in range(1, 5)]
@@ -259,7 +253,7 @@ def _add_filing_dates(
     cache_dir: Path,
     force_refresh: bool = False,
 ) -> pl.DataFrame:
-    """Join announcement dates onto the fundamentals panel."""
+    """将 announcement date 连接到基本面面板。"""
     if df.is_empty():
         return df
 
@@ -294,7 +288,7 @@ def _add_filing_dates(
 
 
 def _finalize(df: pl.DataFrame, cik_to_ticker: dict[int, str]) -> pl.DataFrame:
-    """Normalize column types + order for the canonical parquet."""
+    """统一字段类型与顺序，生成标准 parquet。"""
     if df.is_empty():
         return df
 
@@ -323,12 +317,11 @@ def _finalize(df: pl.DataFrame, cik_to_ticker: dict[int, str]) -> pl.DataFrame:
 
 
 def _split_concepts(concepts: list[str]) -> tuple[list[str], list[str]]:
-    """Split a user-provided concept list into (instant, duration) buckets.
+    """将用户提供的 concept 列表拆分为 instant 与 duration 两组。
 
-    Concepts in DEFAULT_INSTANT_CONCEPTS are instant; everything else is
-    duration. This matches XBRL reality for the concepts we ship with.
-    Users who want to add a new instant concept can extend
-    DEFAULT_INSTANT_CONCEPTS.
+    ``DEFAULT_INSTANT_CONCEPTS`` 中的 concept 归为 instant，其余归为 duration；
+    该划分符合仓库内置 concept 的 XBRL 实际定义。若要加入新的 instant concept，
+    可扩展 ``DEFAULT_INSTANT_CONCEPTS``。
     """
     known_instant = set(DEFAULT_INSTANT_CONCEPTS)
     instant = [c for c in concepts if c in known_instant]

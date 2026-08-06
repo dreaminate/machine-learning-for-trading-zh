@@ -1,74 +1,74 @@
-# Chapter 8: Financial Feature Engineering
+# 第 8 章：金融特征工程
 
-The chapter gives the chapter its core editorial value: a disciplined way to move from a trading narrative to a feature specification. The three-step filter -- horizon alignment, driver hypothesis, and role separation -- turns feature design from indicator collecting into explicit hypothesis design, while the reference-frame, representation, and aggregation knobs make clear which choices actually change meaning and which only smooth noise.
+本章的核心价值，是提供一套从交易叙事走向特征规格的严谨方法。horizon alignment、driver hypothesis 和 role separation 组成三步筛选，把特征设计从收集指标转化为明确的假设设计；reference frame、representation 和 aggregation 等选择则说明，哪些决策真正改变含义，哪些只是在平滑噪声。
 
 <p align="center">
-  <img src="../assets/chapter_figures/figure_8_2_feature_family_taxonomy.jpeg" width="760" alt="Financial feature family taxonomy">
+  <img src="../assets/chapter_figures/figure_8_2_feature_family_taxonomy.jpeg" width="760" alt="金融特征家族分类">
 </p>
 
-<p align="center"><em>Financial features differ by data requirement and role. Some are direct signals; others describe state, feasibility, or context.</em></p>
+<p align="center"><em>金融特征按数据需求和角色而不同。有些是直接信号，有些描述状态、可行性或上下文。</em></p>
 
-## Learning Objectives
+## 学习目标
 
-* Translate a trading hypothesis into a documented feature specification using horizon alignment, driver hypothesis, and role separation.
-* Choose a feature's reference frame, representation, and aggregation to match the economic claim and execution horizon, and distinguish hypothesis-changing choices from noise-control choices.
-* Distinguish signal features from state variables and identify when each should be used marginally, as an interaction, or as a conditioning variable.
-* Design representative feature specifications across price-derived, structural and cross-instrument, and contextual data families, with explicit timing assumptions and failure modes.
-* Combine signals with state variables using gating, scaling, and conditional variants, and evaluate whether the interaction adds incremental information.
-* Apply point-in-time discipline to slow-moving and revised data, including reporting lags, event timing, and vintage-aware availability rules.
-* Control feature-search degrees of freedom using one-knob-at-a-time exploration, within-family deduplication, and multiple-testing-aware triage.
+* 使用 horizon alignment、driver hypothesis 和 role separation，把交易假设转化为有文档记录的特征规格。
+* 选择与经济主张和执行 horizon 匹配的 reference frame、representation 和 aggregation，并区分改变假设的选择与控制噪声的选择。
+* 区分 signal features 与 state variables，并识别何时应把它们作为边际变量、交互项或条件变量使用。
+* 为价格派生、结构性/跨工具和上下文数据家族设计有代表性的特征规格，并明确时序假设和失效模式。
+* 使用 gating、scaling 和 conditional variants 把信号与状态变量组合，并评估交互是否增加增量信息。
+* 对慢变量和被修订数据应用 point-in-time 纪律，包括 reporting lags、event timing 和 vintage-aware availability rules。
+* 使用 one-knob-at-a-time exploration、within-family deduplication 和 multiple-testing-aware triage 控制特征搜索自由度。
 
-## Sections
+## 章节结构
 
-### 8.1 Capturing and Configuring the Economic Drivers
+### 8.1 捕捉并配置经济驱动因素
 
-This section gives the chapter its core editorial value: a disciplined way to move from a trading narrative to a feature specification. The three-step filter -- horizon alignment, driver hypothesis, and role separation -- turns feature design from indicator collecting into explicit hypothesis design, while the reference-frame, representation, and aggregation knobs make clear which choices actually change meaning and which only smooth noise.
+本节提供一套从交易叙事走向特征规格的严谨方法。horizon alignment、driver hypothesis 和 role separation 组成三步筛选，把特征设计从收集指标转化为明确的假设设计；reference frame、representation 和 aggregation 等选择则说明，哪些决策真正改变含义，哪些只是在平滑噪声。
 
-### 8.2 Price-Derived Features
+### 8.2 价格派生特征
 
-This section builds the reusable feature families available from the minimum market dataset: trend, reversal, volatility, liquidity, and microstructure. Its value is not just cataloging common signals, but showing how each family encodes a specific economic claim, operates at particular horizons, and fails in recognizable ways when costs, latency, or regime shifts are ignored.
+本节使用最低限度的市场数据构建可复用的特征家族：trend、reversal、volatility、liquidity 和 microstructure。重点不只是列举常用信号，而是说明每个家族如何编码具体的经济主张、在哪些 horizon 上发挥作用，以及忽略成本、延迟或 regime shift 时会如何失效。
 
-- [`01_price_volume_features`](01_price_volume_features.ipynb) — This notebook demonstrates the core feature families derived from a single asset's price and volume history. These are the workhorse features of most quantitative strategies — available for every tradeable instrument.
-- [`02_microstructure_features`](02_microstructure_features.ipynb) — Microstructure features capture market dynamics invisible in daily OHLCV data. They proxy for liquidity, information flow, and execution quality.
+- [`01_price_volume_features`](01_price_volume_features.ipynb)：从单一资产的价格和成交量历史构造常用特征家族，适用于多数可交易工具。
+- [`02_microstructure_features`](02_microstructure_features.ipynb)：微观结构特征捕捉日频 OHLCV 中不可见的市场动态，用来代理流动性、信息流和执行质量。
 
-### 8.3 Structural and Cross-Instrument Features
+### 8.3 结构性与跨工具特征
 
-Here the chapter moves beyond single-series transformations to information that only appears in relationships across contracts, assets, and derivative markets. Carry, relative value, lead-lag structure, and options-implied features all expand the feature space in economically meaningful ways, and the section usefully emphasizes that construction choices such as maturity alignment, peer-set definition, and surface policy are part of the hypothesis, not implementation detail.
+本节从单序列变换扩展到只存在于合约、资产和衍生品市场相互关系中的信息。Carry、relative value、lead-lag structure 和 options-implied feature 以具有经济含义的方式扩展特征空间。maturity alignment、peer-set definition 和 surface policy 等构造选择属于假设本身，不是实施细节。
 
-- [`03_structural_cross_instrument_features`](03_structural_cross_instrument_features.ipynb) — This notebook demonstrates features that require data beyond a single asset's price series: term structures, cross-instrument relationships, and derivatives-implied quantities. These encode information invisible in any individual price history.
+- [`03_structural_cross_instrument_features`](03_structural_cross_instrument_features.ipynb)：演示需要超越单一资产价格序列的数据特征：期限结构、跨工具关系和衍生品隐含量。这些特征编码了任何单个价格历史中不可见的信息。
 
-### 8.4 Contextual and Slow-Moving Features
+### 8.4 上下文与慢变量特征
 
-This section shows how fundamentals, calendars, and macro variables enter ML systems mainly as state variables that condition faster signals. Its main practical contribution is to make point-in-time correctness the central constraint, reminding readers that slow data is often more dangerous than fast data because reporting lags, revisions, and repeated values can easily create fake evidence.
+本节说明基本面、日历和宏观变量如何主要以 state variable 的形式进入 ML 系统，对变化更快的信号施加条件。实务上的核心是把 point-in-time 正确性作为首要约束：慢数据往往比快数据更危险，因为 reporting lag、修订和重复值很容易制造虚假证据。
 
-- [`04_fundamentals_macro_calendar`](04_fundamentals_macro_calendar.ipynb) — Slow-moving features that condition faster signals: SEC XBRL fundamentals (value/quality factors with point-in-time ASOF alignment), FRED macro indicators (yield curve, VIX regimes, credit spreads with publication-lag handling), and calendar encodings (cyclical sin/cos, time-to-event proximity).
+- [`04_fundamentals_macro_calendar`](04_fundamentals_macro_calendar.ipynb)：调节更快信号的慢变量特征：SEC XBRL 基本面（带 point-in-time ASOF alignment 的 value/quality factors）、FRED 宏观指标（收益率曲线、VIX regimes、信用利差与 publication-lag handling），以及日历编码（周期性 sin/cos、time-to-event proximity）。
 
-### 8.5 Cross-Cutting Features and the Limits of Aggregation
+### 8.5 跨领域特征与聚合边界
 
-This section marks the conceptual boundary of the chapter. It explains when deterministic rolling transformations are enough and when hidden structure -- latent states, conditional dynamics, cycle strength, or path shape -- requires fitted models and learned representations, which sets up Chapter 9 cleanly without duplicating it.
+本节划定本章的概念边界：什么时候确定性 rolling transformation 已经足够，什么时候 latent state、conditional dynamics、cycle strength 或 path shape 等隐藏结构需要拟合模型与 learned representation。这样既自然引出第 9 章，也避免重复其内容。
 
-### 8.6 Combining Features and Controlling Search
+### 8.6 组合特征并控制搜索
 
-This is the chapter's second major contribution after the feature-design grammar. It shows that practical improvement often comes from signal-by-state interactions, but also that these interactions multiply degrees of freedom quickly, so gating, scaling, conditional variants, deduplication, and one-knob-at-a-time discipline are necessary to keep the search credible.
+这是继特征设计语法之后，本章的第二项主要贡献。实务改进经常来自 signal-by-state interaction，但这类交互会迅速放大自由度。因此必须使用 gating、scaling、conditional variant、deduplication 和 one-knob-at-a-time 纪律，才能保持搜索结果可信。
 
-- [`05_feature_selection`](05_feature_selection.ipynb) — A feature engineering pipeline produces many candidates — different lookbacks, transforms, and interaction variants. This notebook demonstrates how to reduce that set to a focused, production-ready collection using systematic selection and deduplication.
-- [`06_robustness_sensitivity`](06_robustness_sensitivity.ipynb) — A robust signal maintains performance across reasonable variations in parameters, regimes, and implementation choices. This notebook teaches how to assess robustness through parameter sweeps, regime conditioning, and signal × state interactions.
-- [`07_event_studies`](07_event_studies.ipynb) — Event studies measure abnormal returns around specific events (signal triggers, macro announcements, earnings) to assess their predictive power. This is a key validation technique for trading signals.
-- [`case_study_feature_summary`](case_study_feature_summary.ipynb) — Cross-case-study feature inventory: feature counts per case study, family heatmap (momentum/volatility/return everywhere; carry on futures/FX; options-implied on the options case studies), and a breadth-vs-IC view that combines best-IC-per-case-study from the registry with universe-size metadata (Fundamental Law: IR ≈ IC × √BR).
+- [`05_feature_selection`](05_feature_selection.ipynb)：特征工程流水线会产生大量候选，包括不同 lookbacks、transforms 和 interaction variants。该 notebook 演示如何通过系统化选择和去重，把候选缩减为聚焦、生产可用的集合。
+- [`06_robustness_sensitivity`](06_robustness_sensitivity.ipynb)：稳健信号应在合理的参数、regime 和实现选择变化下保持表现。该 notebook 讲解如何通过参数扫描、regime conditioning 和 signal × state interactions 评估稳健性。
+- [`07_event_studies`](07_event_studies.ipynb)：事件研究度量特定事件（信号触发、宏观公告、财报）附近的异常收益，用于评估预测力。这是交易信号验证中的关键技术。
+- [`case_study_feature_summary`](case_study_feature_summary.ipynb)：跨案例研究的特征清单：各案例研究特征数量、家族热力图（momentum/volatility/return 几乎处处存在；futures/FX 中有 carry；期权案例中有 options-implied），以及 breadth-vs-IC 视角，把 registry 中的 best-IC-per-case-study 与 universe-size metadata 结合（Fundamental Law: IR ≈ IC × √BR）。
 
-## Running the Notebooks
+## 运行 Notebook
 
 ```bash
-# From the repository root
+# 从仓库根目录执行
 uv run python 08_financial_features/<notebook>.py
 
-# Test mode (reduced data via Papermill)
+# 测试模式（通过 Papermill 使用缩减数据）
 uv run pytest tests/test_notebooks.py -v -k "08_financial_features"
 ```
 
-> Memory: `03_structural_cross_instrument_features` peaks at ~7.4 GB RSS scanning the AlgoSeek S&P-500 options surface — recommend ≥8 GB system RAM for §8.3.
+> Memory：`03_structural_cross_instrument_features` 在扫描 AlgoSeek S&P-500 期权曲面时峰值约 7.4 GB RSS；§8.3 建议系统内存 ≥8 GB。
 
-## References
+## 参考文献
 
 - **Yakov Amihud** (2002). [Illiquidity and stock returns: cross-section and time-series effects](https://doi.org/10.1016/S1386-4181(01)00024-6). *Journal of Financial Markets*.
 - **Andrew Ang and Allan Timmermann** (2011). [Regime Changes and Financial Markets](https://doi.org/10.2139/ssrn.1919497).

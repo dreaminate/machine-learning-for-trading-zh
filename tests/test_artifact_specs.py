@@ -40,8 +40,7 @@ def test_microstructure_pilot_helpers_preserve_current_outputs() -> None:
     assert bt.calendar == "NYSE"
     assert bt.cadence == "15_minute"
 
-    # Microstructure carries OHLCV + bid/ask OHLC so the backtest engine can
-    # cost spread-aware fills.
+    # 微观结构数据同时包含 OHLCV 与 bid/ask OHLC，使回测引擎能够按价差计入成交成本。
     required_cols = ["symbol", "timestamp", "open", "high", "low", "close", "volume"]
     assert all(c in prices.columns for c in required_cols)
     assert "bid_close" in prices.columns and "ask_close" in prices.columns

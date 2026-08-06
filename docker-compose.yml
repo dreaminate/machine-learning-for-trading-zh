@@ -1,39 +1,39 @@
-# ML4T 3rd Edition — Docker Compose Configuration
+# ML4T 第 3 版 Docker Compose 配置
 #
-# QUICK START (pre-built images from Docker Hub):
-#   docker compose pull ml4t         # Pull pre-built image (~12 GB amd64, ~3 GB arm64)
-#   docker compose up ml4t           # Start Jupyter Lab at http://localhost:8888
+# 快速开始：使用 Docker Hub 预构建镜像
+#   docker compose pull ml4t         # 拉取预构建镜像，amd64 约 12 GB，arm64 约 3 GB
+#   docker compose up ml4t           # 在 http://localhost:8888 启动 Jupyter Lab
 #
-# To build locally instead:
-#   docker compose build ml4t        # Build from Dockerfile (slow, ~45 min)
+# 如需在本地构建：
+#   docker compose build ml4t        # 从 Dockerfile 构建，约需 45 分钟
 #
-# PLATFORM SUPPORT:
-#   - Linux x86_64:     All services work, GPU optional
-#   - Windows x86_64:   All services via Docker Desktop (WSL2), GPU via WSL2+nvidia-toolkit
-#   - macOS Intel:      All services except GPU
-#   - Apple Silicon:    ml4t + benchmark (native arm64); ml4t-py312 not available (see below)
+# 平台支持：
+#   - Linux x86_64：全部服务可用，可选 GPU；
+#   - Windows x86_64：全部服务通过 Docker Desktop（WSL2）运行，GPU 使用 WSL2+nvidia-toolkit；
+#   - macOS Intel：除 GPU 外全部服务可用；
+#   - Apple Silicon：ml4t 与 benchmark 提供原生 arm64；ml4t-py312 不可用，见下文。
 #
-# IMAGES ON DOCKER HUB (docker.io/ml4t/):
-#   ml4t:latest           — All chapters, Python 3.14, PyTorch CUDA 12.8 (amd64+arm64)
-#   ml4t-py312:latest     — Python 3.12: signatory, esig, gensim, tfcausalimpact (amd64 only)
-#   ml4t-benchmark:latest — Storage benchmarks: DuckDB, HDF5, DB clients (amd64+arm64)
+# Docker Hub 镜像（docker.io/ml4t/）：
+#   ml4t:latest           — 全部章节，Python 3.14、PyTorch CUDA 12.8（amd64+arm64）；
+#   ml4t-py312:latest     — Python 3.12：signatory、esig、gensim、tfcausalimpact，仅 amd64；
+#   ml4t-benchmark:latest — 存储基准：DuckDB、HDF5、数据库 client（amd64+arm64）。
 #
-# WHICH IMAGE DO I NEED?
-#   Most readers: ml4t only (covers Ch01-Ch27 + case studies)
+# 如何选择镜像：
+#   大多数读者只需 ml4t，覆盖第 01–27 章和案例研究；
 #   Ch05 NB01/03/07, Ch09 NB06/12, Ch10 NB01-03, Ch12 NB10, Ch14 NB06, Ch15 NB06, Ch21 deep_hedging:
-#       ml4t-py312 (x86 only, Apple Silicon: see .ipynb outputs)
-#   Ch02 storage benchmarks: benchmark + database services
-#   Ch12 GBM GPU benchmark: rapids (requires NVIDIA GPU)
+#       使用 ml4t-py312，仅 x86；Apple Silicon 用户查看已提交的 .ipynb 输出；
+#   第 02 章存储基准：benchmark + 数据库服务；
+#   第 12 章 GBM GPU 基准：rapids，需要 NVIDIA GPU。
 #
-# See docs/installation.md for detailed setup instructions
+# 详细安装说明见 docs/installation.md
 
 x-common: &common
   user: "${UID:-1000}:${GID:-1000}"
   volumes:
     - .:/app:rw
-    # Read-write so the in-container download workflow (data/download_all.py)
-    # can populate /data. ML4T_DATA_PATH=/data below points every downloader
-    # here; a read-only mount makes each write fail with "Read-only file system".
+    # 使用读写挂载，使容器内下载流程 data/download_all.py 能够写入 /data。下方
+    # ML4T_DATA_PATH=/data 会让所有 downloader 指向此处；只读挂载会使写入失败并报
+    # "Read-only file system"。
     - ${ML4T_DATA_PATH:-./data}:/data:rw
   environment:
     - ML4T_DATA_PATH=/data
@@ -58,8 +58,8 @@ x-common: &common
 
 services:
   # ============================================
-  # ML4T MAIN (All Chapters)
-  # Works on all platforms including Apple Silicon
+  # ML4T 主环境：全部章节
+  # 支持包括 Apple Silicon 在内的全部平台
   # ============================================
   ml4t:
     <<: *common
@@ -73,8 +73,8 @@ services:
     command: ["jupyter", "lab", "--ip=0.0.0.0", "--port=8888", "--no-browser", "--allow-root"]
 
   # ============================================
-  # ML4T GPU (NVIDIA only — Linux/Windows x86)
-  # Same as ml4t but with GPU passthrough
+  # ML4T GPU：仅 NVIDIA，适用于 Linux/Windows x86
+  # 与 ml4t 相同，但启用 GPU passthrough
   # ============================================
   ml4t-gpu:
     <<: *common
@@ -96,10 +96,10 @@ services:
               capabilities: [gpu]
 
   # ============================================
-  # BENCHMARK (ARM64 Compatible)
-  # Storage benchmarks: Parquet, DuckDB, HDF5, database clients
-  # Excludes ArcticDB (no ARM64 wheels)
-  # Works on Apple Silicon
+  # Benchmark：兼容 ARM64
+  # 存储基准包括 Parquet、DuckDB、HDF5 和数据库 client
+  # 不包含 ArcticDB，因为没有 ARM64 wheel
+  # 支持 Apple Silicon
   # ============================================
   benchmark:
     <<: *common
@@ -115,7 +115,7 @@ services:
       - ML4T_DATA_PATH=/data
       - ML4T_PATH=/app
       - TEST=${TEST:-0}
-      # Database connections (when running with database services)
+      # 与数据库服务一起运行时使用的连接参数
       - CLICKHOUSE_HOST=ml4t-clickhouse
       - CLICKHOUSE_PORT=8123
       - QUESTDB_HOST=ml4t-questdb
@@ -135,16 +135,16 @@ services:
       - POSTGRES_DB=ml4t
 
   # ============================================
-  # BENCHMARK FULL (x86 Only)
-  # All benchmarks including ArcticDB
-  # WARNING: Does not work on Apple Silicon
+  # 完整 Benchmark：仅 x86
+  # 包含 ArcticDB 在内的全部基准
+  # 注意：不支持 Apple Silicon
   # ============================================
   benchmark-full:
     <<: *common
     build:
       context: .
       dockerfile: envs/benchmark/Dockerfile.full
-      # Force x86 build (required for ArcticDB)
+      # 强制使用 x86 构建；ArcticDB 需要该架构
       platforms:
         - linux/amd64
     container_name: ml4t-benchmark-full
@@ -155,7 +155,7 @@ services:
       - ML4T_DATA_PATH=/data
       - ML4T_PATH=/app
       - TEST=${TEST:-0}
-      # Database connections
+      # 数据库连接
       - CLICKHOUSE_HOST=ml4t-clickhouse
       - CLICKHOUSE_PORT=8123
       - QUESTDB_HOST=ml4t-questdb
@@ -175,10 +175,10 @@ services:
       - POSTGRES_DB=ml4t
 
   # ============================================
-  # RAPIDS GBM BENCHMARK (NVIDIA GPU Required)
-  # Ch12 GBM library benchmark: RAPIDS cuML XGBoost, LightGBM CUDA,
-  # CatBoost GPU, plus CPU baselines. Single-purpose image.
-  # Start with: docker compose --profile rapids run --rm rapids python 12_gradient_boosting/02_gbm_comparison.py
+  # RAPIDS GBM 基准：需要 NVIDIA GPU
+  # 第 12 章 GBM 库基准，包括 RAPIDS cuML XGBoost、LightGBM CUDA、CatBoost GPU
+  # 与 CPU baseline。该镜像仅用于此任务。
+  # 启动命令：docker compose --profile rapids run --rm rapids python 12_gradient_boosting/02_gbm_comparison.py
   # ============================================
   rapids:
     <<: *common
@@ -200,15 +200,15 @@ services:
               capabilities: [gpu]
 
   # ============================================
-  # PY312 (Python 3.12, x86 Only)
-  # For packages without Python 3.14 support: gensim, signatory, esig, pfhedge,
-  # tfcausalimpact, plus notebooks hitting the Python 3.14 torch CUDA import bug.
-  # Covers: Ch05 NB01/03/07, Ch09 NB06/12, Ch10 NB01-03, Ch12 NB10, Ch14 NB06,
-  # Ch15 NB06, Ch21 deep_hedging.
-  # Start with: docker compose --profile py312 run --rm py312 python ...
-  # Apple Silicon: there is no native arm64 image (signatory/esig/gensim have no
-  # arm64 wheels). Either read the committed .ipynb outputs for the notebooks
-  # above, or run the amd64 image under Rosetta emulation (slow, no GPU):
+  # PY312：Python 3.12，仅 x86
+  # 用于尚不支持 Python 3.14 的包：gensim、signatory、esig、pfhedge、tfcausalimpact，
+  # 以及触发 Python 3.14 torch CUDA import bug 的 notebook。
+  # 覆盖：Ch05 NB01/03/07、Ch09 NB06/12、Ch10 NB01-03、Ch12 NB10、Ch14 NB06、
+  # Ch15 NB06、Ch21 deep_hedging。
+  # 启动命令：docker compose --profile py312 run --rm py312 python ...
+  # Apple Silicon：没有原生 arm64 镜像，因为 signatory/esig/gensim 没有 arm64 wheel。
+  # 可直接阅读上述 notebook 已提交的 .ipynb 输出，或通过 Rosetta 模拟运行 amd64 镜像；
+  # 该方式较慢且不支持 GPU：
   #   DOCKER_DEFAULT_PLATFORM=linux/amd64 docker compose --profile py312 run --rm py312 python ...
   # ============================================
   py312:
@@ -230,8 +230,8 @@ services:
               capabilities: [gpu]
 
   # ============================================
-  # KNOWLEDGE GRAPH (Neo4j Community Edition)
-  # Start with: docker compose --profile kg up -d neo4j
+  # 知识图谱：Neo4j Community Edition
+  # 启动命令：docker compose --profile kg up -d neo4j
   # ============================================
   neo4j:
     image: neo4j:2026.02.2
@@ -252,8 +252,8 @@ services:
       retries: 10
 
   # ============================================
-  # Database Services (for benchmarks)
-  # Start with: docker compose --profile databases up -d
+  # 用于 benchmark 的数据库服务
+  # 启动命令：docker compose --profile databases up -d
   # ============================================
   timescaledb:
     image: timescale/timescaledb:latest-pg16

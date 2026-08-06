@@ -84,7 +84,7 @@ def download_perps(
     start_date: str,
     end_date: str,
 ) -> tuple[pl.DataFrame, list[str]]:
-    # Use parallel download if available (3-10x faster)
+    # provider 支持时采用并行下载，通常可提速 3-10 倍
     if hasattr(provider, "fetch_ohlcv_multi_parallel"):
         print(f"  Fetching {len(symbols)} symbols in parallel...", flush=True)
         df = provider.fetch_ohlcv_multi_parallel(
@@ -101,7 +101,7 @@ def download_perps(
         print(f"  OK ({len(df):,} rows, {len(fetched)} symbols, {len(failed)} failed)")
         return df, failed
 
-    # Fallback: sequential download
+    # 不支持并行接口时回退到串行下载
     frames: list[pl.DataFrame] = []
     failed: list[str] = []
     for symbol in symbols:
@@ -129,7 +129,7 @@ def download_premium(
     end_date: str,
     interval: str,
 ) -> tuple[pl.DataFrame, list[str]]:
-    # Use parallel multi-symbol download (3-10x faster)
+    # 多标的并行下载，通常可提速 3-10 倍
     print(f"  Fetching {len(symbols)} symbols in parallel...", flush=True)
     df = provider.fetch_premium_index_multi_parallel(
         symbols=symbols,

@@ -1,15 +1,14 @@
-"""Tests for case_studies/utils/registry/completeness.py.
+"""测试 ``case_studies/utils/registry/completeness.py``。
 
-The skip-if-complete invariant is load-bearing: wrong answers either
-waste hours of compute (should have skipped) or silently reuse stale
-partial artifacts (should have retrained). Tests:
+“完整则跳过”是核心不变量。判断错误会产生两类后果：本应跳过却重复计算，浪费数小时；
+或本应重训却静默复用陈旧的不完整产物。测试覆盖：
 
-- missing training_run → exists=False, not complete
-- present training_run but no prediction_sets → partial, missing list
-- complete run → exists=True, complete=True
-- partial backtest_run (no daily_returns.parquet) → partial
-- require_metrics=False relaxes the completeness rule as advertised
-- skip_* wrappers return the same status (behavior pin for callers)
+- 缺少 ``training_run``：``exists=False``，状态不完整；
+- 存在 ``training_run`` 但无 ``prediction_sets``：状态为 partial，并列出缺失项；
+- 完整运行：``exists=True`` 且 ``complete=True``；
+- 缺少 ``daily_returns.parquet`` 的 ``backtest_run``：状态为 partial；
+- ``require_metrics=False`` 按约定放宽完整性规则；
+- ``skip_*`` 包装函数返回相同状态，以固定调用方可见行为。
 """
 
 from __future__ import annotations
@@ -42,7 +41,7 @@ from case_studies.utils.registry.store import (
 
 @pytest.fixture
 def case_dir(tmp_path) -> Path:
-    """Create a minimal case study dir with an empty registry.db."""
+    """创建包含空 ``registry.db`` 的最小案例目录。"""
     case = tmp_path / "etfs"
     case.mkdir()
     db_path = _registry_db_path(case)
@@ -60,7 +59,7 @@ def canonical_spec() -> dict:
 
 
 def _insert_training_run(case_dir: Path, spec: dict) -> str:
-    """Insert a training_runs row. Returns the training_hash."""
+    """写入一条 ``training_runs`` 记录，并返回 ``training_hash``。"""
     t_hash = training_hash_from_spec(spec)
     db = sqlite3.connect(str(_registry_db_path(case_dir)))
     now = time.strftime("%Y-%m-%dT%H:%M:%S")
@@ -75,7 +74,7 @@ def _insert_training_run(case_dir: Path, spec: dict) -> str:
 
 
 def _insert_prediction_set(case_dir: Path, t_hash: str, split: str = "val") -> str:
-    """Insert a prediction_sets row. Returns the prediction_hash."""
+    """写入一条 ``prediction_sets`` 记录，并返回 ``prediction_hash``。"""
     from case_studies.utils.registry.specs import prediction_hash_from_parts
 
     p_hash = prediction_hash_from_parts(t_hash, None, split)
@@ -118,7 +117,7 @@ def test_training_status_missing_run_is_not_complete(case_dir, canonical_spec) -
 
     assert not status.exists
     assert not status.complete
-    assert not status.partial  # Neither complete nor partial when nothing exists
+    assert not status.partial  # 完全不存在时，既不是 complete，也不是 partial
     assert "training_run" in status.missing
     assert status.training_hash == training_hash_from_spec(canonical_spec)
 
@@ -137,7 +136,7 @@ def test_training_status_run_without_metrics_is_partial(case_dir, canonical_spec
     t_hash = _insert_training_run(case_dir, canonical_spec)
     p_hash = _insert_prediction_set(case_dir, t_hash)
     _touch_predictions_file(case_dir, p_hash)
-    # Deliberately skip metric insertion
+    # 有意不写入指标
 
     status = training_run_status("etfs", canonical_spec, case_dir=case_dir)
     assert status.partial
@@ -160,11 +159,11 @@ def test_training_status_complete_when_all_artifacts_present(case_dir, canonical
 def test_training_status_require_metrics_false_relaxes_completeness(
     case_dir, canonical_spec
 ) -> None:
-    """With require_metrics=False, a run is complete even without ic_mean."""
+    """当 ``require_metrics=False`` 时，即使缺少 ``ic_mean``，运行也可视为完整。"""
     t_hash = _insert_training_run(case_dir, canonical_spec)
     p_hash = _insert_prediction_set(case_dir, t_hash)
     _touch_predictions_file(case_dir, p_hash)
-    # No metric insertion
+    # 不写入指标
 
     status = training_run_status("etfs", canonical_spec, case_dir=case_dir, require_metrics=False)
     assert status.complete
@@ -175,7 +174,7 @@ def test_training_status_require_predictions_file_false_relaxes(case_dir, canoni
     t_hash = _insert_training_run(case_dir, canonical_spec)
     p_hash = _insert_prediction_set(case_dir, t_hash)
     _insert_prediction_metric(case_dir, p_hash)
-    # Deliberately skip writing predictions.parquet
+    # 有意不写入 predictions.parquet
 
     status = training_run_status(
         "etfs", canonical_spec, case_dir=case_dir, require_predictions_file=False
@@ -217,7 +216,7 @@ def test_training_status_summary_formats() -> None:
 
 
 # -----------------------------------------------------------------------------
-# skip_training_if_complete (thin wrapper)
+# skip_training_if_complete（轻量包装）
 # -----------------------------------------------------------------------------
 
 
@@ -246,11 +245,10 @@ def test_backtest_status_partial_when_returns_missing(case_dir) -> None:
     strategy = {"signal": {"method": "equal_weight_top_k", "top_k": 10}}
     b_hash = backtest_hash_from_parts("pred123", strategy)
 
-    # Insert backtest_runs row but no returns file
+    # 写入 backtest_runs 记录，但不创建收益文件
     db = sqlite3.connect(str(_registry_db_path(case_dir)))
-    # Need to satisfy FK: insert a synthetic prediction first.
-    # The schema is ON CASCADE default, but FK references must exist.
-    db.execute("PRAGMA foreign_keys=OFF")  # Tests: skip FK check to simplify fixture
+    # 为简化 fixture，测试中关闭外键检查；正常情况下引用的预测记录必须存在。
+    db.execute("PRAGMA foreign_keys=OFF")  # 仅测试使用
     now = time.strftime("%Y-%m-%dT%H:%M:%S")
     db.execute(
         "INSERT INTO backtest_runs (backtest_hash, prediction_hash, spec_json, created_at) "
@@ -317,7 +315,7 @@ def test_backtest_status_summary_formats() -> None:
 
 
 # -----------------------------------------------------------------------------
-# skip_backtest_if_complete (thin wrapper)
+# skip_backtest_if_complete（轻量包装）
 # -----------------------------------------------------------------------------
 
 

@@ -14,43 +14,42 @@
 # ---
 
 # %% [markdown]
-# # S&P 500 Options Analytics
+# # S&P 500 期权数据分析
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
+# ## 研究目的
 #
-# Profile the AlgoSeek S&P 500 options analytics dataset for an 8-symbol 2020 EDA
-# slice — chain structure, implied-volatility surfaces, data quality, and an early
-# look at the predictive content that motivates the options case studies.
+# 对 AlgoSeek S&P 500 期权数据集的 2020 年八标的 EDA 子集进行分析，包括期权链结构、
+# 隐含波动率曲面、数据质量，以及为后续期权案例研究提供动机的初步预测信息检验。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# - Read an option chain and locate strikes, expirations, and call/put pairs.
-# - Construct and visualize an implied-volatility smile, term structure, and surface.
-# - Apply IV-convergence and Greeks-validity filters to clean options data.
-# - Quantify a baseline IV-change → forward-return relationship in the cross section.
+# - 读取期权链，定位行权价、到期日及 call/put 配对。
+# - 构造并可视化隐含波动率微笑、期限结构和波动率曲面。
+# - 使用 IV 收敛状态与 Greeks 有效性条件清洗期权数据。
+# - 在横截面上量化 IV 变化与未来收益率的基准关系。
 #
-# ## Book Reference
+# ## 对应章节
 #
-# Chapter 2 §2.2 (asset-class market data landscape — derivatives).
+# 第 2 章 §2.2“各资产类别的市场数据版图”中的衍生品部分。
 #
-# ## Prerequisites
+# ## 前置知识与数据
 #
-# - Familiarity with daily OHLC equity data (`01_us_equities_eda`).
-# - The AlgoSeek S&P 500 options EDA parquet at `$ML4T_DATA_PATH/sp500_options/`
-#   (8 representative underlyings: AAPL, AMZN, BA, GOOGL, JPM, KO, MSFT, XOM).
-# - The S&P 500 daily-bar parquet covering the same 2020 window.
+# - 熟悉股票日频 OHLC 数据，见 `01_us_equities_eda`。
+# - `$ML4T_DATA_PATH/sp500_options/` 中已有 AlgoSeek S&P 500 期权 EDA Parquet，
+#   包含八个代表性标的：AAPL、AMZN、BA、GOOGL、JPM、KO、MSFT、XOM。
+# - 已有覆盖同一 2020 年窗口的 S&P 500 成分股日频 bar Parquet。
 #
-# Loaders used:
+# 本例使用的 loader：
 #
-# | Dataset | Loader | Coverage |
+# | 数据集 | Loader | 覆盖范围 |
 # |---------|--------|----------|
-# | S&P 500 options (EDA slice) | `load_sp500_options_eda()` | 2020, 8 underlyings |
-# | S&P 500 daily prices | `load_sp500_daily_bars()` | 2020, same 8 underlyings |
+# | S&P 500 期权 EDA 子集 | `load_sp500_options_eda()` | 2020 年，8 个标的 |
+# | S&P 500 成分股日频价格 | `load_sp500_daily_bars()` | 2020 年，同一组 8 个标的 |
 
 # %%
-"""S&P 500 Options Analytics — options chain structure, volatility surfaces, and data quality."""
+"""S&P 500 期权分析：期权链结构、波动率曲面与数据质量。"""
 
 import plotly.express as px
 import plotly.graph_objects as go
@@ -63,55 +62,52 @@ from data import load_sp500_daily_bars, load_sp500_options_eda
 DAILY_START_DATE = "2020-01-01"
 
 # %% [markdown]
-# ## 1. Options Primer for ML Practitioners
+# ## 1. 面向 ML 研究者的期权基础
 #
-# Before diving into the data, let's establish the key concepts that make options
-# data different from—and complementary to—spot market data.
+# 在检查数据前，先明确期权数据与现货数据的主要区别，以及两者如何互补。
 #
-# ### 1.1 What is an Option?
+# ### 1.1 什么是期权
 #
-# An option is a **derivative contract** that gives the holder the right (but not
-# obligation) to buy or sell an underlying asset at a specified price (strike)
-# by a specified date (expiration).
+# 期权是一种**衍生品合约**，赋予持有人在指定日期（到期日）前以指定价格（行权价）
+# 买入或卖出标的资产的权利，但不承担必须执行的义务。
 #
-# | Type | Right | Profitable When |
+# | 类型 | 权利 | 获利条件 |
 # |------|-------|-----------------|
-# | **Call** | Buy at strike | Underlying rises above strike |
-# | **Put** | Sell at strike | Underlying falls below strike |
+# | **Call** | 按行权价买入 | 标的价格高于行权价 |
+# | **Put** | 按行权价卖出 | 标的价格低于行权价 |
 #
-# ### 1.2 Why Options Data Matters for ML
+# ### 1.2 期权数据对 ML 研究的价值
 #
-# Options prices embed **forward-looking information** that spot prices don't:
+# 期权价格包含现货价格没有直接给出的**前瞻信息**：
 #
-# 1. **Implied Volatility (IV)** - Market's expectation of future volatility
-# 2. **IV Skew** - Relative demand for downside vs upside protection
-# 3. **Term Structure** - How expectations change across time horizons
-# 4. **Greeks** - Sensitivities that quantify risk exposures
+# 1. **隐含波动率（IV）**：市场对未来波动率的预期；
+# 2. **IV Skew**：下行保护与上行敞口的相对需求；
+# 3. **期限结构**：预期如何随时间尺度变化；
+# 4. **Greeks**：量化风险敞口的敏感度指标。
 #
-# This information can predict:
-# - Future realized volatility
-# - Underlying price movements (via order flow/positioning)
-# - Tail risk events (via skew)
+# 这些信息可用于预测：
+# - 未来已实现波动率；
+# - 通过订单流或持仓反映的标的价格变动；
+# - 通过 skew 反映的尾部风险事件。
 #
-# ### 1.3 Moneyness: ITM, ATM, OTM
+# ### 1.3 价内、平值与价外
 #
-# Moneyness describes how an option's strike relates to the current spot price:
+# Moneyness 描述期权行权价与当前现货价格之间的关系：
 #
-# | Moneyness | Call (Strike vs Spot) | Put (Strike vs Spot) | Characteristics |
+# | Moneyness | Call（行权价与现货价） | Put（行权价与现货价） | 特征 |
 # |-----------|----------------------|---------------------|-----------------|
-# | **ITM** (In-the-money) | Strike < Spot | Strike > Spot | Has intrinsic value |
-# | **ATM** (At-the-money) | Strike ≈ Spot | Strike ≈ Spot | Highest time value |
-# | **OTM** (Out-of-the-money) | Strike > Spot | Strike < Spot | Pure time value |
+# | **ITM**（价内） | 行权价 < 现货价 | 行权价 > 现货价 | 具有内在价值 |
+# | **ATM**（平值） | 行权价 ≈ 现货价 | 行权价 ≈ 现货价 | 时间价值通常最高 |
+# | **OTM**（价外） | 行权价 > 现货价 | 行权价 < 现货价 | 只有时间价值 |
 #
-# We typically express moneyness as: **Strike / Spot** (or its log)
-# - Moneyness = 1.0 → ATM
-# - Moneyness < 1.0 → ITM call / OTM put
-# - Moneyness > 1.0 → OTM call / ITM put
+# 通常用**行权价 / 现货价**或其对数表示 moneyness：
+# - Moneyness = 1.0：ATM；
+# - Moneyness < 1.0：ITM call / OTM put；
+# - Moneyness > 1.0：OTM call / ITM put。
 #
-# ### 1.4 Option Value Components
+# ### 1.4 期权价值构成
 #
-# An option's price decomposes into intrinsic value (immediate exercise payoff) and
-# time value (the remainder, reflecting optionality):
+# 期权价格可拆分为内在价值，即立即行权的收益，以及反映选择权价值的剩余时间价值：
 #
 # $$\text{Price} = \text{Intrinsic} + \text{Time}$$
 #
@@ -119,54 +115,54 @@ DAILY_START_DATE = "2020-01-01"
 #
 # $$\text{Time} = \text{Price} - \text{Intrinsic}$$
 #
-# Time value reflects:
-# - Time remaining until expiration
-# - Expected volatility (IV)
-# - Interest rates and dividends
+# 时间价值取决于：
+# - 距离到期的剩余时间；
+# - 预期波动率，即 IV；
+# - 利率与分红。
 
 # %% [markdown]
-# ## 2. Dataset Overview
+# ## 2. 数据集概览
 #
-# ### 2.1 Data Schema
+# ### 2.1 数据 schema
 #
-# | Field | Type | Description |
+# | 字段 | 类型 | 含义 |
 # |-------|------|-------------|
-# | **Identifiers** | | |
-# | `timestamp` | Date | Trading date (observation date, EOD snapshot) |
-# | `symbol` | String | Underlying ticker (e.g., "AAPL", "MSFT") |
-# | `expiration` | Date | Option expiration date |
-# | `strike` | Float64 | Strike price in USD |
-# | `call_put` | String | "C" for call, "P" for put |
-# | **Prices** | | |
-# | `bid` | Float64 | Best bid price at close |
-# | `ask` | Float64 | Best ask price at close |
-# | `mid_price` | Float64 | Mid-market price: (bid + ask) / 2 |
-# | `underlying_price` | Float64 | Underlying stock close price |
-# | **Time** | | |
-# | `days_to_maturity` | Int32 | Calendar days until expiration |
+# | **标识字段** | | |
+# | `timestamp` | Date | 交易日期，即日终快照的观测日期 |
+# | `symbol` | String | 标的代码，例如 AAPL、MSFT |
+# | `expiration` | Date | 期权到期日 |
+# | `strike` | Float64 | 以美元计价的行权价 |
+# | `call_put` | String | `C` 表示 call，`P` 表示 put |
+# | **价格字段** | | |
+# | `bid` | Float64 | 收盘时最优买价 |
+# | `ask` | Float64 | 收盘时最优卖价 |
+# | `mid_price` | Float64 | 中间价，即 (bid + ask) / 2 |
+# | `underlying_price` | Float64 | 标的股票收盘价 |
+# | **时间字段** | | |
+# | `days_to_maturity` | Int32 | 距到期日的日历天数 |
 # | **Greeks** | | |
-# | `delta` | Float64 | ∂V/∂S - Price sensitivity to underlying |
-# | `gamma` | Float64 | ∂²V/∂S² - Delta sensitivity to underlying |
-# | `theta` | Float64 | ∂V/∂t - Time decay ($/day, typically negative) |
-# | `vega` | Float64 | ∂V/∂σ - Sensitivity to volatility |
-# | `rho` | Float64 | ∂V/∂r - Sensitivity to interest rates |
-# | **Volatility** | | |
-# | `implied_vol` | Float64 | Black-Scholes implied volatility |
-# | `iv_convergence` | String | IV solver status (quality indicator) |
+# | `delta` | Float64 | ∂V/∂S，期权价格对标的价格的敏感度 |
+# | `gamma` | Float64 | ∂²V/∂S²，Delta 对标的价格的敏感度 |
+# | `theta` | Float64 | ∂V/∂t，时间衰减，单位为美元/日，通常为负 |
+# | `vega` | Float64 | ∂V/∂σ，期权价格对波动率的敏感度 |
+# | `rho` | Float64 | ∂V/∂r，期权价格对利率的敏感度 |
+# | **波动率字段** | | |
+# | `implied_vol` | Float64 | Black-Scholes 隐含波动率 |
+# | `iv_convergence` | String | IV 求解器状态，也是质量指标 |
 #
-# ### 2.2 IV Convergence Codes
+# ### 2.2 IV 收敛状态码
 #
-# The `iv_convergence` field indicates IV computation quality:
+# `iv_convergence` 字段反映 IV 计算质量：
 #
-# | Code | Meaning | Use in Analysis |
+# | 状态码 | 含义 | 分析中的处理 |
 # |------|---------|-----------------|
-# | `Converged` | IV solver converged normally | [OK] Highest quality |
-# | `SmallBid_FlatExtrapol` | Small bid, IV extrapolated | WARNING: Use with caution |
-# | `IntrVal_FlatExtrapol` | Deep ITM, IV extrapolated | WARNING: Use with caution |
-# | `IntrVal_PutCallPair` | IV from put-call parity | [OK] Usually reliable |
-# | `Failed` | IV solver did not converge | [FAIL] Exclude from analysis |
+# | `Converged` | IV 求解器正常收敛 | [OK] 质量最高 |
+# | `SmallBid_FlatExtrapol` | 买价很小，IV 由外推得到 | [WARN] 谨慎使用 |
+# | `IntrVal_FlatExtrapol` | 深度 ITM，IV 由外推得到 | [WARN] 谨慎使用 |
+# | `IntrVal_PutCallPair` | 根据 put-call parity 得到 IV | [OK] 通常较可靠 |
+# | `Failed` | IV 求解器未收敛 | [FAIL] 从分析中排除 |
 #
-# **Best practice**: Filter for `iv_convergence == "Converged"` for clean analysis.
+# **建议做法**：正式分析时筛选 `iv_convergence == "Converged"`。
 
 # %%
 options = load_sp500_options_eda(
@@ -194,23 +190,22 @@ print(f"Symbols: {daily['symbol'].n_unique()}")
 print(f"Date range: {daily['timestamp'].min()} to {daily['timestamp'].max()}")
 
 # %%
-# Quick schema preview
+# 快速查看 schema
 print("\n=== Options Schema ===")
 options.head(3)
 
 # %% [markdown]
-# ## 3. Option Chain Structure
+# ## 3. 期权链结构
 #
-# An **option chain** is the full set of options available for one underlying on one day.
-# It spans multiple dimensions:
-# - **Strikes**: Many price levels around the current spot
-# - **Expirations**: Multiple dates from days to years out
-# - **Types**: Calls and puts at each strike/expiration
+# **期权链**是某一标的在某个交易日全部可交易期权的集合，包含多个维度：
+# - **行权价**：围绕当前现货价分布的多个价格水平；
+# - **到期日**：从数日到数年不等的多个日期；
+# - **类型**：每个行权价和到期日对应的 call 与 put。
 #
-# This creates a 3D grid: `(strike × expiration × call_put)`
+# 因而形成 `(strike × expiration × call_put)` 三维网格。
 
 # %%
-# Options per symbol per day - how dense are the chains?
+# 按标的和日期统计期权数量，衡量期权链密度
 options_per_symbol = options.group_by(["timestamp", "symbol"]).agg(
     [
         pl.len().alias("n_options"),
@@ -225,7 +220,7 @@ print("=== Option Chain Density (per symbol per day) ===")
 options_per_symbol.select(["n_options", "n_strikes", "n_expirations"]).describe()
 
 # %%
-# Visualize: Distribution of chain sizes
+# 可视化期权链规模分布
 fig = px.histogram(
     options_per_symbol.to_pandas(),
     x="n_options",
@@ -240,12 +235,12 @@ fig.update_layout(showlegend=False)
 fig.show()
 
 # %% [markdown]
-# ### 3.1 Single Symbol Deep Dive: AAPL
+# ### 3.1 单标的示例：AAPL
 #
-# Let's examine one complete option chain to understand the structure.
+# 检查一条完整期权链，以理解数据结构。
 
 # %%
-# AAPL on a specific date
+# 指定日期的 AAPL 期权链
 sample_date = options["timestamp"].max()
 aapl_day = options.filter((pl.col("symbol") == "AAPL") & (pl.col("timestamp") == sample_date))
 
@@ -261,7 +256,7 @@ print(f"Strikes: {aapl_day['strike'].n_unique()}")
 print(f"Strike range: ${aapl_day['strike'].min():.2f} - ${aapl_day['strike'].max():.2f}")
 
 # %%
-# Expiration breakdown
+# 按到期日汇总
 exp_breakdown = (
     aapl_day.group_by("expiration")
     .agg([pl.len().alias("n_options"), pl.col("strike").n_unique().alias("n_strikes")])
@@ -271,25 +266,25 @@ print("\n=== AAPL Expirations ===")
 exp_breakdown.head(10)
 
 # %% [markdown]
-# ### 3.2 Option Chain Heatmap
+# ### 3.2 期权链热力图
 #
-# Visualize the entire chain as a heatmap: strikes on y-axis, expirations on x-axis,
-# colored by implied volatility. This reveals the **volatility surface** structure.
+# 将完整期权链绘制为热力图：纵轴为行权价，横轴为到期日，颜色表示隐含波动率。
+# 由此可以观察**波动率曲面**结构。
 
 # %%
-# Prepare data for heatmap - calls only, converged IV, reasonable moneyness
+# 准备热力图数据：只保留 call、已收敛 IV 和合理 moneyness 区间
 aapl_calls = (
     aapl_day.filter(
         (pl.col("call_put") == "C")
         & (pl.col("iv_convergence") == "Converged")
         & (pl.col("implied_vol") > 0)
-        & (pl.col("implied_vol") < 2.0)  # Filter outliers
+        & (pl.col("implied_vol") < 2.0)  # 排除异常值
     )
     .with_columns((pl.col("strike") / pl.col("underlying_price")).alias("moneyness"))
-    .filter(pl.col("moneyness").is_between(0.7, 1.3))  # Focus on tradeable range
+    .filter(pl.col("moneyness").is_between(0.7, 1.3))  # 聚焦可交易区间
 )
 
-# Create pivot for heatmap
+# 构造热力图透视表
 heatmap_data = (
     aapl_calls.select(["strike", "expiration", "implied_vol"])
     .sort(["expiration", "strike"])
@@ -323,23 +318,22 @@ fig.update_layout(
 fig.show()
 
 # %% [markdown]
-# **Reading the heatmap:**
-# - Horizontal slice at one strike → Term structure (how IV varies with expiration)
-# - Vertical slice at one expiration → IV smile/skew (how IV varies with strike)
-# - Darker colors (lower IV) typically at ATM; lighter (higher IV) at wings
+# **热力图读法**：
+# - 固定行权价的水平切片表示期限结构，即 IV 如何随到期日变化；
+# - 固定到期日的垂直切片表示 IV smile/skew，即 IV 如何随行权价变化；
+# - ATM 附近通常颜色较深、IV 较低，两翼颜色较浅、IV 较高。
 
 # %% [markdown]
-# ## 4. Volatility Surface Analysis
+# ## 4. 波动率曲面分析
 #
-# The **implied volatility surface** is the core representation for options analytics.
-# It captures how IV varies across two dimensions:
-# 1. **Moneyness** (strike relative to spot) → IV smile/skew
-# 2. **Time to expiration** → IV term structure
+# **隐含波动率曲面**是期权分析的核心表示，刻画 IV 在两个维度上的变化：
+# 1. **Moneyness**，即行权价相对现货价的位置，对应 IV smile/skew；
+# 2. **距离到期的时间**，对应 IV 期限结构。
 #
-# ### 4.1 IV Smile and Skew
+# ### 4.1 IV Smile 与 Skew
 
 # %%
-# IV smile for nearest expiration
+# 最近到期日的 IV smile
 nearest_exp = aapl_calls["expiration"].min()
 aapl_smile = aapl_calls.filter(pl.col("expiration") == nearest_exp).sort("strike")
 
@@ -356,14 +350,14 @@ fig.add_annotation(x=1.0, y=0.95, yref="paper", text="ATM", showarrow=False)
 fig.show()
 
 # %% [markdown]
-# **IV Smile/Skew interpretation:**
-# - **Smile**: IV higher for both OTM puts (left) and OTM calls (right) vs ATM
-# - **Skew**: Asymmetric - OTM puts typically have higher IV than OTM calls
-# - **Why?** Demand for downside protection (crash insurance) exceeds upside speculation
+# **IV Smile/Skew 解读**：
+# - **Smile**：左侧 OTM put 和右侧 OTM call 的 IV 均高于 ATM；
+# - **Skew**：曲线不对称，OTM put 的 IV 通常高于 OTM call；
+# - **原因**：市场对下行保护，即崩盘保险的需求通常高于上行投机需求。
 
 # %%
-# Compare smile across multiple expirations
-expirations = sorted(aapl_calls["expiration"].unique().to_list())[:4]  # First 4
+# 比较多个到期日的 smile
+expirations = sorted(aapl_calls["expiration"].unique().to_list())[:4]  # 前四个到期日
 
 smile_data = aapl_calls.filter(pl.col("expiration").is_in(expirations))
 
@@ -379,12 +373,12 @@ fig.add_vline(x=1.0, line_dash="dash", line_color="gray")
 fig.show()
 
 # %% [markdown]
-# ### 4.2 IV Term Structure
+# ### 4.2 IV 期限结构
 #
-# How does ATM IV vary across expirations?
+# ATM IV 如何随到期日变化？
 
 # %%
-# ATM IV term structure (moneyness 0.98-1.02)
+# ATM IV 期限结构，moneyness 取 0.98 至 1.02
 atm_term = (
     aapl_calls.filter(pl.col("moneyness").is_between(0.98, 1.02))
     .group_by("expiration")
@@ -408,25 +402,25 @@ fig = px.line(
 fig.show()
 
 # %% [markdown]
-# **Term structure shapes:**
-# - **Contango** (upward sloping): Near-term calm, uncertainty further out
-# - **Backwardation** (downward sloping): Near-term stress/event expected
-# - **Flat**: Consistent expectations across horizons
+# **期限结构形态**：
+# - **Contango（向上倾斜）**：短期平稳，远期不确定性更高；
+# - **Backwardation（向下倾斜）**：市场预期短期存在压力或事件；
+# - **Flat（平坦）**：不同期限的预期较为一致。
 
 # %% [markdown]
-# ### 4.3 3D Volatility Surface
+# ### 4.3 三维波动率曲面
 #
-# Combine moneyness and time dimensions into a single surface visualization.
+# 将 moneyness 与期限两个维度合并到一张曲面图中。
 
 # %%
-# Prepare surface data
+# 准备曲面数据
 surface_data = (
-    aapl_calls.filter(pl.col("days_to_maturity") <= 180)  # Focus on <6 months
+    aapl_calls.filter(pl.col("days_to_maturity") <= 180)  # 聚焦 6 个月以内期限
     .select(["moneyness", "days_to_maturity", "implied_vol"])
     .to_pandas()
 )
 
-# Create 3D surface
+# 构造三维曲面
 fig = go.Figure(
     data=[
         go.Mesh3d(
@@ -452,14 +446,13 @@ fig.update_layout(
 fig.show()
 
 # %% [markdown]
-# ## 5. Cross-Sectional Analysis
+# ## 5. 横截面分析
 #
-# How does ATM IV differ across the eight underlyings on a single day? The same
-# logic scales to the full S&P 500 universe — here we keep the comparison
-# tractable on the EDA slice.
+# 比较同一交易日八个标的的 ATM IV。相同方法可以扩展到完整 S&P 500 股票池；这里使用
+# EDA 子集以控制计算规模。
 
 # %%
-# Compute ATM IV for all symbols on sample date
+# 计算样本日全部标的的 ATM IV
 converged = options.filter(pl.col("iv_convergence") == "Converged")
 
 cross_section = (
@@ -483,17 +476,17 @@ print(f"IV range: {cross_section['iv_atm'].min():.1%} - {cross_section['iv_atm']
 print(f"IV median: {cross_section['iv_atm'].median():.1%}")
 
 # %%
-# Highest IV names
+# IV 最高的标的
 print("\n=== Highest IV Names ===")
 cross_section.head(10)
 
 # %%
-# Lowest IV names
+# IV 最低的标的
 print("\n=== Lowest IV Names ===")
 cross_section.tail(10)
 
 # %%
-# IV distribution across universe
+# 股票池 IV 分布
 fig = px.histogram(
     cross_section.to_pandas(),
     x="iv_atm",
@@ -507,13 +500,12 @@ fig.add_annotation(x=median_iv, y=0.95, yref="paper", text="Median", showarrow=F
 fig.show()
 
 # %% [markdown]
-# ## 6. Time Series Analysis
+# ## 6. 时间序列分析
 #
-# How does IV evolve over time? The year 2020 provides an excellent case study
-# with the COVID crash in March.
+# IV 如何随时间变化？2020 年 3 月的 COVID 冲击提供了一个典型样本。
 
 # %%
-# Daily aggregate IV statistics
+# 日频 IV 汇总统计量
 daily_iv = (
     converged.with_columns((pl.col("strike") / pl.col("underlying_price")).alias("moneyness"))
     .filter(pl.col("moneyness").is_between(0.98, 1.02))
@@ -532,8 +524,7 @@ daily_iv = (
 )
 
 # %%
-# Build the full IV-evolution figure in one cell — splitting the figure across
-# two cells produced an intermediate render with no title or axis labels.
+# 在一个单元内完整构造 IV 演变图；若拆成两个单元，中间渲染结果会缺少标题和坐标轴标签。
 fig = go.Figure()
 
 fig.add_trace(
@@ -581,22 +572,19 @@ fig.update_layout(
 fig.show()
 
 # %% [markdown]
-# **Key observations:**
-# - The 90th-percentile ATM IV crossed 100% in mid-March 2020 (peak P90 ≈ 115% on
-#   2020-03-16); cross-sectional median ATM IV peaked near 70%.
-# - IV stayed materially above pre-crash levels well past Q1 — slow mean reversion
-#   even as spot recovered.
-# - The "fear gauge" aspect of IV — sharp spike, slow decay — is visible even on
-#   this eight-symbol slice.
+# **主要观察**：
+# - 2020 年 3 月中旬，ATM IV 的 90 分位数超过 100%；3 月 16 日 P90 峰值约为 115%，
+#   横截面 ATM IV 中位数峰值接近 70%。
+# - 一季度结束后，IV 仍显著高于冲击前水平；即使现货价格已经修复，IV 均值回归仍较慢。
+# - 即便只看八个标的，也能观察到 IV 作为“恐慌指标”的典型形态：快速上升、缓慢回落。
 
 # %% [markdown]
-# ## 7. Execution Cost Proxy: Bid-Ask Spreads
+# ## 7. 执行成本代理变量：买卖价差
 #
-# Since we don't have volume or open interest, bid-ask spread serves as our
-# primary liquidity/execution cost indicator.
+# 由于数据中没有成交量和持仓量，买卖价差是主要的流动性与执行成本指标。
 
 # %%
-# Compute spread metrics
+# 计算价差指标
 spread_analysis = (
     converged.with_columns(
         [
@@ -605,18 +593,18 @@ spread_analysis = (
             (pl.col("strike") / pl.col("underlying_price")).alias("moneyness"),
         ]
     )
-    .filter(pl.col("mid_price") > 0.10)  # Filter penny options
-    .filter(pl.col("spread_pct") < 2.0)  # Filter outliers
+    .filter(pl.col("mid_price") > 0.10)  # 排除低价期权
+    .filter(pl.col("spread_pct") < 2.0)  # 排除异常值
 )
 
 print("=== Bid-Ask Spread Statistics ===")
 spread_analysis.select(["spread_abs", "spread_pct"]).describe()
 
 # %%
-# Spread by moneyness
+# 按 moneyness 汇总价差
 spread_by_moneyness = (
     spread_analysis.filter(pl.col("moneyness").is_between(0.8, 1.2))
-    .with_columns((pl.col("moneyness") * 20).round() / 20)  # Bucket to 5% increments
+    .with_columns((pl.col("moneyness") * 20).round() / 20)  # 按 5% 间隔分箱
     .group_by("moneyness")
     .agg([pl.col("spread_pct").median().alias("median_spread")])
     .sort("moneyness")
@@ -634,19 +622,19 @@ fig.add_annotation(x=1.0, y=0.95, yref="paper", text="ATM", showarrow=False)
 fig.show()
 
 # %% [markdown]
-# **Spread observations:**
-# - ATM options have tightest spreads (most liquid)
-# - Spreads widen for OTM options (less liquid)
-# - Deep OTM options can have very wide spreads (>50%)
-# - **Implication**: Focus on near-ATM for tradeable strategies
+# **价差特征**：
+# - ATM 期权价差最窄，流动性最好；
+# - OTM 期权流动性较差，价差更宽；
+# - 深度 OTM 期权的价差可能超过 50%；
+# - **实务含义**：可交易策略应优先关注 ATM 附近的行权价。
 
 # %% [markdown]
-# ## 8. Data Quality Assessment
+# ## 8. 数据质量评估
 #
-# ### 8.1 IV Convergence Rates
+# ### 8.1 IV 收敛率
 
 # %%
-# Convergence statistics
+# 收敛状态统计
 convergence_stats = (
     options.group_by("iv_convergence")
     .len()
@@ -659,9 +647,8 @@ for row in convergence_stats.iter_rows(named=True):
     print(f"  {row['iv_convergence']}: {row['len']:,} ({row['pct']:.2f}%)")
 
 # %%
-# Horizontal bar chart instead of a pie: 10 convergence categories make a pie
-# unreadable (tiny slices overlap their labels). The bar chart sorts by share
-# and keeps every label legible.
+# 使用水平柱状图而不是饼图：十种收敛类别会使饼图中的小扇区和标签互相重叠。
+# 柱状图按占比排序，可以保持全部标签清晰可读。
 convergence_pd = convergence_stats.to_pandas().sort_values("pct", ascending=True)
 fig = go.Figure(
     data=go.Bar(
@@ -685,10 +672,10 @@ fig.update_layout(
 fig.show()
 
 # %% [markdown]
-# ### 8.2 Coverage Analysis
+# ### 8.2 数据覆盖分析
 
 # %%
-# Daily symbol coverage
+# 每日标的覆盖情况
 daily_coverage = (
     converged.group_by("timestamp")
     .agg(
@@ -730,22 +717,22 @@ fig.update_layout(height=500, title="Options Universe Coverage Over Time")
 fig.show()
 
 # %% [markdown]
-# ### 8.3 Greeks Validation
+# ### 8.3 Greeks 有效性检查
 
 # %%
 print("=== Greeks Validity Checks ===")
 
 checks = converged.select(
     [
-        # Delta should be [-1, 1]
+        # Delta 应位于 [-1, 1]
         ((pl.col("delta") >= -1.0) & (pl.col("delta") <= 1.0)).mean().alias("delta_in_bounds"),
-        # Gamma should be non-negative
+        # Gamma 应为非负
         (pl.col("gamma") >= 0).mean().alias("gamma_non_negative"),
-        # Vega should be non-negative
+        # Vega 应为非负
         (pl.col("vega") >= 0).mean().alias("vega_non_negative"),
-        # Theta typically negative
+        # Theta 通常为负
         (pl.col("theta") <= 0.01).mean().alias("theta_typical"),
-        # IV should be positive
+        # IV 应为正
         (pl.col("implied_vol") > 0).mean().alias("iv_positive"),
     ]
 )
@@ -760,16 +747,16 @@ print("\n=== Greeks Summary Statistics ===")
 converged.select(["delta", "gamma", "theta", "vega", "implied_vol"]).describe()
 
 # %% [markdown]
-# ### 8.4 Point-in-Time Validation
+# ### 8.4 Point-in-time 有效性检查
 
 # %%
 print("=== Point-in-Time Checks ===")
 
-# Expiration must be >= observation date
+# 到期日不得早于观测日期
 exp_check = options.filter(pl.col("expiration") < pl.col("timestamp"))
 print(f"Expiration < Date violations: {len(exp_check):,}")
 
-# Days to maturity must be non-negative
+# 距到期天数不得为负
 dtm_check = options.filter(pl.col("days_to_maturity") < 0)
 print(f"Negative days_to_maturity: {len(dtm_check):,}")
 
@@ -779,13 +766,12 @@ else:
     print("[FAIL] FAILED - Data integrity issue")
 
 # %% [markdown]
-# ## 9. Information Content Preview
+# ## 9. 信息含量初步检验
 #
-# Why does options data predict underlying returns? Let's examine the IV-return
-# relationship.
+# IV 与收益率的关系有助于解释期权数据为何可能对标的收益率具有预测能力。
 
 # %%
-# Compute ATM IV per symbol/date
+# 按标的和日期计算 ATM IV
 atm_iv = (
     converged.with_columns((pl.col("strike") / pl.col("underlying_price")).alias("moneyness"))
     .filter(pl.col("moneyness").is_between(0.98, 1.02))
@@ -798,7 +784,7 @@ atm_iv = (
     .rename({"implied_vol": "iv_atm"})
 )
 
-# Join with daily prices and compute returns
+# 与日频价格合并并计算收益率
 panel = (
     atm_iv.join(
         daily.select(["timestamp", "symbol", "close"]), on=["timestamp", "symbol"], how="inner"
@@ -819,14 +805,14 @@ panel = (
     .drop_nulls(subset=["iv_change_5d", "ret_fwd5"])
 )
 
-# Correlation
+# 相关系数
 correlation = panel.select(pl.corr("iv_change_5d", "ret_fwd5").alias("corr"))[0, 0]
 print("=== IV Change vs Forward Return ===")
 print(f"Correlation: {correlation:.4f}")
 print("Interpretation: Falling IV tends to precede positive returns")
 
 # %%
-# Quintile analysis
+# 五分位数组合分析
 panel_ranked = (
     panel.with_columns(pl.col("iv_change_5d").rank().over("timestamp").alias("iv_rank_raw"))
     .with_columns(
@@ -879,15 +865,13 @@ fig.update_layout(xaxis=dict(tickmode="array", tickvals=[1, 2, 3, 4, 5]))
 fig.show()
 
 # %% [markdown]
-# The sign of the −0.08 IV-change vs forward-return correlation is negative: on
-# this 8-symbol 2020 slice, larger IV declines line up with higher 5-day forward
-# returns and larger IV increases with lower forward returns. The quintile means
-# above show how monotonic the relationship is. This notebook does not test
-# statistical significance or out-of-sample stability; the IV-based feature is
-# evaluated rigorously via IC analysis in Chapter 9.
+# IV 变化与未来收益率的相关系数为 −0.08。在 2020 年八标的子集中，IV 降幅越大，随后五日
+# 收益率越高；IV 升幅越大，随后收益率越低。上方五分位均值可用于观察该关系是否单调。
+# 本 notebook 不检验统计显著性，也不检验样本外稳定性；第 9 章将通过 IC 分析严格评估
+# 基于 IV 的特征。
 
 # %% [markdown]
-# ## 10. Data Quality Summary
+# ## 10. 数据质量汇总
 
 # %%
 total_rows = len(options)
@@ -929,37 +913,33 @@ print("  sp500_options                  — short-straddle harvest with daily de
 print("=" * 70)
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# 1. **Scale (EDA slice)**: ~5.2M option records across 8 representative S&P 500
-#    underlyings in 2020. The full AlgoSeek panel covers the broader index — this
-#    notebook intentionally subsamples for fast exploration.
-# 2. **Structure**: Each underlying carries dozens of expirations and 100+
-#    strikes per day; chains are 3-D grids (strike × expiration × call/put).
-# 3. **Quality**: 69.6% of rows carry `iv_convergence == "Converged"`. The other
-#    convergence codes flag extrapolated or solver-failed IVs and should be
-#    excluded from analysis.
-# 4. **Greeks**: Pre-computed Black-Scholes sensitivities are well-bounded — Δ in
-#    [-1, 1], Γ ≥ 0, ν ≥ 0, θ ≤ 0 — at >99.9% of converged rows.
-# 5. **Volatility Surface**: Smile, skew, and term structure are all visible on
-#    this slice; the 3-D surface compresses both axes into one plot.
-# 6. **Information**: 5-day IV changes correlate with 5-day forward equity
-#    returns at -0.08 on this sample (falling IV → positive returns), motivating
-#    the IV-based features in Chapter 8.
-# 7. **Execution**: Median ATM bid-ask spread is ~6%; deep-OTM spreads widen
-#    sharply, which constrains tradeable strategies to near-the-money strikes.
+# 1. **规模（EDA 子集）**：2020 年八个代表性 S&P 500 标的约有 520 万条期权记录。完整
+#    AlgoSeek 面板覆盖更广的指数成分；本 notebook 为加快探索而有意抽取子集。
+# 2. **结构**：每个标的每日包含数十个到期日和 100 多个行权价，期权链形成
+#    `行权价 × 到期日 × call/put` 三维网格。
+# 3. **质量**：69.6% 的记录满足 `iv_convergence == "Converged"`。其他状态表示 IV 由
+#    外推得到或求解失败，正式分析时应排除。
+# 4. **Greeks**：预计算 Black-Scholes 敏感度边界合理。在超过 99.9% 的已收敛记录中，
+#    Δ 位于 [-1, 1]，Γ ≥ 0，ν ≥ 0，θ ≤ 0。
+# 5. **波动率曲面**：该子集中可以清楚观察 smile、skew 和期限结构；三维曲面把两个轴
+#    合并到一张图中。
+# 6. **信息含量**：样本内五日 IV 变化与未来五日股票收益率的相关系数为 −0.08，
+#    即 IV 下降通常对应正收益。这为第 8 章构造 IV 特征提供了动机。
+# 7. **执行约束**：ATM 买卖价差中位数约为 6%；深度 OTM 价差迅速扩大，因此可交易策略
+#    通常应限制在平值附近的行权价。
 #
-# ## Data Limitations
+# ## 数据局限
 #
-# - **No volume/open interest**: Cannot filter for liquidity directly.
-# - **Daily snapshots only**: No intraday dynamics for gamma scalping.
-# - **Spread as proxy**: Bid-ask is the only execution cost indicator available.
+# - **没有成交量和持仓量**：无法直接按流动性筛选。
+# - **只有日频快照**：无法研究 gamma scalping 所需的日内动态。
+# - **只能使用价差代理**：买卖价差是唯一可用的执行成本指标。
 #
-# ## Next Steps
+# ## 后续内容
 #
-# - `08_options_greeks_computation`: Compute Greeks from scratch and validate
-#   against the vendor numbers used here.
-# - Chapter 8: Build IV surface features for ML.
-# - Chapter 9: Model-based feature extraction (PCA, autoencoders).
-# - Chapter 12: ML models for equity and options targets.
-# - Chapter 16: Backtests using these features.
+# - `08_options_greeks_computation`：从头计算 Greeks，并与本例使用的供应商数值对照。
+# - 第 8 章：构造用于 ML 的 IV 曲面特征。
+# - 第 9 章：基于模型的特征提取，包括 PCA 与 autoencoder。
+# - 第 12 章：股票和期权目标的 ML 模型。
+# - 第 16 章：使用这些特征进行回测。

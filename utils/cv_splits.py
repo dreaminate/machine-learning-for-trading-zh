@@ -1,29 +1,28 @@
-"""Cross-validation split generation for case study pipelines.
+"""案例研究流水线的交叉验证区间生成工具。
 
-Reads the ``evaluation`` section from ``setup.yaml`` and generates
-walk-forward date boundaries by delegating to ml4t-diagnostic's
-``WalkForwardCV``. This is the single source of truth for CV splits
-used by all case studies (Ch11+).
+本模块读取 ``setup.yaml`` 的 ``evaluation`` 配置，并委托 ml4t-diagnostic 的
+``WalkForwardCV`` 生成 walk-forward 日期边界。第 11 章及后续所有案例的 CV
+splits 均以此处为唯一权威来源。
 
-Usage:
+用法：
     from utils.cv_splits import generate_cv_splits, load_evaluation_config, make_walk_forward_config
 
-    # Date-boundary splits
+    # 按日期边界划分 splits
     splits = generate_cv_splits(dataset, case_study_id="etfs", label_buffer="21D")
     for split in splits:
         train_mask = (df[date_col] >= split["train_start"]) & (df[date_col] <= split["train_end"])
         val_mask   = (df[date_col] >= split["val_start"])   & (df[date_col] <= split["val_end"])
 
-    # WalkForwardConfig for library integration
+    # 供库集成使用的 WalkForwardConfig
     config = make_walk_forward_config("etfs", label_horizon="21D")
 
-Design decisions:
-    - Delegates fold generation to ml4t-diagnostic's WalkForwardCV
-    - Calendar-aware splitting (NYSE, CME, etc.) replaces broken ppd arithmetic
-    - Operates on unique dates (handles panel data correctly)
-    - Rolling training windows (respects train_size from config)
-    - Backward stepping from holdout boundary
-    - label_buffer is provided at call time (depends on label, not config)
+设计约定：
+    - fold 生成委托给 ml4t-diagnostic 的 WalkForwardCV；
+    - 使用 NYSE、CME 等交易日历感知的划分，替代有缺陷的 ppd 算术；
+    - 基于唯一日期运行，能够正确处理面板数据；
+    - 使用 rolling 训练窗口，并遵守配置中的 train_size；
+    - 从 holdout 边界向前回溯；
+    - label_buffer 在调用时提供，因为它取决于标签，而非固定配置。
 """
 
 from __future__ import annotations
@@ -45,21 +44,21 @@ if TYPE_CHECKING:
 
 
 # ---------------------------------------------------------------------------
-# Calendar name mapping: setup.yaml → pandas_market_calendars exchange names
+# 日历名称映射：setup.yaml 到 pandas_market_calendars 交易所名称
 # ---------------------------------------------------------------------------
 _CALENDAR_MAP: dict[str, str | None] = {
     "NYSE": "NYSE",
     "CME": "CME_Equity",
     "FX": "CME_FX",
-    "crypto": None,  # 24/7 trading, no calendar
+    "crypto": None,  # 24/7 交易，不使用交易所日历
 }
 
 
 def _map_calendar_id(calendar: str | None) -> str | None:
-    """Map setup.yaml calendar name to pandas_market_calendars exchange name.
+    """将 setup.yaml 日历名称映射为 pandas_market_calendars 交易所名称。
 
-    Returns None for 24/7 markets (crypto) to disable calendar-aware splitting.
-    Unknown names are passed through unchanged (will error in the library if invalid).
+    对 24/7 市场（crypto）返回 None，以关闭交易日历感知划分。未知名称原样传递；
+    若名称无效，库会显式报错。
     """
     if calendar is None:
         return None
@@ -67,9 +66,9 @@ def _map_calendar_id(calendar: str | None) -> str | None:
 
 
 def _normalize_duration(s: str) -> str:
-    """Strip ISO 8601 prefix (P, PT) and normalize unit aliases.
+    """移除 ISO 8601 前缀 P/PT，并统一单位别名。
 
-    Examples: P5Y → 5Y, P1Y → 1Y, PT8H → 8h, 21D → 21D (unchanged).
+    示例：P5Y 转为 5Y，P1Y 转为 1Y，PT8H 转为 8h，21D 保持不变。
     """
     s = re.sub(r"^P?T?", "", s)
     s = re.sub(r"(\d+)H$", r"\1h", s)
@@ -78,10 +77,10 @@ def _normalize_duration(s: str) -> str:
 
 
 def _normalize_label_buffer(s: str) -> str:
-    """Normalize label buffer for pd.Timedelta compatibility.
+    """统一 label buffer，使其兼容 pd.Timedelta。
 
-    Strips ISO prefix, normalizes units, and converts month-based
-    durations to day equivalents since pd.Timedelta rejects 'M' as ambiguous.
+    移除 ISO 前缀、统一单位，并将月频 duration 换算为天数，因为 pd.Timedelta
+    将 ``'M'`` 视为含义不明确。
     """
     s = _normalize_duration(s)
     m = re.match(r"^(\d+)M$", s)
@@ -91,18 +90,18 @@ def _normalize_label_buffer(s: str) -> str:
 
 
 def load_evaluation_config(case_study_id: str) -> dict[str, Any]:
-    """Read the evaluation section from setup.yaml.
+    """读取 setup.yaml 的 evaluation 配置。
 
-    Parameters
+    参数
     ----------
     case_study_id : str
-        Case study identifier (e.g., "etfs", "crypto_perps_funding").
+        案例标识，例如 ``"etfs"``、``"crypto_perps_funding"``。
 
-    Returns
+    返回
     -------
     dict
-        Evaluation config with keys: n_splits, train_size, val_size,
-        holdout_start, holdout_end, calendar.
+        包含 n_splits、train_size、val_size、holdout_start、holdout_end、
+        calendar 的评估配置。
     """
     import os
 
@@ -112,8 +111,8 @@ def load_evaluation_config(case_study_id: str) -> dict[str, Any]:
         with open(setup_path) as f:
             setup = yaml.safe_load(f) or {}
     if "evaluation" not in setup:
-        # Under ML4T_OUTPUT_DIR isolation, the redirected setup.yaml may
-        # be absent or lack hand-curated sections. Fall back to source.
+        # 在 ML4T_OUTPUT_DIR 隔离模式下，重定向后的 setup.yaml 可能不存在或缺少
+        # 人工维护的配置段；此时回退到源文件。
         test_output = os.environ.get("ML4T_OUTPUT_DIR")
         if test_output:
             from utils import CASE_STUDIES_DIR
@@ -139,32 +138,32 @@ def make_walk_forward_config(
     label_horizon: str = "0D",
     date_col: str = "timestamp",
 ) -> WalkForwardConfig:
-    """Create a WalkForwardConfig from a case study's setup.yaml.
+    """根据案例 setup.yaml 构建 WalkForwardConfig。
 
-    Bridges the setup.yaml evaluation section to the ml4t-diagnostic
-    library's WalkForwardConfig, using its built-in aliases
-    (val_size→test_size, holdout_start→test_start, etc.).
+    该函数将 setup.yaml 的 evaluation 配置桥接到 ml4t-diagnostic 的
+    WalkForwardConfig，并使用其内置别名，如 val_size 到 test_size、
+    holdout_start 到 test_start。
 
-    Parameters
+    参数
     ----------
     case_study_id : str
-        Case study identifier (e.g., "etfs").
+        案例标识，例如 ``"etfs"``。
     label_horizon : str, default "0D"
-        Label buffer as duration string (e.g., "21D" for fwd_ret_21d).
+        以 duration 字符串表示的标签 buffer，例如 fwd_ret_21d 对应 ``"21D"``。
     date_col : str, default "timestamp"
-        Timestamp column name for the dataset.
+        数据集 timestamp 字段名。
 
-    Returns
+    返回
     -------
     WalkForwardConfig
-        Configured for the case study's walk-forward protocol.
+        已按案例 walk-forward 协议配置的对象。
     """
     from ml4t.diagnostic.splitters import WalkForwardConfig
 
     eval_config = load_evaluation_config(case_study_id)
     calendar_id = _map_calendar_id(eval_config.get("calendar"))
 
-    # For D-unit buffers with a calendar, pass as int (trading days)
+    # 使用交易日历且 buffer 单位为 D 时，以整数交易日传入
     normalized_horizon: int | str = _normalize_label_buffer(label_horizon)
     if calendar_id is not None and isinstance(normalized_horizon, str):
         d_match = re.match(r"^(\d+)D$", normalized_horizon)
@@ -189,7 +188,7 @@ def make_wf_config(
     label_horizon: str = "0D",
     date_col: str = "timestamp",
 ) -> WalkForwardConfig:
-    """Backward-compatible alias for make_walk_forward_config."""
+    """``make_walk_forward_config`` 的向后兼容别名。"""
     return make_walk_forward_config(
         case_study_id=case_study_id,
         label_horizon=label_horizon,
@@ -206,49 +205,48 @@ def generate_cv_splits(
     *,
     cv_config: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Generate walk-forward date splits from evaluation config.
+    """根据评估配置生成 walk-forward 日期 splits。
 
-    Delegates to ml4t-diagnostic's ``WalkForwardCV`` for calendar-aware
-    fold generation. Reads the ``evaluation`` section from ``setup.yaml``
-    (via ``case_study_id`` or ``setup_path``).
+    委托 ml4t-diagnostic 的 ``WalkForwardCV`` 生成考虑交易日历的 folds，并通过
+    ``case_study_id`` 或 ``setup_path`` 读取 ``setup.yaml`` 的 ``evaluation`` 配置。
 
-    Parameters
+    参数
     ----------
     dataset : pl.DataFrame or pd.DataFrame
-        Dataset with a date/timestamp column. Only used to extract unique
-        timestamps -- the full panel rows are not needed.
+        含日期或 timestamp 字段的数据集。函数只提取唯一 timestamp，不需要完整
+        面板记录。
     case_study_id : str, optional
-        Case study identifier. Used to locate setup.yaml.
+        案例标识，用于定位 setup.yaml。
     setup_path : Path, optional
-        Explicit path to setup.yaml. Takes precedence over case_study_id.
+        setup.yaml 的显式路径，优先于 case_study_id。
     label_buffer : str, default "0D"
-        Gap between train_end and val_start sized to the label horizon.
-        Determined by the label being trained on (e.g., "21D" for fwd_ret_21d).
+        train_end 与 val_start 之间按标签 horizon 设置的间隔，由当前训练标签决定，
+        例如 fwd_ret_21d 对应 ``"21D"``。
     date_col : str, default "timestamp"
-        Name of the date/timestamp column.
+        日期或 timestamp 字段名。
     cv_config : dict, optional
-        Pass a cv_config dict directly (e.g. from cv_config.json).
-        If provided, case_study_id and setup_path are ignored.
+        直接传入 cv_config 字典，例如来自 cv_config.json。提供后忽略
+        case_study_id 与 setup_path。
 
-    Returns
+    返回
     -------
     list[dict]
-        List of split dicts with keys: ``fold``, ``train_start``,
-        ``train_end``, ``val_start``, ``val_end``.
+        split 字典列表，每项包含 ``fold``、``train_start``、``train_end``、
+        ``val_start``、``val_end``。
     """
     from ml4t.diagnostic.splitters import WalkForwardCV
     from ml4t.diagnostic.splitters.config import WalkForwardConfig as LibWalkForwardConfig
 
-    # Legacy path: pre-computed explicit splits
+    # 兼容旧路径：预先计算的显式 splits
     if cv_config is not None and "splits" in cv_config:
         return cv_config["splits"]
 
-    # Normalize label buffer (strip ISO prefix, convert M → days)
+    # 统一 label buffer：移除 ISO 前缀，并将 M 换算为天数
     label_buffer = _normalize_label_buffer(label_buffer)
 
-    # Load evaluation config
+    # 加载评估配置
     if cv_config is not None:
-        # Legacy cv_config dict
+        # 兼容旧版 cv_config 字典
         test_size_key = "val_size" if "val_size" in cv_config else "test_size"
         holdout_start_key = "holdout_start" if "holdout_start" in cv_config else "test_start"
         holdout_end_key = "holdout_end" if "holdout_end" in cv_config else "test_end"
@@ -269,20 +267,19 @@ def generate_cv_splits(
     else:
         raise ValueError("Provide either case_study_id, setup_path, or cv_config")
 
-    # Map calendar name to library exchange name
+    # 将日历名称映射为库使用的交易所名称
     calendar_id = _map_calendar_id(eval_config.get("calendar"))
 
-    # For D-unit buffers with a calendar, pass label_horizon as int so the
-    # library interprets it as trading days (not calendar days). This fixes
-    # the under-buffering where "21D" → pd.Timedelta("21 days") → ~15 trading
-    # days instead of the intended 21 trading days.
+    # 使用交易日历且 buffer 单位为 D 时，将 label_horizon 作为整数传入，使库按
+    # 交易日而非日历日解释。这样可修复 buffer 偏短问题：若将 "21D" 解释为
+    # pd.Timedelta("21 days")，实际只有约 15 个交易日，而目标是完整 21 个交易日。
     label_horizon: int | str = label_buffer
     if calendar_id is not None:
         d_match = re.match(r"^(\d+)D$", label_buffer)
         if d_match:
             label_horizon = int(d_match.group(1))
 
-    # Build WalkForwardConfig (library Pydantic model)
+    # 构建 WalkForwardConfig，即库中的 Pydantic model
     config = LibWalkForwardConfig(
         n_splits=eval_config["n_splits"],
         train_size=_normalize_duration(str(eval_config["train_size"])),
@@ -294,7 +291,7 @@ def generate_cv_splits(
         fold_direction="backward",
     )
 
-    # Extract sorted unique timestamps from the dataset
+    # 从数据集中提取已排序的唯一 timestamp
     if isinstance(dataset, pl.DataFrame):
         unique_ts = dataset.select(date_col).unique().sort(date_col).to_series().to_pandas()
     else:
@@ -303,7 +300,7 @@ def generate_cv_splits(
     if len(unique_ts) == 0:
         raise ValueError("No timestamps found in dataset")
 
-    # Build a single-column DataFrame with DatetimeIndex for the splitter
+    # 为 splitter 构建带 DatetimeIndex 的单字段 DataFrame
     ts_index = pd.DatetimeIndex(unique_ts)
     input_tz_naive = ts_index.tz is None
     if input_tz_naive:
@@ -313,12 +310,11 @@ def generate_cv_splits(
         index=ts_index,
     )
 
-    # Create WalkForwardCV with rolling window (expanding=False)
+    # 创建 rolling window 的 WalkForwardCV，expanding=False
     cv = WalkForwardCV(config=config)
     cv.expanding = False
 
-    # Generate splits and extract date boundaries.
-    # Match tz-awareness to the input data so comparisons work.
+    # 生成 splits 并提取日期边界；时区感知属性与输入数据保持一致，以便正常比较。
     def _ts(idx):
         t = ts_index[idx]
         return t.tz_localize(None) if input_tz_naive else t

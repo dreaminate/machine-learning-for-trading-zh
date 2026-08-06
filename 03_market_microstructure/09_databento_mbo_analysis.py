@@ -14,55 +14,49 @@
 # ---
 
 # %% [markdown]
-# # DataBento MBO: Order Flow Predictability
+# # Databento MBO：订单流预测能力
 #
-# **Chapter 3: Market Microstructure**
+# **第 3 章：市场微观结构**
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
+# ## 目的
 #
-# Quantify whether one-minute order-flow imbalance carries predictive
-# information for next-minute returns on NVDA, and contrast midprice
-# markouts with executable (bid/ask-at-decision-time) markouts to expose
-# the gap §3.3 warns about between statistical signal and trading P&L.
+# 检验 NVDA 的 1 分钟订单流不平衡是否包含下一分钟收益率信息，并比较基于 bar 参考价格
+# 的 markout 与基于决策时买卖报价的可执行 markout，观察 §3.3 所强调的统计信号与实际
+# 交易 P&L 之间的差距。
 #
-# ## Learning Objectives
+# ## 学习目标
 #
-# After completing this notebook, you will be able to:
-# - Build minute-resolution OFI from the LOB-reconstruction parquet that
-#   `08_databento_lob_reconstruction` writes.
-# - Measure predictability at multiple horizons (1, 5, 10, 30 min) and
-#   recognize that the correlations are tiny and noisy on a sample of this
-#   length.
-# - Distinguish midprice markouts from executable markouts and explain why
-#   spread and queue dynamics dominate P&L at sub-minute horizons.
+# 完成本 Notebook 后，你将能够：
+# - 使用 `08_databento_lob_reconstruction` 写出的 LOB 重建 Parquet 构建分钟级 OFI；
+# - 衡量 1、5、10、30 分钟多个周期的预测能力，识别短样本中微小且噪声较大的相关性；
+# - 区分参考价格 markout 与可执行 markout，并解释价差和排队动态为何会主导短周期 P&L。
 #
-# ## Book reference
+# ## 对应章节
 #
-# Section §3.3, *From Raw Messages to the Limit Order Book* — tradability
-# caveat under "LOB Stylized Facts: Predictive Patterns".
+# §3.3“从原始消息到限价订单簿”，其中“LOB 典型事实：预测模式”部分对可交易性的说明。
 #
-# ## Prerequisites
+# ## 前置条件
 #
-# - DataBento XNAS-ITCH MBO parquets at
-#   `data/equities/market/microstructure/market_by_order/NVDA/` (10 trading
-#   days, November 2024).
+# - 以下目录中存在 Databento XNAS-ITCH MBO Parquet：
+#   `data/equities/market/microstructure/market_by_order/NVDA/`，样本为 2024 年
+#   11 月的 10 个交易日。
 #
-# ## Data Source
+# ## 数据源
 #
-# DataBento provides institutional-quality **Market-by-Order (MBO)** data:
-# - Every order add, cancel, modify, and fill
-# - Nanosecond timestamps (both exchange and receipt time)
-# - Pre-filtered by symbol (no ITCH stock_locate mapping needed)
+# Databento 提供 **Market-by-Order（MBO）** 数据：
+# - 覆盖每次订单新增、撤单、修改与成交；
+# - 同时提供交易所时间和接收时间，精度为纳秒；
+# - 已按标的拆分，无需 ITCH `stock_locate` 映射。
 #
 # ---
 
 # %% [markdown]
-# ## Setup
+# ## 环境准备
 
 # %%
-"""DataBento MBO: Order Flow Predictability — analyzing OFI signals in tick data."""
+"""使用 Databento MBO 逐笔数据分析 OFI 信号的预测能力。"""
 
 import warnings
 from pathlib import Path
@@ -81,14 +75,14 @@ from utils.paths import get_output_dir
 from utils.reproducibility import set_global_seeds
 
 # %% tags=["parameters"]
-MAX_SYMBOLS = 0  # 0 = all
+MAX_SYMBOLS = 0  # 0 表示全部标的。
 SEED = 42
 
 # %%
 set_global_seeds(SEED)
 sns.set_style("whitegrid")
 
-# ML4T Blue Period palette
+# ML4T Blue Period 配色。
 COLORS = {
     "blue": "#1E3A5F",
     "accent": "#4A90A4",
@@ -101,11 +95,11 @@ OUTPUT_DIR = get_output_dir(3, "databento")
 
 SYMBOL = "NVDA"
 
-# Get file paths from canonical loader
+# 从规范 loader 获取文件路径
 data_files = load_mbo_data(symbols=[SYMBOL], list_files=True)
 SYMBOL_DIR = data_files[0].parent if data_files else None
 
-# Production: use all files; testing: limit
+# 生产环境使用全部文件；测试环境限制文件数
 MAX_FILES = None
 MAX_ROWS = None
 
@@ -123,19 +117,18 @@ else:
     data_files = []
 
 # %% [markdown]
-# ## 1. Understanding MBO Data
+# ## 1. 理解 MBO 数据
 #
-# Market-by-Order data captures every change to the order book:
+# Market-by-Order 数据记录订单簿的每次变化：
 #
-# | Action | Meaning | Order Flow Signal |
-# |--------|---------|-------------------|
-# | **Add (A)** | New limit order placed | Passive liquidity supply |
-# | **Cancel (C)** | Order withdrawn | Liquidity withdrawal |
-# | **Fill (F)** | Order executed | Active demand/supply |
-# | **Trade (T)** | Trade report | Price discovery |
+# | 动作 | 含义 | 订单流含义 |
+# |------|------|------------|
+# | **Add（A）** | 提交新限价订单 | 被动流动性供给 |
+# | **Cancel（C）** | 撤回订单 | 流动性撤回 |
+# | **Fill（F）** | 订单成交 | 主动需求或供给 |
+# | **Trade（T）** | 成交报告 | 价格发现 |
 #
-# The **side** field tells us whether the order was on the bid (buy) or ask (sell).
-# Combining action and side reveals the order flow dynamics.
+# **side** 字段表示订单位于买盘还是卖盘。结合 action 与 side 可刻画订单流动态。
 
 # %%
 ACTION_MAP = {"A": "Add", "C": "Cancel", "F": "Fill", "M": "Modify", "R": "Clear", "T": "Trade"}
@@ -143,12 +136,12 @@ SIDE_MAP = {"A": "Ask", "B": "Bid", "N": "None"}
 
 
 def load_databento_day(file_path: Path, max_rows: int | None = None) -> pl.DataFrame:
-    """Load one day of DataBento MBO data."""
+    """加载单个交易日的 Databento MBO 数据。"""
     df = pl.read_parquet(file_path)
     if max_rows and len(df) > max_rows:
         df = df.head(max_rows)
 
-    # Handle fixed-point prices if needed
+    # 必要时处理定点价格。
     if "price" in df.columns and df["price"].max() > 1_000_000:
         df = df.with_columns((pl.col("price") / 1e9).alias("price"))
 
@@ -166,7 +159,7 @@ if data_files:
     print(f"=== {SYMBOL} on {date_str} ===")
     print(f"Total messages: {len(sample_df):,}")
 
-    # Message composition
+    # 消息构成。
     print("\nMessage composition:")
     action_counts = sample_df.group_by("action").len().sort("len", descending=True)
     total = len(sample_df)
@@ -175,26 +168,22 @@ if data_files:
         print(f"  {ACTION_MAP.get(row[0], row[0]):8s} {row[1]:>12,} ({pct:5.1f}%)")
 
 # %% [markdown]
-# **What this tells us**: Adds and cancels dominate (~48% each), with trades
-# comprising only ~2% of messages. This ~40:1 ratio of quote changes to trades
-# is typical for liquid stocks—the order book is constantly reshaping itself
-# around each trade.
+# **这说明了什么**：Add 与 Cancel 各占约 48%，Trade 只占约 2%。报价变化与成交消息约为
+# 40:1，这是高流动性股票的典型特征；订单簿会围绕每笔成交持续重塑。
 
 # %% [markdown]
-# ## 2. Book Pressure: Measuring Order Flow Momentum
+# ## 2. Book Pressure：衡量订单流方向
 #
-# The core idea is simple: when buyers are more aggressive than sellers,
-# prices should rise. We measure this by tracking the net flow of orders:
+# 基本假设是：买方相对卖方更主动时，价格更可能上升。下面通过订单净流量构造指标：
 #
-# **Book Pressure** = Σ (sign × weight × size × decay)
+# **订单簿压力（Book Pressure）** = Σ（方向 × 权重 × 数量 × 衰减）
 #
-# Where:
-# - **sign**: +1 for bids, -1 for asks
-# - **weight**: +1 for adds, -1 for cancels, +0.5 for fills
-# - **decay**: exp(-λ × distance_from_mid) — orders near the spread matter more
+# 其中：
+# - **sign**：买盘为 +1，卖盘为 −1；
+# - **weight**：Add 为 +1，Cancel 为 −1，Fill 为 +0.5；
+# - **decay**：`exp(-λ × distance_from_mid)`，靠近价差的订单权重更高。
 #
-# This creates a momentum indicator: positive pressure suggests buying interest,
-# negative suggests selling.
+# 由此得到一个动量指标：正压力表示买入意愿，负压力表示卖出意愿。
 
 
 # %%
@@ -203,12 +192,12 @@ def compute_book_pressure(
     decay_lambda: float = 0.01,
     ema_halflife: int = 100,
 ) -> pl.DataFrame:
-    """Compute book pressure from MBO messages with EMA smoothing."""
+    """根据 MBO 消息计算 Book Pressure，并使用 EMA 平滑。"""
     book_actions = df.filter(pl.col("action").is_in(["A", "C", "F"]))
     if len(book_actions) == 0:
         return df.with_columns(pl.lit(0.0).alias("book_pressure"))
 
-    # Rolling midprice from recent trades (avoids lookahead)
+    # 根据近期成交计算 rolling 参考价格，避免前视。
     trades = df.filter(pl.col("action") == "T").select(["timestamp", "price"])
 
     if len(trades) > 0:
@@ -223,7 +212,7 @@ def compute_book_pressure(
     else:
         df = df.with_columns(pl.lit(book_actions["price"].median()).alias("mid_price"))
 
-    # Compute pressure components
+    # 计算压力指标的各组成部分。
     result = (
         df.with_columns(
             [
@@ -264,12 +253,11 @@ def compute_book_pressure(
 
 
 # %%
-# Single cell: build the two-panel figure (price + book pressure) end-to-end
-# so papermill emits both panels populated. Splitting price and pressure into
-# separate cells leaves the second panel empty in the rendered .ipynb.
+# 在单个 cell 中完整构建价格与 Book Pressure 两个面板，保证 Papermill 输出均有内容。
+# 若拆成不同 cell，渲染后的 `.ipynb` 第二个面板会为空。
 pressure_df = None
 if sample_df is not None and len(sample_df) > 0:
-    # One hour of data (10:00-11:00 is typically liquid)
+    # 使用 10:00–11:00 的一小时数据，该时段通常流动性较好。
     sample_hour = sample_df.filter(
         (pl.col("timestamp").dt.hour() >= 10) & (pl.col("timestamp").dt.hour() < 11)
     )
@@ -279,7 +267,7 @@ if sample_df is not None and len(sample_df) > 0:
 
         fig, axes = plt.subplots(2, 1, figsize=(14, 8), sharex=True)
 
-        # Top: trade prices
+        # 上图：成交价。
         trades = pressure_df.filter(pl.col("action") == "T").to_pandas()
         if len(trades) > 0:
             axes[0].plot(
@@ -293,7 +281,7 @@ if sample_df is not None and len(sample_df) > 0:
             axes[0].set_ylabel("Trade Price ($)")
             axes[0].set_title(f"Book Pressure vs Price - {SYMBOL} ({date_str})")
 
-        # Bottom: book pressure (clipped for readability)
+        # 下图：Book Pressure；为便于观察，对极端值进行截尾。
         pressure_pd = pressure_df.to_pandas()
         pressure_clipped = pressure_pd["book_pressure"].clip(
             lower=pressure_pd["book_pressure"].quantile(0.01),
@@ -328,53 +316,47 @@ if sample_df is not None and len(sample_df) > 0:
         plt.tight_layout()
         plt.show()
 
-        # Statistics
+        # 汇总统计。
         print("=== Book Pressure Statistics ===")
         print(f"Mean:     {pressure_pd['book_pressure'].mean():>10.2f}")
         print(f"Std:      {pressure_pd['book_pressure'].std():>10.2f}")
         print(f"Skewness: {pressure_pd['book_pressure'].skew():>10.2f}")
 
 # %% [markdown]
-# **What the chart reveals**:
+# **图表揭示的现象**：
 #
-# The book pressure oscillates around zero, with occasional sustained moves
-# that often precede price changes. Notice how:
+# Book Pressure 围绕零值波动，偶尔出现通常先于价格变化的持续走势。可以看到：
 #
-# - **Green zones** (positive pressure) tend to occur before price upticks
-# - **Red zones** (negative pressure) tend to precede price drops
-# - The signal is noisy—individual spikes aren't reliable, but trends are
+# - **绿色区间**（正压力）通常出现在价格上行之前
+# - **红色区间**（负压力）通常出现在价格下跌之前
+# - 信号噪声很大，单个尖峰不可靠，但趋势具有信息
 #
-# This is the fundamental insight: order flow contains information about
-# short-term price direction, but the signal-to-noise ratio is low.
+# 这是基本结论：订单流包含短期价格方向信息，但信噪比较低。
 
 # %% [markdown]
-# ## 3. Building Minute Bars with Microstructure Features
+# ## 3. 构建含微观结构特征的分钟 Bar
 #
-# Tick data is too noisy for most analysis. We aggregate to minute bars while
-# preserving the microstructure information that matters for prediction.
+# 逐笔数据噪声较高。本节聚合为分钟 bar，同时保留与预测问题相关的微观结构信息。
 
 
 # %%
 def reconstruct_bbo_bars(df: pl.DataFrame, bar_freq: str = "1m") -> pl.DataFrame:
-    """Reconstruct the best bid/offer from the MBO stream and snapshot it per bar.
+    """根据 MBO 消息流重建最优买卖报价，并按 bar 生成快照。
 
-    A markout that reflects *tradable* P&L needs the quotes a marketable order
-    would actually hit — the best bid and best ask at decision time — not a
-    trade-price proxy. We replay the order stream to maintain top of book
-    (resting size by price on each side), then take the last quote in each bar.
+    反映*可交易* P&L 的 markout 必须使用市价化订单实际会成交的报价，即决策时的最优
+    买卖价，而不是成交价 proxy。这里回放订单流，按买卖两侧和价位维护 top-of-book，
+    再取得每个 bar 内最后一组报价。
 
-    Add (A) inserts resting size; Cancel (C) removes it; Fill (F) reduces it;
-    Modify (M) re-prices an order; Clear (R) wipes the side. We key on
-    ``order_id`` so cancels, fills, and modifies adjust the level the order
-    actually rested on.
+    Add（A）加入挂单量，Cancel（C）移除挂单，Fill（F）减少数量，Modify（M）修改
+    订单价格，Clear（R）清空订单簿。以 `order_id` 为 key，确保 Cancel、Fill 与
+    Modify 更新订单实际所在的价位。
     """
-    orders: dict[int, tuple[str, float, int]] = {}  # order_id -> (side, price, size)
-    bids: dict[float, int] = {}  # price -> resting size
-    asks: dict[float, int] = {}  # price -> resting size
-    # Track the inside quote incrementally so we never scan the whole book per
-    # message. Recomputing max(bids)/min(asks) on every one of tens of millions
-    # of MBO messages is the bottleneck on multi-day streams; here the O(levels)
-    # scan only fires when the prevailing best level itself empties.
+    orders: dict[int, tuple[str, float, int]] = {}  # order_id →（方向、价格、数量）
+    bids: dict[float, int] = {}  # 价格 → 买盘挂单量
+    asks: dict[float, int] = {}  # 价格 → 卖盘挂单量
+    # 增量维护 inside quote，避免每条消息都扫描完整订单簿。对数千万条 MBO 消息逐条
+    # 重算 `max(bids)`/`min(asks)` 是多日处理的瓶颈；这里只在当前最优价位清空时执行
+    # O(levels) 扫描。
     best_bid: float | None = None
     best_ask: float | None = None
 
@@ -398,7 +380,7 @@ def reconstruct_bbo_bars(df: pl.DataFrame, bar_freq: str = "1m") -> pl.DataFrame
             book[price] -= size
             if book[price] <= 0:
                 del book[price]
-                # Only when the inside level vacates do we rescan that side.
+                # 仅当 inside level 清空时，重新扫描对应一侧。
                 if side == "B" and price == best_bid:
                     best_bid = max(bids) if bids else None
                 elif side == "A" and price == best_ask:
@@ -444,7 +426,7 @@ def reconstruct_bbo_bars(df: pl.DataFrame, bar_freq: str = "1m") -> pl.DataFrame
             bids.clear()
             asks.clear()
             best_bid = best_ask = None
-        # Trade (T) prints do not change the book; the matching Fill (F) does.
+        # Trade（T）不改变订单簿，配对的 Fill（F）负责更新状态。
 
         ts_out.append(ts)
         bid_out.append(best_bid)
@@ -454,7 +436,7 @@ def reconstruct_bbo_bars(df: pl.DataFrame, bar_freq: str = "1m") -> pl.DataFrame
         {"timestamp": ts_out, "best_bid": bid_out, "best_ask": ask_out},
         schema={"timestamp": pl.Datetime("ns"), "best_bid": pl.Float64, "best_ask": pl.Float64},
     )
-    # Snapshot the quote prevailing at each bar close (last update within the bar).
+    # 取得每个 bar 收盘时有效的报价，即 bar 内最后一次更新。
     return bbo.group_by_dynamic("timestamp", every=bar_freq, period=bar_freq).agg(
         pl.col("best_bid").last(), pl.col("best_ask").last()
     )
@@ -464,14 +446,14 @@ def reconstruct_bbo_bars(df: pl.DataFrame, bar_freq: str = "1m") -> pl.DataFrame
 def process_day_to_bars(
     file_path: Path, bar_freq: str = "1m", max_rows: int | None = None
 ) -> pl.DataFrame:
-    """Process one day to minute bars with OHLCV and order flow metrics."""
+    """将单日数据处理为含 OHLCV 与订单流指标的分钟 bar。"""
     df = load_databento_day(file_path, max_rows=max_rows)
 
-    # Reconstruct top of book from the full stream (orders resting before the
-    # open carry into the session), then restrict bars to regular trading hours.
+    # 根据完整消息流重建 top-of-book，使开盘前挂单能够延续到交易时段；随后将 bar
+    # 限定在常规交易时段。
     bbo_bars = reconstruct_bbo_bars(df, bar_freq=bar_freq)
 
-    # Regular trading hours (UTC: 13:30-21:00 covers both EST and EDT)
+    # 常规交易时段；UTC 13:30–21:00 作为覆盖 EST/EDT 的近似区间。
     df = df.filter(
         (
             (pl.col("timestamp").dt.hour() > 13)
@@ -487,7 +469,7 @@ def process_day_to_bars(
     if len(trades) == 0:
         return pl.DataFrame()
 
-    # Aggregate to bars
+    # 聚合为 bar。
     bars = trades.group_by_dynamic("timestamp", every=bar_freq, period=bar_freq).agg(
         [
             pl.col("price").first().alias("open"),
@@ -506,7 +488,7 @@ def process_day_to_bars(
         ]
     )
 
-    # Derived features
+    # 派生特征。
     bars = bars.with_columns(
         [
             ((pl.col("high") + pl.col("low")) / 2).alias("mid_price"),
@@ -522,10 +504,9 @@ def process_day_to_bars(
         ]
     )
 
-    # Attach the reconstructed quote prevailing at each bar close. ``mid_quote``
-    # is the true (bid+ask)/2 midpoint; the trade-derived ``mid_price`` above is
-    # only a proxy. Keeping both lets us separate the price-response signal
-    # (midpoint markout) from the spread a real order pays (executable markout).
+    # 加入每个 bar 收盘时有效的重建报价。`mid_quote` 是真实的 `(bid + ask) / 2`；上方
+    # 根据成交 bar 高低价计算的 `mid_price` 只是 proxy。保留两者，可区分参考价格响应
+    # 与真实订单承担价差后的可执行 markout。
     bars = bars.join(bbo_bars, on="timestamp", how="left")
     bars = bars.with_columns(((pl.col("best_bid") + pl.col("best_ask")) / 2).alias("mid_quote"))
 
@@ -551,52 +532,48 @@ if data_files:
         )
 
 # %% [markdown]
-# ## 4. The Key Question: Does OFI Predict Returns?
+# ## 4. 核心问题：OFI 能否预测收益率
 #
-# Order Flow Imbalance (OFI) measures the balance between buyer and seller
-# aggression in each minute:
+# 订单流不平衡（OFI）衡量每分钟买卖主动成交量的相对强弱：
 #
-# **OFI = (Buy Volume - Sell Volume) / Total Volume**
+# **OFI =（主动买入量 − 主动卖出量）/ 总成交量**
 #
-# Values range from -1 (all selling) to +1 (all buying). If markets are
-# efficient, OFI should predict short-term returns—aggressive buyers push
-# prices up, aggressive sellers push prices down.
+# 指标范围为 −1（全部主动卖出）至 +1（全部主动买入）。如果市场有效，OFI 应当能够预测
+# 短期收益率：主动买方推动价格上涨，主动卖方推动价格下跌。
 #
-# But how strong is this relationship, and how long does it last?
+# 但这种关系有多强，又能持续多久？
 
 
 # %%
-# Latency in bars between signal time and earliest fillable execution.
-# Defined once so the markout call and the downstream "h == LATENCY_BARS"
-# guard in the plotting cell cannot drift apart.
+# 从信号时点到最早可成交时点的 bar 数。只在一处定义，避免 markout 调用与下游绘图
+# cell 中的 `h == LATENCY_BARS` 判断发生偏差。
 LATENCY_BARS = 1
 
 
 def compute_markouts(
     bars: pl.DataFrame, horizons: list | None = None, latency_bars: int = LATENCY_BARS
 ) -> pl.DataFrame:
-    """Compute forward returns at multiple horizons within each trading session."""
+    """在每个交易时段内计算多个预测周期的前向收益率。"""
     if horizons is None:
         horizons = [1, 5, 10, 30]
 
     result = bars.clone().with_columns(pl.col("timestamp").dt.date().alias("session_date"))
 
     for h in horizons:
-        # Standard markout: price change from now to h minutes ahead
+        # 标准 markout：从当前时点到未来 h 分钟的价格变化。
         result = result.with_columns(
             (pl.col("mid_price").shift(-h).over("session_date") / pl.col("mid_price") - 1).alias(
                 f"markout_{h}"
             )
         )
 
-        # Latency-adjusted: assumes 1-bar execution delay
+        # 时延调整：假设延迟 1 个 bar 执行。
         p1 = pl.col("mid_price").shift(-latency_bars).over("session_date")
         p2 = pl.col("mid_price").shift(-h).over("session_date")
         result = result.with_columns((p2 / p1 - 1).alias(f"markout_{h}_adj"))
 
-        # Executable markout: a long pays the ask at decision time and exits at
-        # the bid h bars later — the round trip a marketable order realizes.
-        # Its gap to the midpoint markout is exactly the spread the book charges.
+        # 可执行 markout：做多在决策时按卖价成交，并在 h 个 bar 后按买价退出，这是
+        # 市价化订单实现的往返收益。它与 midpoint markout 的差异正是订单簿收取的价差。
         ask_now = pl.col("best_ask")
         bid_future = pl.col("best_bid").shift(-h).over("session_date")
         result = result.with_columns((bid_future / ask_now - 1).alias(f"markout_{h}_exec"))
@@ -608,7 +585,7 @@ def compute_markouts(
 if multi_day is not None and len(multi_day) > 0:
     multi_day = compute_markouts(multi_day, horizons=[1, 5, 10, 30], latency_bars=LATENCY_BARS)
 
-    # Add lagged OFI within sessions
+    # 在交易时段内构造滞后 OFI。
     multi_day = multi_day.with_columns(
         [
             pl.col("ofi").shift(1).over("session_date").alias("ofi_lag1"),
@@ -620,7 +597,7 @@ if multi_day is not None and len(multi_day) > 0:
         ]
     )
 
-    # Correlation analysis
+    # 相关性分析。
     pdf = multi_day.drop_nulls(
         ["ofi", "ofi_lag1", "markout_1", "markout_5", "markout_10"]
     ).to_pandas()
@@ -644,28 +621,23 @@ if multi_day is not None and len(multi_day) > 0:
             print(f"{h:>3} min      {corr:>12.4f}   {interp}")
 
 # %% [markdown]
-# Pearson correlation between OFI(t-1) and forward markouts is ≈ 0.002–0.004
-# at 1–5 minute horizons and ≈ 0.02 at 30 minutes. These correlations are
-# computed on the **minute-bar** panel printed above (rows in the low thousands
-# across the slice run here), not on the underlying tick stream. At that bar
-# count $1/\sqrt{n}$ is of order $10^{-2}$, so the 1–5 minute estimates sit
-# inside one SE of zero — they are within sampling noise — and the 30-minute
-# point estimate is roughly one to two SE above zero, i.e. marginal rather than
-# decisive. Statistical detectability is therefore part of the question; the
-# economic question — whether the implied magnitude survives transaction costs —
-# is the binding one, and the next panel addresses it directly.
+# OFI(t−1) 与前向 markout 的 Pearson 相关系数在 1–5 分钟周期约为 0.002–0.004，
+# 30 分钟周期约为 0.02。这些相关性基于上方输出的**分钟 bar** 面板，样本只有数千行，
+# 并非底层逐笔消息。在该样本量下，$1/\sqrt{n}$ 的量级约为 $10^{-2}$：1–5 分钟
+# 估计落在零值一个标准误以内，属于抽样噪声；30 分钟点估计约高于零值 1–2 个标准误，
+# 证据仍然有限。除统计可检出性外，更严格的问题是信号幅度能否覆盖交易成本，下一组
+# 图直接检验这一点。
 
 # %%
-# Single cell so both panels (raw scatter + binned decile bars) render in
-# one .ipynb output. Split-cell variants left the right panel empty under
-# papermill's auto-display.
+# 原始散点图与分位数组柱状图放在同一个 cell，确保两面板写入同一 `.ipynb` 输出。
+# 拆分 cell 时，Papermill 自动显示会使右侧面板为空。
 if multi_day is not None and len(multi_day) > 0:
     fig, axes = plt.subplots(1, 2, figsize=(14, 5))
 
-    # Sample for scatter plot (too many points otherwise)
+    # 对散点图抽样，避免点数过多。
     sample = pdf.sample(min(10000, len(pdf)), random_state=42)
 
-    # Left panel: scatter OFI vs 5-min return + trend
+    # 左图：OFI 与 5 分钟收益率散点及趋势线。
     axes[0].scatter(
         sample["ofi_lag1"],
         sample["markout_5"] * 10000,
@@ -687,7 +659,7 @@ if multi_day is not None and len(multi_day) > 0:
     )
     axes[0].legend()
 
-    # Right panel: binned decile analysis
+    # 右图：按 OFI 十分位分组分析。
     pdf["ofi_bin"] = pd.qcut(pdf["ofi_lag1"], q=10, labels=False, duplicates="drop")
     binned = pdf.groupby("ofi_bin")["markout_5"].mean() * 10000
 
@@ -711,45 +683,37 @@ if multi_day is not None and len(multi_day) > 0:
     plt.show()
 
 # %% [markdown]
-# **The binned analysis shows no usable directional structure**:
+# **分组结果没有显示可用的方向性结构**：
 #
-# - The decile means alternate sign, and the largest-magnitude bins are interior
-#   rather than at the extremes — there is no monotone ramp and no clean tail signal.
-# - The bottom (heavy-selling) decile mean is positive and the top (heavy-buying)
-#   decile mean is negative — the opposite of a momentum read.
-# - The top-minus-bottom spread is about −0.7 bps: slightly negative and, like the
-#   near-zero correlations above, within sampling noise of zero.
+# - 各十分位均值正负交替，绝对值最大的组位于中间而不是两端，不存在单调关系或清晰的
+#   尾部信号；
+# - 最低组（卖出最强）均值为正，最高组（买入最强）均值为负，与动量解释相反；
+# - 最高组减最低组约为 −0.7 bp，略为负值；与上方接近零的相关系数一样，仍处于零值
+#   附近的抽样噪声范围。
 #
-# A decile spread that is within noise and on the order of round-trip execution
-# costs (~1–2 bps for liquid US equities) is the realistic baseline for a raw
-# microstructure signal at this horizon: there is no edge to harvest before costs,
-# let alone after them. The next panel makes the cost frictions explicit and shows
-# why even a marginally positive correlation would not convert to tradable P&L.
+# 当前样本中的十分位差既处于噪声范围，也与高流动性美国股票常见的往返执行成本处于
+# 相近量级。成本前没有稳定优势，成本后更无法据此建立结论。下一组图显式加入执行摩擦，
+# 说明轻微正相关为何不必然转化为可交易 P&L。
 
 # %% [markdown]
-# ## 5. From Price Response to Tradable P&L: Three Markout Types
+# ## 5. 从价格响应到可交易 P&L：三类 Markout
 #
-# The correlation above is a *price-response* signal measured on the midpoint.
-# What a desk actually keeps is smaller, because two frictions sit between the
-# signal and the fill. We separate them with three markouts at each horizon:
+# 上述相关性是按 midpoint 衡量的*价格响应*信号。交易台实际保留的收益更小，因为从信号
+# 到成交之间存在两类摩擦。每个预测周期分别计算三种 markout：
 #
-# - **Midpoint (p₂ − p₀)**: the raw price response — return of the quote
-#   midpoint from signal time to *h* bars ahead. This is the number the OFI
-#   correlation is built on, and the most generous reading of the edge.
-# - **Latency-adjusted (p₂ − p₁)**: the same midpoint return after a one-bar
-#   execution delay. The gap to the midpoint markout is the alpha that decays
-#   while the order is in flight.
-# - **Executable (bid/ask)**: a long pays the **ask** at decision time and
-#   exits at the **bid** *h* bars later. The gap to the midpoint markout is the
-#   spread the book charges — the friction §3.3 warns turns a statistical
-#   signal into negative trading P&L at sub-minute horizons.
+# - **Midpoint（p₂ − p₀）**：从信号时点到未来 *h* 根 bar 的报价中点原始价格响应。这是
+#   OFI 相关性所基于的数值，也是对 edge 最宽松的解读；
+# - **时延调整（p₂ − p₁）**：延迟一根 bar 执行后的同类 midpoint 收益。它与 midpoint
+#   markout 的差异，就是订单传输期间衰减的 alpha；
+# - **可执行（bid/ask）**：做多在决策时支付**卖价**，并在未来 *h* 个 bar 后按**买价**
+#   退出。它与 midpoint markout 的差异就是订单簿收取的价差；§3.3 指出，这项摩擦会在
+#   亚分钟周期把统计信号变成负交易 P&L。
 #
-# Reading the three together shows where the edge goes: latency erodes it, and
-# the spread can erase it outright.
+# 同时观察三者可以看出 edge 的去向：时延会削弱 edge，价差则可能将其完全抹去。
 
 # %%
-# Plot midpoint vs executable markout distributions across horizons, and
-# summarize all three types (midpoint / latency-adjusted / executable).
+# 比较不同周期的参考价格与可执行 markout 分布，并汇总参考价格、时延调整和可执行
+# 三类结果。
 if multi_day is not None and len(multi_day) > 0:
     summary_rows = []
     fig, axes = plt.subplots(2, 2, figsize=(14, 10))
@@ -794,8 +758,8 @@ if multi_day is not None and len(multi_day) > 0:
             fontsize=9,
         )
 
-        # Latency-adjusted markout is identically zero at h == LATENCY_BARS
-        # (p₂ == p₁ by construction), so report its mean only past that horizon.
+        # 当 `h == LATENCY_BARS` 时，根据定义 p₂ = p₁，时延调整 markout 恒为零；
+        # 因此只在更长周期报告其均值。
         adj_mean = (
             multi_day.drop_nulls([adj_col])[adj_col].mean() * 10000 if h > LATENCY_BARS else None
         )
@@ -813,25 +777,22 @@ if multi_day is not None and len(multi_day) > 0:
         print(f"{h:>3} min   {mid_mean:>12.1f}{adj_str}{exec_mean:>14.1f}")
 
 # %% [markdown]
-# **Key insights from the markout analysis**:
+# **Markout 分析要点**：
 #
-# 1. **Midpoint markout is the generous view**: it credits the signal with the
-#    full price response and ignores both execution delay and the spread.
+# 1. **Midpoint markout 是较宽松口径**：它把完整价格响应计入信号，不考虑执行延迟和
+#    价差。
 #
-# 2. **Latency erodes the edge**: a single bar of delay (p₂ − p₁) removes the
-#    fraction of the move that lands in the first minute — largest at short
-#    horizons, negligible by 30 minutes once total movement dominates.
+# 2. **时延会削弱信号**：一个 bar 的延迟（p₂ − p₁）会移除第一分钟已发生的价格变化；
+#    短周期影响最大，至 30 分钟时相对总价格变化通常减弱。
 #
-# 3. **The spread can erase it**: paying the ask and exiting at the bid shifts
-#    the executable markout left of the midpoint markout by roughly one spread.
-#    At sub-minute horizons that gap routinely exceeds the signal itself, which
-#    is why a positive midpoint correlation is necessary but not sufficient for
-#    tradable P&L.
+# 3. **价差可能覆盖信号**：按卖价买入、按买价退出，会使可执行 markout 相对 midpoint
+#    markout 左移约一个价差。在亚分钟周期，该差异通常超过信号本身；因此 midpoint
+#    相关性为正，是产生可交易 P&L 的必要条件，但不是充分条件。
 
 # %% [markdown]
-# ## 6. Save Results
+# ## 6. 保存结果
 #
-# Export the processed minute bars for use in downstream analysis.
+# 导出处理后的分钟 bar，供下游分析使用。
 
 # %%
 if multi_day is not None and len(multi_day) > 0:
@@ -841,48 +802,40 @@ if multi_day is not None and len(multi_day) > 0:
     print(f"Shape: {multi_day.shape}")
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# ### 1. OFI ↔ Forward-Return Correlation
+# ### 1. OFI 与前向收益率相关性
 #
-# OFI has a positive correlation with forward returns ranging from ~0.002 at
-# the 1-minute horizon to ~0.02 at the 30-minute horizon. The sign is the
-# expected one — aggressive buying co-moves with subsequent positive returns
-# — but the per-observation magnitudes are small relative to the dispersion
-# of returns at the same horizons.
+# OFI 与前向收益率的相关系数从 1 分钟周期约 0.002 上升到 30 分钟周期约 0.02。
+# 符号与主动买入后收益偏正的假设一致，但相对于同期收益率离散程度，单个观测的信号
+# 幅度很小。
 #
-# ### 2. Horizon Dependence
+# ### 2. 周期依赖
 #
-# The 1-5 minute correlations sit around 0.002-0.004 and the 30-minute
-# correlation around 0.02. This notebook does not separate that horizon
-# dependence into a permanent vs transient component; it reports the
-# unconditional correlation at each horizon.
+# 1–5 分钟相关系数约为 0.002–0.004，30 分钟约为 0.02。本 Notebook 只报告各周期
+# 的无条件相关性，不把周期差异分解为永久与暂时成分。
 #
-# ### 3. Latency Matters
+# ### 3. 时延影响
 #
-# The difference between standard and latency-adjusted markouts shows that
-# execution speed is critical. Traders who can't act within 1 minute lose
-# a meaningful fraction of the available alpha.
+# 标准 markout 与时延调整 markout 的差异表明，执行速度是关键。无法在 1 分钟内采取
+# 行动的交易者，会损失相当一部分可用 alpha。
 #
-# ### 4. Practical Alpha Is Limited
+# ### 4. 实际 Alpha 证据有限
 #
-# The top-minus-bottom OFI decile spread is about −0.7 bps on this slice — within
-# noise and on the order of round-trip transaction costs. There is no standalone
-# edge here: the decile means alternate sign with no tail structure, matching the
-# near-zero correlations. OFI is more useful as a **filter** (avoid trading against
-# strong flow) than as a primary alpha source, and any directional use would demand
-# far stronger, cost-aware evidence than this horizon provides.
+# 当前样本中，OFI 最高 decile 减最低 decile 的差值约为 −0.7 bps，处于噪声范围，
+# 也与往返交易成本处于同一量级。各 decile 均值正负交替，尾部没有稳定结构，与接近零的
+# 相关系数一致。这里没有独立 edge：OFI 更适合用作**过滤条件**，避免逆强订单流交易，
+# 而不是主要 alpha 来源；任何方向性用途都需要比本 horizon 更强、计入成本的证据。
 #
-# ### DataBento vs ITCH: When to Use Each
+# ### DataBento 与 ITCH：适用场景
 #
-# | Aspect | ITCH (Free) | DataBento (~$10/symbol/mo) |
-# |--------|-------------|----------------------------|
-# | Format | Binary, all NASDAQ stocks | Parquet, per-symbol |
-# | Preprocessing | Significant | Minimal |
-# | Multi-exchange | No | Yes |
-# | Best for | Learning, backtesting | Production, research |
+# | 维度 | ITCH（免费） | DataBento（约 $10/symbol/月） |
+# |------|----------------|----------------------|
+# | 格式 | 二进制，覆盖全部 NASDAQ 股票 | Parquet，按标的提供 |
+# | 预处理工作量 | 较大 | 较小 |
+# | 多交易所覆盖 | 否 | 是 |
+# | 更适合 | 学习、回测 | 生产、研究 |
 #
 # ---
 #
-# **Next**: The notebooks in Chapter 8 build on these microstructure insights
-# to engineer alpha factors for machine learning models.
+# **下一步**：第 8 章基于这些微观结构结果，为机器学习模型构造特征与 alpha 因子。

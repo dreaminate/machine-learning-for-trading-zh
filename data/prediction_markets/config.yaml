@@ -1,11 +1,8 @@
-# ML4T Prediction Markets Configuration
-# =======================================
-# Curated prediction market events for alternative data analysis
-# Kalshi (CFTC-regulated, USD) + Polymarket (crypto, USDC)
+# ML4T 预测市场配置
+# =================
+# 用于另类数据研究的 Kalshi series 与 Polymarket 市场搜索配置
 #
-# No API keys required for read access.
-#
-# Usage:
+# 用法：
 #   python data/prediction_markets/download.py
 #   python data/prediction_markets/download.py --provider kalshi
 #   python data/prediction_markets/download.py --list
@@ -23,7 +20,7 @@ prediction_markets:
 
   kalshi:
     provider: kalshi
-    # Economic event series — the bread and butter of Kalshi
+    # 经济与市场 event series
     series:
       - ticker: KXFED
         description: "Federal Reserve rate decisions"
@@ -46,15 +43,13 @@ prediction_markets:
 
   polymarket:
     provider: polymarket
-    # Non-political, financially relevant events only
-    # Political markets are excluded per content policy
+    # 当前研究配置排除政治类市场，仅保留指定的金融相关类别
     #
-    # Coverage levers (each can be overridden on the CLI — see
-    # `python data/prediction_markets/download.py --help`):
-    #   categories                  — which trading-event buckets to search
-    #   max_markets_per_category    — total markets retained per category
-    #   search_results_per_query    — search-result depth per query before
-    #                                 the per-category cap kicks in
+    # 覆盖范围参数均可由 CLI 覆盖，见：
+    # `python data/prediction_markets/download.py --help`
+    #   categories                  — 待搜索类别
+    #   max_markets_per_category    — 每类最多保留的市场数
+    #   search_results_per_query    — 每个 query 检查的搜索结果数
     categories:
       - economics
       - crypto
@@ -99,7 +94,5 @@ prediction_markets:
       - governor
       - election
       - president
-    # Curated slugs for deterministic downloads.
-    # If none are configured, the downloader falls back to category search
-    # using the current Gamma/CLOB-backed Polymarket provider.
+    # 显式 slug 可提高下载集合的稳定性；为空时改用当前 provider 的类别搜索
     curated_slugs: []

@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
-"""
-Download Wiki Prices dataset from NASDAQ Data Link.
+"""从 NASDAQ Data Link 下载 Wiki Prices 数据集。
 
-Wiki Prices is a frozen historical US equities dataset (1962-2018) with 3,199 stocks.
-Survivorship-bias free - includes delisted companies.
+Wiki Prices 是覆盖 1962-2018 年的冻结版美股历史数据，包含 3,199 只股票，
+并保留已退市公司，因此不存在由剔除退市样本造成的生存者偏差。
 
-Usage:
-    python downloads/nasdaq_wiki_prices.py              # Download to default location
-    python downloads/nasdaq_wiki_prices.py --dry-run   # Show what would be downloaded
-    python downloads/nasdaq_wiki_prices.py --data-path ~/my-data/  # Custom location
+用法：
+    python downloads/nasdaq_wiki_prices.py              # 下载至默认位置
+    python downloads/nasdaq_wiki_prices.py --dry-run   # 仅显示将要下载的内容
+    python downloads/nasdaq_wiki_prices.py --data-path ~/my-data/  # 自定义位置
 
-Requirements:
-    - Free NASDAQ Data Link API key (https://data.nasdaq.com/sign-up)
-    - Set QUANDL_API_KEY or NASDAQ_DATA_LINK_API_KEY environment variable
+依赖：
+    - 免费的 NASDAQ Data Link API key（https://data.nasdaq.com/sign-up）
+    - 设置 QUANDL_API_KEY 或 NASDAQ_DATA_LINK_API_KEY 环境变量
 """
 
 import os
@@ -60,7 +59,7 @@ def main():
     print("Size: ~650 MB (Parquet)")
     print(f"Output: {output_path}")
 
-    # Dry run: show what would happen
+    # dry run：仅展示将执行的操作
     if args.dry_run:
         print_download_summary(
             {
@@ -74,7 +73,7 @@ def main():
         )
         return
 
-    # Check for API key
+    # 检查 API key
     api_key = args.api_key or os.getenv("QUANDL_API_KEY") or os.getenv("NASDAQ_DATA_LINK_API_KEY")
     if not api_key:
         print("\nERROR: No API key found")
@@ -87,7 +86,7 @@ def main():
         print("  3. Pass --api-key your_key")
         sys.exit(1)
 
-    # Check if already exists
+    # 检查文件是否已存在
     if output_path.exists() and not args.force:
         print(f"\nFile already exists: {output_path}")
         print("Use --force to re-download")
@@ -101,13 +100,13 @@ def main():
             api_key=api_key,
         )
 
-        # Rename to canonical name if needed
+        # 如有需要，将文件改为标准名称
         if downloaded_path.name != "us_equities.parquet":
             final_path = output_dir / "us_equities.parquet"
             downloaded_path.rename(final_path)
             downloaded_path = final_path
 
-        # Print stats
+        # 输出数据统计
         provider = WikiPricesProvider(parquet_path=downloaded_path)
         stats = provider.get_dataset_stats()
 

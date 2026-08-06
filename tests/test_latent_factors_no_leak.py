@@ -1,4 +1,4 @@
-"""Regression tests for the latent factor forecasting contracts."""
+"""测试潜在因子预测契约的回归行为。"""
 
 from __future__ import annotations
 
@@ -77,13 +77,12 @@ def test_cae_validation_batch_receives_validation_returns(
 
 @pytest.mark.gpu
 def test_cae_predictions_independent_of_validation_returns() -> None:
-    """End-to-end regression: perturbing validation returns must not change predictions.
+    """端到端回归检查：扰动验证收益不得改变预测。
 
-    Restores the byte-identical fit-twice check that the wiring-only test above
-    cannot enforce — guards against future changes in
-    `_run_checkpointed_latent_pipeline` (or anything downstream of
-    `model.fit(..., validation_batch=val_batch)`) that accidentally let
-    validation returns influence the fitted model.
+    上方仅检查连接关系，无法约束两次拟合结果逐字节一致。本测试补上该约束，防止未来
+    修改 ``_run_checkpointed_latent_pipeline``，或修改
+    ``model.fit(..., validation_batch=val_batch)`` 下游逻辑时，意外让验证收益影响
+    已拟合模型。
     """
     pytest.importorskip("torch")
     from case_studies.utils.latent_factors.cae import run_cae_fold

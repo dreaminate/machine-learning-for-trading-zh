@@ -1,26 +1,20 @@
-"""Per-prediction Mondrian split-conformal widths for position sizing.
+"""用于仓位配置的逐预测集 Mondrian split-conformal 区间宽度。
 
-Walk-forward, expanding-window calibration:
-fold-k width for entity i is 2·q_{1-α}(|y_true − y_score|) over folds {0..k-1}
-restricted to entity i. The chronologically earliest fold has no walk-forward
-prior; it falls back to cross-conformal calibration pooling all OTHER
-validation folds. By construction "all OTHER folds" for the earliest fold are
-all *later* folds, so the calibration is forward-looking rather than strictly
-walk-forward; coverage still holds at the validation-set aggregate level
-because the val set is jointly OOS relative to training (same trade-off
-``compute_holdout_conformal_widths`` makes). Treat the earliest fold's
-``coverage_summary`` row as a separate cohort from the strictly walk-forward
-folds — they are not directly comparable. Entities with fewer than
-``min_calibration_n`` calibration residuals get no width for that fold (the
-allocator drops them from the top-K selection at runtime).
+采用 walk-forward 扩展窗口校准：实体 i 在 fold-k 的宽度为
+2·q_{1-α}(|y_true − y_score|)，残差来自 folds {0..k-1} 且只限实体 i。
+时间上最早的 fold 没有 walk-forward 历史，因此回退到 cross-conformal 校准，
+合并其他全部 validation folds。按构造，最早 fold 的“其他 folds”都位于未来，
+所以该校准具有前视性，并非严格 walk-forward。由于 validation 集相对于训练整体仍为
+OOS，其聚合覆盖率仍成立；``compute_holdout_conformal_widths`` 也采用同类权衡。
+最早 fold 的 ``coverage_summary`` 应视为独立 cohort，不能与严格 walk-forward folds
+直接比较。某 fold 内校准残差少于 ``min_calibration_n`` 的实体不生成宽度，
+运行时 allocator 会把它们从 top-K 选择中删除。
 
-Storage: alongside ``predictions.parquet`` in the same prediction-hash directory.
-Writes are alpha-aware: a new alpha is appended to any existing
-``conformal_widths.parquet`` (rows for the same alpha are replaced), so the
-single artifact can carry multiple alphas. The output always uses ``symbol``
-as the entity column (matching ``backtest_loaders.load_predictions_for_backtest``'s
-normalization), regardless of whether the source predictions.parquet uses
-``product`` or ``stock_id``.
+存储位置与 ``predictions.parquet`` 相同，位于同一 prediction-hash 目录。写入过程识别
+alpha：新 alpha 会追加到现有 ``conformal_widths.parquet``，同一 alpha 的旧记录则被
+替换，因此单个产物可以包含多个 alpha。无论源 predictions.parquet 使用 ``product``
+还是 ``stock_id``，输出实体列始终为 ``symbol``，与
+``backtest_loaders.load_predictions_for_backtest`` 的标准化结果一致。
 """
 
 from __future__ import annotations
@@ -33,8 +27,8 @@ from utils.paths import get_case_study_dir
 
 ID_COLS: tuple[str, ...] = ("symbol", "product")
 
-# Legacy → canonical column rename map. Older prediction parquets (pre-IC
-# unification) use {fold, prediction, actual}; newer use {fold_id, y_score, y_true}.
+# Legacy 到 canonical 的列名映射。IC 统一之前的旧预测 parquet 使用
+# {fold, prediction, actual}；新版使用 {fold_id, y_score, y_true}。
 _LEGACY_RENAME: dict[str, str] = {
     "fold": "fold_id",
     "prediction": "y_score",
@@ -60,29 +54,27 @@ def _predictions_dir(case_study: str, prediction_hash: str) -> Path:
 
 
 def _write_widths(path: Path, new_widths: pl.DataFrame, alpha: float) -> None:
-    """Persist widths to ``path``, merging by alpha.
+    """将区间宽度持久化到 ``path``，并按 alpha 合并。
 
-    If ``path`` already exists, rows with the same ``alpha`` are dropped and
-    replaced by ``new_widths``; rows with other alphas are preserved. This
-    keeps a single file able to carry multiple alphas, which matches what
-    ``load_conformal_widths`` expects when filtering on ``alpha``.
+    如果 ``path`` 已存在，则删除相同 ``alpha`` 的记录并用 ``new_widths`` 替换；
+    其他 alpha 的记录保留。这样单个文件可以承载多个 alpha，与
+    ``load_conformal_widths`` 按 ``alpha`` 筛选的预期一致。
     """
     merged = new_widths
     if path.exists():
-        # Tolerate a partially-written file from a concurrent worker — the
-        # parallel sweep can race two workers onto the same prediction_hash
-        # when both auto-generate widths via load_conformal_widths(). Treat an
-        # unreadable existing file as "no prior widths" and overwrite.
+        # 容忍并发 worker 尚未写完的文件。并行扫描中，两个 worker 可能同时针对同一
+        # prediction_hash 调用 load_conformal_widths() 自动生成宽度。无法读取的现有文件
+        # 视为“没有旧宽度”，并直接覆盖。
         try:
             existing = pl.read_parquet(path)
         except (pl.exceptions.ComputeError, pl.exceptions.NoDataError, OSError, EOFError):
-            # A zero-byte or missing-magic-bytes file from a half-finished
-            # concurrent write surfaces as NoDataError/OSError, not just
-            # ComputeError — treat any unreadable file as "no prior widths".
+            # 并发写入未完成时，零字节文件或缺少 magic bytes 的文件可能抛出
+            # NoDataError/OSError，而不只是 ComputeError；任何不可读文件都视为
+            # “没有旧宽度”。
             existing = None
         if existing is not None:
-            # Float equality on alpha is fine here: we write Float64 and read
-            # back Float64; both sides round-trip bit-identically through parquet.
+            # 这里可以直接比较 alpha 浮点值：写入和读回均为 Float64，经过 parquet
+            # 往返后两侧 bit 完全一致。
             keep = existing.filter(pl.col("alpha") != alpha)
             merged = pl.concat([keep, new_widths], how="diagonal_relaxed")
     merged.write_parquet(path)
@@ -96,29 +88,23 @@ def compute_conformal_widths(
     min_calibration_n: int = DEFAULT_MIN_CALIBRATION_N,
     write: bool = True,
 ) -> pl.DataFrame:
-    """Compute and (optionally) persist Mondrian split-conformal widths.
+    """计算 Mondrian split-conformal 宽度，并按需持久化。
 
-    Returns one row per (timestamp, entity) for which a width could be
-    calibrated: columns ``[timestamp, <id_col>, fold_id, width, alpha,
-    calibration_n]``. Width = 2·q_{1-α}(|y_true − y_score|) on prior-fold
-    residuals for that entity. The chronologically earliest fold has no
-    walk-forward prior; it falls back to cross-conformal calibration
-    pooling all OTHER validation folds (mirroring the holdout pattern).
-    Note that for the earliest fold "all OTHER folds" are by construction
-    all *later* folds, so its calibration is forward-looking rather than
-    strictly walk-forward — its ``coverage_summary`` row should not be
-    compared apples-to-apples with the strictly walk-forward folds.
+    对每个可以校准宽度的 `(timestamp, entity)` 返回一行，列为
+    ``[timestamp, <id_col>, fold_id, width, alpha, calibration_n]``。
+    宽度等于实体在历史 folds 残差上的 2·q_{1-α}(|y_true − y_score|)。时间上最早的
+    fold 没有 walk-forward 历史，因此回退到合并其他全部 validation folds 的
+    cross-conformal 校准，与 holdout 模式相同。最早 fold 的“其他 folds”按构造都在
+    未来，所以其校准具有前视性，并非严格 walk-forward；其 ``coverage_summary``
+    不应与严格 walk-forward folds 直接比较。
 
-    Writes are alpha-aware (see module docstring): an existing
-    ``conformal_widths.parquet`` for the same prediction hash retains rows
-    at other alphas; rows at this ``alpha`` are replaced.
+    写入过程识别 alpha，详见模块 docstring。同一 prediction hash 的现有
+    ``conformal_widths.parquet`` 会保留其他 alpha 的记录，仅替换当前 ``alpha``。
 
-    Raises ``ValueError`` when:
-      * predictions.parquet is missing or has < 2 fold ids (degenerate
-        ``fold_id``); the function requires ≥2 folds to define a walk-forward
-        prior or a cross-conformal fallback;
-      * no fold yields any entity meeting ``min_calibration_n`` after the
-        prior-fold (or fallback) filter.
+    以下情况抛出 ``ValueError``：
+      * predictions.parquet 缺失或 fold id 少于 2 个，即 ``fold_id`` 退化；
+        至少需要 2 个 folds 才能定义 walk-forward 历史或 cross-conformal 回退；
+      * 经过历史 fold 或回退筛选后，没有任何 fold 中的实体达到 ``min_calibration_n``。
     """
     pred_dir = _predictions_dir(case_study, prediction_hash)
     pred_path = pred_dir / "predictions.parquet"
@@ -130,7 +116,7 @@ def compute_conformal_widths(
     if legacy_present:
         preds = preds.rename(legacy_present)
     src_id_col = _detect_id_col(preds.columns)
-    # Canonical: emit widths keyed by "symbol", matching backtest_loaders normalization.
+    # Canonical 输出以 "symbol" 为键，与 backtest_loaders 标准化保持一致。
     if src_id_col != "symbol":
         preds = preds.rename({src_id_col: "symbol"})
     id_col = "symbol"
@@ -154,16 +140,14 @@ def compute_conformal_widths(
             f"(n_folds={len(folds)}); expanding-window calibration needs ≥2 folds"
         )
 
-    # Fold IDs are NOT reliably chronological across case studies. Some CV
-    # schemes label the latest fold as fold_id=0 (nasdaq100, crypto, …) while
-    # others label it as the highest fold_id (us_equities_panel fwd_ret_5d/21d).
-    # Derive walk-forward order from each fold's earliest timestamp instead.
+    # 不同案例中的 fold ID 不一定按时间排序。部分 CV 方案把最新 fold 标为 fold_id=0，
+    # 如 nasdaq100、crypto；另一些方案把最新 fold 标为最高 fold_id，例如
+    # us_equities_panel 的 fwd_ret_5d/21d。因此根据各 fold 最早时间戳推导
+    # walk-forward 顺序。
     fold_ts = preds.group_by("fold_id").agg(ts_min=pl.col("timestamp").min()).sort("ts_min")
     fold_chronological = fold_ts["fold_id"].to_list()
-    # Build the per-fold calibration pool. For all but the chronologically
-    # earliest fold this is the strictly walk-forward prefix of prior folds.
-    # For the earliest fold we fall back to "all OTHER folds" — see module
-    # docstring for the forward-looking-pool caveat.
+    # 构建逐 fold 校准池。除时间上最早的 fold 外，校准池均为严格 walk-forward 的
+    # 历史 folds 前缀。最早 fold 回退到“其他全部 folds”；其前视性限制见模块 docstring。
     prior_folds_for: dict[int, list[int]] = {}
     for i, f in enumerate(fold_chronological):
         prior_folds_for[f] = (
@@ -224,31 +208,26 @@ def compute_holdout_conformal_widths(
     embargo_steps: int = 0,
     write: bool = True,
 ) -> pl.DataFrame:
-    """Pooled per-symbol split-conformal widths for the holdout window.
+    """计算 holdout 窗口内逐标的 pooled split-conformal 宽度。
 
-    Calibration set: all validation residuals for the val prediction set,
-    pooled across folds within each symbol. Prediction set: every
-    (timestamp, symbol) pair in the holdout predictions parquet.
+    校准集为 validation 预测集的全部残差，并在每个 symbol 内跨 folds 合并。
+    预测集为 holdout 预测 parquet 中的每个 `(timestamp, symbol)` 对。
 
-    Per-symbol pooled q_{1-α}(|y_true − y_score|) is broadcast across the
-    holdout window for that symbol — one width per symbol, applied uniformly
-    over the holdout timestamps. Symbols with fewer than
-    ``min_calibration_n`` val residuals get no width (the allocator drops
-    them from the top-K selection at runtime).
+    将逐标的 pooled q_{1-α}(|y_true − y_score|) 扩展到该 symbol 的整个 holdout
+    窗口，即每个 symbol 只有一个宽度，在全部 holdout 时间戳上一致应用。Validation
+    残差少于 ``min_calibration_n`` 的标的不生成宽度；运行时 allocator 会将它们从
+    top-K 选择中删除。
 
-    ``embargo_steps`` drops the trailing ``embargo_steps`` distinct val
-    timestamps from the calibration set. Required when the label has a
-    non-zero forward-return horizon ``h``: a residual at val timestamp ``t``
-    depends on returns realized over ``(t, t+h]``; if ``t+h`` falls inside
-    the holdout window, the residual leaks holdout-period price information
-    into the calibration. Set this to the label's horizon expressed in
-    data-step units — e.g. ``21`` for ``fwd_ret_21d`` on a daily trading
-    calendar; ``3`` for ``fwd_ret_24h`` on 8-hourly crypto data; ``1`` for
-    ``fwd_ret_15m`` on 15-minute bars.
+    ``embargo_steps`` 会从校准集中删除末尾 ``embargo_steps`` 个不同的 validation
+    时间戳。当前瞻收益标签期限 ``h`` 非零时必须这样处理：validation 时间戳 ``t``
+    的残差依赖 ``(t, t+h]`` 内实现的收益；若 ``t+h`` 落入 holdout 窗口，残差会将
+    holdout 期间的价格信息泄漏到校准中。该参数应设为以数据步长表示的标签期限。
+    例如，日频交易日历上的 ``fwd_ret_21d`` 设为 ``21``；8 小时 crypto 数据上的
+    ``fwd_ret_24h`` 设为 ``3``；15 分钟 bars 上的 ``fwd_ret_15m`` 设为 ``1``。
 
-    Output schema matches ``compute_conformal_widths``'s val output:
-    ``[timestamp, symbol, fold_id, width, alpha, calibration_n]`` with
-    ``fold_id = -1`` as a sentinel meaning "holdout, no fold partition".
+    输出 schema 与 ``compute_conformal_widths`` 的 validation 输出一致：
+    ``[timestamp, symbol, fold_id, width, alpha, calibration_n]``。
+    ``fold_id = -1`` 是 sentinel，表示“holdout，不划分 fold”。
     """
     val_dir = _predictions_dir(case_study, val_prediction_hash)
     val_path = val_dir / "predictions.parquet"
@@ -353,13 +332,12 @@ def compute_holdout_conformal_widths(
 def load_conformal_widths(
     case_study: str, prediction_hash: str, *, alpha: float | None = None
 ) -> pl.DataFrame:
-    """Load persisted widths. Filters to a specific alpha if supplied.
+    """加载已持久化宽度；传入 alpha 时筛选指定值。
 
-    Auto-generates ``conformal_widths.parquet`` via ``compute_conformal_widths``
-    when missing so the conformal_weighted allocator works end-to-end inside the
-    canonical sweep without a separate widths-bootstrap step. Only the default
-    alpha is computed on auto-generation; callers asking for a non-default alpha
-    on a fresh prediction set should compute widths up-front.
+    文件缺失时，通过 ``compute_conformal_widths`` 自动生成
+    ``conformal_widths.parquet``，使 conformal_weighted allocator 能在 canonical
+    扫描中端到端工作，无需单独执行宽度 bootstrap。自动生成只计算默认 alpha；
+    新预测集若需要非默认 alpha，调用方应预先计算宽度。
     """
     path = _predictions_dir(case_study, prediction_hash) / "conformal_widths.parquet"
     if not path.exists():
@@ -374,11 +352,11 @@ def load_conformal_widths(
 
 
 def coverage_summary(case_study: str, prediction_hash: str, *, alpha: float | None = None) -> dict:
-    """Per-fold coverage and width-dispersion diagnostics (no side effects)."""
+    """逐 fold 计算覆盖率与宽度离散度诊断，不产生副作用。"""
     pred_dir = _predictions_dir(case_study, prediction_hash)
     preds = pl.read_parquet(pred_dir / "predictions.parquet")
     src_id_col = _detect_id_col(preds.columns)
-    # Widths file always uses canonical "symbol" (see compute_conformal_widths).
+    # 宽度文件始终使用 canonical "symbol"，详见 compute_conformal_widths。
     widths = load_conformal_widths(case_study, prediction_hash, alpha=alpha)
     id_col = "symbol"
 

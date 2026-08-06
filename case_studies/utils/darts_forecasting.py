@@ -1,4 +1,4 @@
-"""Darts-backed global forecasting helpers for production DL case studies."""
+"""基于 Darts 的全局预测辅助函数，供生产级深度学习案例使用。"""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ BASE_TARGET_COL = "_darts_target_1d"
 
 
 def uses_darts_backend(configs: list[dict[str, Any]]) -> bool:
-    """Return True when all configs are Darts-backed supported architectures."""
+    """所有配置均为 Darts 支持的架构时返回 True。"""
     if not configs:
         return False
     return all(
@@ -79,7 +79,7 @@ def _flush_darts_fold_preds(
     fold: int,
     prediction_frames: list[pl.DataFrame],
 ) -> None:
-    """Flush pre-assembled prediction DataFrames (darts builds these during training)."""
+    """写入已组装的预测 DataFrame；Darts 会在训练过程中构建这些数据。"""
     if not prediction_frames:
         return
     _save_parquet(incr_dir / f"{config_name}_fold{fold}.parquet", pl.concat(prediction_frames))
@@ -489,7 +489,7 @@ def run_darts_cv(
     notebook: str | None,
     prediction_split: str = "validation",
 ) -> dict[str, Any]:
-    """Run Darts-backed global forecasting models and emit standard DL artifacts."""
+    """运行基于 Darts 的全局预测模型，并输出标准深度学习工件。"""
     if case_study is None:
         raise ValueError(
             "Darts backends require case_study so the base target series can be built."

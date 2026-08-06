@@ -1,4 +1,4 @@
-"""Stochastic discount factor network on dated cross-sections."""
+"""面向带日期截面数据的 Stochastic Discount Factor 网络。"""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ def run_sdf_fold(
     log_fn=print,
     seed: int = 42,
 ) -> tuple[dict[int, np.ndarray], dict[str, Any]]:
-    """Train the SDF network and emit checkpoint predictions."""
+    """训练 SDF 网络并输出检查点预测。"""
     del n_factors, log_fn
     return run_sdf_fold_with_library(
         chars_train,

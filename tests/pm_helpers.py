@@ -1,32 +1,30 @@
-"""Papermill-based notebook execution helpers.
+"""基于 Papermill 的 notebook 执行辅助函数。
 
-Provides:
-- run_notebook(): Execute a .py notebook via Papermill with parameter injection
-- get_overrides(): Load per-notebook overrides from tests/overrides.yaml
-- collect_chapter_notebooks(): Discover notebooks in chapter directories
-- get_tier() / current_test_tier(): Test-tier routing (per-commit / weekly / on-demand)
-- get_record_mode(): VCR cassette mode (consumed by Step 5)
+主要接口如下：
+- run_notebook()：通过 Papermill 执行 .py notebook，并注入参数；
+- get_overrides()：从 tests/overrides.yaml 读取逐 notebook 覆盖项；
+- collect_chapter_notebooks()：发现各章节目录下的 notebook；
+- get_tier() / current_test_tier()：按每次提交、每周或按需运行进行测试分层；
+- get_record_mode()：读取 VCR cassette 模式，供步骤 5 使用。
 
-NOTE: Notebooks live directly in chapter directories
-(e.g., 05_synthetic_data/01_timegan.py), NOT in code/ subdirs.
+注意：notebook 直接位于章节目录，例如 05_synthetic_data/01_timegan.py，
+不放在 code/ 子目录中。
 
-overrides.yaml schema (per-notebook, all optional):
-    timeout: int (seconds, default 300)
-    parameters: dict (papermill -p overrides)
-    skip: bool — hard skip in uv-native run (Docker tests ignore)
+overrides.yaml 中每个 notebook 可配置以下可选字段：
+    timeout: int，单元格超时秒数，默认 300；
+    parameters: dict，Papermill -p 参数覆盖；
+    skip: bool，在 uv 原生运行中强制跳过，Docker 测试忽略；
     skip_reason: str
     requires_import: str | list[str]
     gpu: bool
     long_running: bool
-    docker_env: str — informational (e.g., "benchmark")
-    tier: "per_commit" | "weekly" | "on_demand" — default "per_commit"
-        Per-commit runs the Tests workflow on every PR/push.
-        Weekly runs the weekly-external scheduled workflow (Step 2).
-        On_demand runs only on manual dispatch (GPU-only NBs).
-    reruns: int — flaky-retry count (consumed once pytest-rerunfailures lands,
-        Step 2). Default 0.
-    record_mode: "replay" | "rewrite" — VCR cassette mode (consumed by Step 5).
-        Default "replay".
+    docker_env: str，仅作说明，例如 "benchmark"；
+    tier: "per_commit" | "weekly" | "on_demand"，默认 "per_commit"；
+        per_commit 在每次 PR 或 push 时运行 Tests workflow；
+        weekly 由 weekly-external 定时 workflow 运行，对应步骤 2；
+        on_demand 只在手动触发时运行，例如仅 GPU 的 notebook；
+    reruns: int，flaky 重试次数，在步骤 2 接入 pytest-rerunfailures 后生效，默认 0；
+    record_mode: "replay" | "rewrite"，VCR cassette 模式，供步骤 5 使用，默认 "replay"。
 """
 
 import os
@@ -40,28 +38,28 @@ import yaml
 REPO_ROOT = Path(__file__).parent.parent
 OVERRIDES_PATH = REPO_ROOT / "tests" / "overrides.yaml"
 
-# Cache loaded overrides
+# 缓存已读取的覆盖配置
 _overrides_cache: dict | None = None
 
 # ---------------------------------------------------------------------------
-# Test tier — controls when a notebook runs in CI.
-# Per-commit (default): every PR / push triggers the Tests workflow.
-# Weekly: only the scheduled weekly-external workflow (Mon 06:00 UTC).
-# On-demand: only manual workflow_dispatch (e.g., GPU-only Tier 3).
+# 测试层级决定 notebook 在 CI 中的运行时机
+# per_commit（默认）：每次 PR 或 push 都触发 Tests workflow
+# weekly：仅由每周一 UTC 06:00 的 weekly-external 定时任务触发
+# on_demand：仅手动 workflow_dispatch 触发，例如仅 GPU 的 Tier 3
 # ---------------------------------------------------------------------------
 TIER_PER_COMMIT = "per_commit"
 TIER_WEEKLY = "weekly"
 TIER_ON_DEMAND = "on_demand"
 VALID_TIERS = frozenset({TIER_PER_COMMIT, TIER_WEEKLY, TIER_ON_DEMAND})
 
-# VCR cassette modes (Step 5: pytest-recording).
+# VCR cassette 模式，对应步骤 5 的 pytest-recording
 RECORD_REPLAY = "replay"
 RECORD_REWRITE = "rewrite"
 VALID_RECORD_MODES = frozenset({RECORD_REPLAY, RECORD_REWRITE})
 
 
 def get_tier(overrides: dict) -> str:
-    """Return the test tier declared by overrides (default: per_commit)."""
+    """返回覆盖配置声明的测试层级，默认为 per_commit。"""
     tier = overrides.get("tier") or TIER_PER_COMMIT
     if tier not in VALID_TIERS:
         raise ValueError(
@@ -71,11 +69,10 @@ def get_tier(overrides: dict) -> str:
 
 
 def current_test_tier() -> str:
-    """Return the tier the current pytest run is targeting.
+    """返回当前 pytest 运行所针对的测试层级。
 
-    Read from ML4T_TEST_TIER env var; defaults to per_commit so existing
-    workflows that don't set it keep their current behavior (only NBs
-    without a tier key — i.e., tier=per_commit — execute).
+    从 ML4T_TEST_TIER 环境变量读取；默认为 per_commit，使未设置该变量的现有 workflow
+    保持原行为，即只执行未声明 tier 或 tier=per_commit 的 notebook。
     """
     tier = os.environ.get("ML4T_TEST_TIER") or TIER_PER_COMMIT
     if tier not in VALID_TIERS:
@@ -84,11 +81,10 @@ def current_test_tier() -> str:
 
 
 def get_reruns(overrides: dict) -> int:
-    """Return per-notebook flaky retry count (default 0).
+    """返回逐 notebook 的 flaky 重试次数，默认 0。
 
-    Consumed by Step 2 (pytest-rerunfailures dep + collection hook adds
-    @pytest.mark.flaky(reruns=N) when N > 0). Until that lands the value
-    is parsed but no retries happen.
+    步骤 2 接入 pytest-rerunfailures 后，collection hook 会在 N > 0 时添加
+    @pytest.mark.flaky(reruns=N)。接入前只解析该值，不执行重试。
     """
     val = overrides.get("reruns", 0)
     if not isinstance(val, int) or val < 0:
@@ -97,7 +93,7 @@ def get_reruns(overrides: dict) -> int:
 
 
 def get_record_mode(overrides: dict) -> str:
-    """Return VCR cassette mode for the notebook (default: replay)."""
+    """返回 notebook 的 VCR cassette 模式，默认为 replay。"""
     mode = overrides.get("record_mode") or RECORD_REPLAY
     if mode not in VALID_RECORD_MODES:
         raise ValueError(
@@ -107,14 +103,14 @@ def get_record_mode(overrides: dict) -> str:
 
 
 def get_overrides(notebook_key: str) -> dict:
-    """Get parameter overrides for a notebook from tests/overrides.yaml.
+    """从 tests/overrides.yaml 读取 notebook 参数覆盖。
 
-    Args:
-        notebook_key: Notebook path relative to repo root, no extension.
-                      e.g., "05_synthetic_data/02_tailgan_tail_risk"
+    参数：
+        notebook_key: 相对仓库根目录且不带扩展名的 notebook 路径，
+            例如 "05_synthetic_data/02_tailgan_tail_risk"。
 
-    Returns:
-        Dict with optional keys: timeout, gpu, parameters
+    返回：
+        可包含 timeout、gpu、parameters 的字典。
     """
     global _overrides_cache
     if _overrides_cache is None:
@@ -128,18 +124,17 @@ def get_overrides(notebook_key: str) -> dict:
 
 
 def sync_notebook(py_path: Path) -> Path:
-    """Sync a .py notebook to a temporary .ipynb via Jupytext.
+    """通过 Jupytext 将 .py notebook 同步为临时 .ipynb。
 
-    Writes to a temp file so the real .ipynb (which may contain pre-executed
-    outputs) is never overwritten.
+    写入临时文件，避免覆盖可能含有预执行输出的正式 .ipynb。
 
-    Args:
-        py_path: Path to the .py source file
+    参数：
+        py_path: .py 源文件路径。
 
-    Returns:
-        Path to a temporary .ipynb file (caller must clean up)
+    返回：
+        临时 .ipynb 路径，由调用方负责清理。
     """
-    # Write to a temp file — never touch the real .ipynb
+    # 写入临时文件，不改正式 .ipynb
     tmp_fd, tmp_path_str = tempfile.mkstemp(suffix=".ipynb", prefix=f"_pm_{py_path.stem}_")
     os.close(tmp_fd)
     tmp_ipynb = Path(tmp_path_str)
@@ -182,26 +177,25 @@ def run_notebook(
     log_path: Path | None = None,
     cwd: Path | None = None,
 ) -> dict:
-    """Execute a notebook via Papermill with parameter injection.
+    """通过 Papermill 注入参数并执行 notebook。
 
-    This is the core test helper. It:
-    1. Syncs .py -> .ipynb via Jupytext
-    2. Executes via Papermill with parameter overrides
-    3. Logs per-cell progress to log_path (if provided)
-    4. Returns status and error info
+    这是 notebook 测试的核心辅助函数，依次完成：
+    1. 通过 Jupytext 将 .py 同步为 .ipynb；
+    2. 使用参数覆盖执行 Papermill；
+    3. 如提供 log_path，则记录逐单元格进度；
+    4. 返回状态与错误信息。
 
-    Args:
-        py_path: Path to the .py notebook source
-        parameters: Dict of parameters to inject (overrides defaults in parameters cell)
-        timeout: Per-cell timeout in seconds
-        output_dir: Directory for ML4T_OUTPUT_DIR (redirects saves to temp)
-        data_dir: Directory for ML4T_DATA_PATH (test data location)
-        extra_env: Additional environment variables for notebook execution
-        log_path: Path to progress log file (appended to)
+    参数：
+        py_path: .py notebook 源文件路径。
+        parameters: 注入参数字典，覆盖 parameters 单元格默认值。
+        timeout: 单个单元格超时秒数。
+        output_dir: ML4T_OUTPUT_DIR 目录，将写入重定向至临时位置。
+        data_dir: ML4T_DATA_PATH 目录，即测试数据位置。
+        extra_env: notebook 执行时附加的环境变量。
+        log_path: 追加写入的进度日志路径。
 
-    Returns:
-        Dict with keys: status ("ok" or "error"), error (str if failed),
-        duration_s (float), n_cells (int)
+    返回：
+        包含 status、error、duration_s 和 n_cells 的字典；status 为 "ok" 或 "error"。
     """
     import time
 
@@ -218,7 +212,7 @@ def run_notebook(
 
     _log(f"START {nb_name} (timeout={timeout}s)")
 
-    # Sync to a temp .ipynb (never overwrites the real .ipynb)
+    # 同步为临时 .ipynb，不覆盖正式文件
     tmp_ipynb: Path | None = None
     try:
         tmp_ipynb = sync_notebook(py_path)
@@ -233,11 +227,11 @@ def run_notebook(
 
     ipynb_path = tmp_ipynb
 
-    # Executed notebook output path
+    # 已执行 notebook 的输出路径
     executed_path = py_path.parent / f"_executed_{py_path.stem}.ipynb"
 
-    # Setup environment - Papermill's execute_notebook inherits os.environ,
-    # so we temporarily set env vars and restore them after execution.
+    # 配置执行环境。Papermill execute_notebook 会继承 os.environ，
+    # 因此临时设置环境变量，并在执行后恢复
     saved_env = {}
     env_vars = {
         "MPLBACKEND": "Agg",
@@ -252,16 +246,15 @@ def run_notebook(
     if extra_env:
         env_vars.update({key: str(value) for key, value in extra_env.items()})
 
-    # PYTHONPATH includes repo root for utils imports + notebook dir for sibling imports
+    # PYTHONPATH 同时包含仓库根目录和 notebook 目录，分别支持 utils 与同级模块导入
     existing = os.environ.get("PYTHONPATH", "")
     nb_dir = str(py_path.parent.resolve())
     env_vars["PYTHONPATH"] = (
         f"{REPO_ROOT}:{nb_dir}:{existing}" if existing else f"{REPO_ROOT}:{nb_dir}"
     )
 
-    # Ensure torch's bundled CUDA libraries are found before system ones.
-    # The system libcudart.so.12 may be outdated and missing symbols like
-    # cudaGetDriverEntryPointByVersion that torch's bundled version provides.
+    # 确保优先找到 torch 自带的 CUDA 库。系统 libcudart.so.12 可能版本过旧，
+    # 缺少 torch 自带版本提供的 cudaGetDriverEntryPointByVersion 等符号
     try:
         import torch
 
@@ -279,16 +272,16 @@ def run_notebook(
             if key in remove_vars:
                 remove_vars.remove(key)
 
-    # Apply environment changes
+    # 应用环境变量变更
     for key, value in env_vars.items():
         saved_env[key] = os.environ.get(key)
         os.environ[key] = value
     for key in remove_vars:
         saved_env[key] = os.environ.pop(key, None)
 
-    # Cell-level progress — always log to /tmp/ml4t-pm-{name}.log for visibility.
-    # Since request_save_on_cell_execute=True, the executed notebook is updated
-    # after each cell. Monitor it with: watch -n5 'python -c "import json; ..."'
+    # 单元格级进度始终写入 /tmp/ml4t-pm-{name}.log，便于观察
+    # request_save_on_cell_execute=True 会在每个单元格后更新 notebook，
+    # 可通过 watch -n5 'python -c "import json; ..."' 监控
     progress_log = Path(f"/tmp/ml4t-pm-{nb_name}.log")
     n_cells = 0
     try:
@@ -306,7 +299,7 @@ def run_notebook(
             progress_bar=False,
             log_output=True,
         )
-        # Count cells in executed notebook
+        # 统计已执行 notebook 的单元格数量
         try:
             import nbformat
 
@@ -338,40 +331,39 @@ def run_notebook(
         _log(f"FAIL  {nb_name}: {e} ({elapsed:.1f}s)")
         return {"status": "error", "error": str(e), "duration_s": elapsed, "n_cells": 0}
     finally:
-        # Restore environment
+        # 恢复环境变量
         for key, value in saved_env.items():
             if value is None:
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
-        # Clean up temp input notebook
+        # 清理临时输入 notebook
         if tmp_ipynb is not None and tmp_ipynb.exists():
             tmp_ipynb.unlink()
-        # Clean up executed notebook
+        # 清理已执行 notebook
         if executed_path.exists():
             executed_path.unlink()
 
 
 def collect_chapter_notebooks(repo_root: Path, chapter_range: range) -> list[Path]:
-    """Collect all teaching notebooks from chapter directories.
+    """收集章节目录中的全部教学 notebook。
 
-    NOTE: Review repo has flat layout — notebooks live directly in
-    chapter directories (e.g., 05_synthetic_data/01_timegan.py),
-    NOT in code/ subdirectories.
+    仓库采用扁平结构；notebook 直接位于章节目录，例如
+    05_synthetic_data/01_timegan.py，而不在 code/ 子目录中。
 
-    Args:
-        repo_root: Repository root path
-        chapter_range: Range of chapter numbers to include
+    参数：
+        repo_root: 仓库根目录。
+        chapter_range: 需要纳入的章节编号范围。
 
-    Returns:
-        Sorted list of .py notebook paths
+    返回：
+        排序后的 .py notebook 路径列表。
     """
     notebooks = []
     for chapter_dir in sorted(repo_root.glob("[0-9][0-9]_*")):
         if not chapter_dir.is_dir():
             continue
 
-        # Extract chapter number from directory name
+        # 从目录名提取章节编号
         try:
             ch_num = int(chapter_dir.name[:2])
         except ValueError:
@@ -380,10 +372,10 @@ def collect_chapter_notebooks(repo_root: Path, chapter_range: range) -> list[Pat
         if ch_num not in chapter_range:
             continue
 
-        # Review repo: notebooks are directly in the chapter directory
+        # notebook 直接位于章节目录
         for notebook in sorted(chapter_dir.glob("*.py")):
-            # Skip non-notebook files — use startswith to avoid false positives
-            # (e.g., "test_" must not match "backtest_")
+            # 跳过非 notebook 文件；使用 startswith 避免误匹配，
+            # 例如 "test_" 不应匹配 "backtest_"
             if any(
                 notebook.name.startswith(prefix)
                 for prefix in [
@@ -396,14 +388,14 @@ def collect_chapter_notebooks(repo_root: Path, chapter_range: range) -> list[Pat
             ) or any(x in notebook.name for x in ["__pycache__", "__init__"]):
                 continue
 
-            # Skip archived/draft/reserved directories
+            # 跳过归档、草稿和保留目录
             if any(
                 x in str(notebook)
                 for x in ["_archive", "archived", "drafts", "inventory", "_reserved"]
             ):
                 continue
 
-            # Skip helper/utility files (start with _)
+            # 跳过以下划线开头的辅助文件
             if notebook.name.startswith("_"):
                 continue
 

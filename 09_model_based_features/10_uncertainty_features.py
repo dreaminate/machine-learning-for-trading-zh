@@ -14,28 +14,27 @@
 # ---
 
 # %% [markdown]
-# # Uncertainty Features
+# # 不确定性特征
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# This notebook demonstrates Bayesian and frequentist approaches to extracting
-# **uncertainty features** — posterior distributions and prediction intervals
-# become ML inputs, not just diagnostics.
+# 本 notebook 分别使用 Bayesian 与频率学派方法提取**不确定性特征**。后验分布和预测
+# 区间不再只是诊断结果，而是作为机器学习模型的输入。
 #
-# **Learning Objectives**:
-# - Understand the uncertainty-as-feature principle
-# - Implement a walk-forward stochastic volatility (SV) model with filtered posteriors
-# - Extract `vol_posterior_std`, `vol_ci_width`, `vol_of_vol`, and `vol_persistence`
-# - Compute ARIMA forecast uncertainty on log-volatility with proper back-transform
+# **学习目标**：
+# - 理解“将不确定性作为特征”的原则
+# - 实现带滤波后验的滚动前推随机波动率（SV）模型
+# - 提取 `vol_posterior_std`、`vol_ci_width`、`vol_of_vol` 与 `vol_persistence`
+# - 在对数波动率上计算 ARIMA 预测不确定性，并正确反变换
 #
-# **Book Reference**: Chapter 9, Section 9.4 (Uncertainty Features)
+# **教材对应章节**：第 9 章第 9.4 节（不确定性特征）
 #
-# **Prerequisites**: `08_garch_volatility` for frequentist volatility modeling
-# (GARCH provides point estimates; this notebook adds uncertainty quantification).
-# `09_har_rough_volatility` for realized volatility estimators.
+# **前置内容**：`08_garch_volatility` 中的频率学派波动率建模；GARCH 给出点估计，
+# 本 notebook 在此基础上加入不确定性量化。已实现波动率估计量见
+# `09_har_rough_volatility`。
 
 # %%
-"""Uncertainty Features — walk-forward SV posteriors and ARIMA forecast intervals."""
+"""不确定性特征：滚动前推 SV 后验与 ARIMA 预测区间。"""
 
 from datetime import datetime
 
@@ -57,11 +56,11 @@ from utils.paths import get_case_study_dir
 from utils.reproducibility import set_global_seeds
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产环境默认值；CI 通过 Papermill 注入覆盖参数
 N_DRAWS = 1000
 N_TUNE = 2000
 N_CHAINS = 2
-REFIT_INTERVAL = 63  # Quarterly (~252/4 trading days)
+REFIT_INTERVAL = 63  # 每季度一次，约为 252/4 个交易日
 ARIMA_WINDOW = 252
 TRAIN_DAYS = 252
 SEED = 42
@@ -70,7 +69,7 @@ SEED = 42
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ## Load Data
+# ## 加载数据
 
 # %%
 etfs = load_etfs(symbols=["SPY"])
@@ -92,13 +91,12 @@ print(f"Date range: {returns.index.min()} to {returns.index.max()}")
 print(f"Sample mean: {returns.mean():.4f}%, Sample std: {returns.std():.4f}%")
 
 # %% [markdown]
-# ## Garman-Klass Realized Volatility
+# ## Garman-Klass 已实现波动率
 #
-# ARIMA forecast uncertainty requires a volatility target series. We use the
-# Garman-Klass estimator (Garman and Klass, 1980) rather than close-to-close
-# rolling standard deviation. GK incorporates open, high, low, and close prices,
-# producing a more efficient estimator — see `09_har_rough_volatility` for the
-# full comparison of range-based estimators.
+# ARIMA 不确定性预测需要一条波动率目标序列。这里使用 Garman-Klass 估计量
+# （Garman 与 Klass，1980），而不是收盘价到收盘价的滚动标准差。GK 同时利用开盘价、
+# 最高价、最低价和收盘价，估计效率更高。基于价格区间的估计量完整比较见
+# `09_har_rough_volatility`。
 
 # %%
 sp500_gk = sp500.with_columns(
@@ -120,14 +118,12 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# ## The Uncertainty-as-Feature Principle
+# ## 将不确定性作为特征
 #
-# Any point estimate becomes a distributional feature under Bayesian inference.
-# A brief example: the Sharpe ratio. The frequentist estimate is a single number;
-# the Bayesian posterior reveals how uncertain that number is. The same principle
-# applies to volatility, hedge ratios, and any model parameter — the posterior
-# width is itself a feature. Chapter 17 develops Bayesian Sharpe estimation fully;
-# here we apply the principle to volatility and forecasts.
+# 在 Bayesian 推断下，任何点估计都可以扩展为分布特征。以 Sharpe Ratio 为例，
+# 频率学派估计只给出一个数值，Bayesian 后验则同时反映该数值的不确定程度。同一原则
+# 适用于波动率、对冲比率及其他模型参数：后验分布宽度本身就是特征。第 17 章完整介绍
+# Bayesian Sharpe 估计；这里将该原则用于波动率与预测。
 
 # %%
 freq_sharpe = (returns.mean() / returns.std()) * np.sqrt(252)
@@ -137,37 +133,35 @@ print("The Bayesian version (Chapter 17) produces a full posterior distribution,
 print("yielding credible intervals and probability statements like P(SR > 0).")
 
 # %% [markdown]
-# ## Stochastic Volatility Model — Walk-Forward
+# ## 随机波动率模型：滚动前推
 #
-# The canonical SV model specifies an AR(1) process in log-volatility:
+# 经典 SV 模型将对数波动率设为 AR(1) 过程：
 #
 # $$\log(\sigma_t) = \mu_h + \phi \cdot (\log(\sigma_{t-1}) - \mu_h) + \sigma_\eta \cdot \eta_t$$
 #
-# We implement this using `pm.AR` with the centered parameterization:
+# 这里使用 `pm.AR` 和中心化参数形式实现：
 # $\tilde{h}_t = \phi \cdot \tilde{h}_{t-1} + \sigma_\eta \cdot \eta_t$
-# where $\tilde{h}_t = h_t - \mu_h$. The observation model uses Student-t
-# rather than Gaussian to handle fat tails in financial returns.
+# 其中 $\tilde{h}_t = h_t - \mu_h$。观测模型采用 Student-t 分布而非 Gaussian 分布，
+# 以处理金融收益率的肥尾。
 #
-# ### Walk-Forward Protocol
+# ### 滚动前推规程
 #
-# To maintain point-in-time integrity, we refit the SV model at quarterly
-# boundaries on a trailing training window. At each refit, we extract the
-# **filtered final state** — the posterior at the last time step, conditioned
-# only on data up to that point. Between refits, features carry forward the
-# most recent posterior state. This mirrors the GARCH walk-forward in
-# `08_garch_volatility` but with quarterly cadence due to MCMC cost.
+# 为保持时点一致性，在每个季度边界上使用后向训练窗口重新拟合 SV 模型。每次重估时，
+# 提取**滤波后的最终状态**，即只以截至该时点的数据为条件、最后一个时间步的后验。
+# 两次重估之间沿用最近的后验状态。该流程与 `08_garch_volatility` 中的 GARCH 滚动
+# 前推一致，但考虑到 MCMC 成本，重估频率设为季度。
 
 # %% [markdown]
-# ### SV Model Specification
+# ### SV 模型设定
 #
-# Define the model as a function for reuse across walk-forward folds.
+# 将模型定义为函数，以便在各滚动前推折中复用。
 
 
 # %%
 def fit_sv_model(returns_array, n_draws, n_tune, n_chains):
-    """Fit AR(1) stochastic volatility with Student-t observations.
+    """拟合采用 Student-t 观测分布的 AR(1) 随机波动率模型。
 
-    Returns the MCMC trace (InferenceData object).
+    返回 MCMC 轨迹，即 InferenceData 对象。
     """
     with pm.Model() as sv_model:
         mu_h = pm.Normal("mu_h", mu=0, sigma=5)
@@ -201,11 +195,10 @@ def fit_sv_model(returns_array, n_draws, n_tune, n_chains):
 
 
 # %% [markdown]
-# ### Walk-Forward Execution
+# ### 执行滚动前推
 #
-# Refit every `REFIT_INTERVAL` trading days (~quarterly). Each refit trains
-# on the preceding `TRAIN_DAYS` observations. Between refits, we carry forward
-# the filtered posterior from the training window's final state.
+# 每隔 `REFIT_INTERVAL` 个交易日重估一次，约为每季度一次。每次使用此前
+# `TRAIN_DAYS` 个观测训练；两次重估之间沿用训练窗口最终状态的滤波后验。
 
 # %%
 forecast_start = len(returns) - TRAIN_DAYS
@@ -234,7 +227,7 @@ for refit_idx, t in enumerate(refit_points):
     trace = fit_sv_model(train_data, N_DRAWS, N_TUNE, N_CHAINS)
     last_trace = trace
 
-    # Extract FILTERED final state — posterior at the last training time step
+    # 提取滤波后的最终状态，即训练期最后一个时间步的后验
     vol_final = trace.posterior["volatility"].values[:, :, -1].flatten()
     phi_post = trace.posterior["phi"].values.flatten()
     sigma_eta_post = trace.posterior["sigma_eta"].values.flatten()
@@ -248,12 +241,12 @@ for refit_idx, t in enumerate(refit_points):
         "vol_persistence": phi_post.mean(),
     }
 
-    # Carry forward to each day until next refit
+    # 沿用至下一次重估前的每个交易日
     for dt in carry_dates:
         row = {"timestamp": dt, **features}
         sv_features_list.append(row)
 
-    # Per-refit diagnostics
+    # 每次重估的诊断信息
     n_div = int(trace.sample_stats["diverging"].values.sum())
     print(
         f"    phi={phi_post.mean():.3f}, sigma_eta={sigma_eta_post.mean():.3f}, "
@@ -264,21 +257,18 @@ sv_features_df = pd.DataFrame(sv_features_list).set_index("timestamp")
 print(f"\nSV features: {len(sv_features_df)} daily observations ({n_refits} refit points)")
 
 # %% [markdown]
-# ### MCMC Diagnostics
+# ### MCMC 诊断
 #
-# Beyond divergence counts, we check $\hat{R}$ (convergence across chains) and
-# effective sample size (ESS). $\hat{R} > 1.05$ or ESS below 100 indicate the
-# sampler has not explored the posterior adequately.
+# 除发散次数外，还需要检查 $\hat{R}$（不同链之间的收敛情况）和有效样本量（ESS）。
+# $\hat{R} > 1.05$ 或 ESS 低于 100，说明采样器尚未充分探索后验分布。
 #
-# SV models are notoriously difficult for NUTS because the latent AR(1) path
-# creates a funnel geometry between $\phi$, $\sigma_\eta$, and the 252 latent
-# states. Expect lower ESS for these parameters than for $\mu_h$ and $\nu$,
-# which are better identified. This is a genuine operational consideration:
-# production SV implementations often use particle MCMC or sequential Monte
-# Carlo rather than NUTS to handle this geometry.
+# SV 模型对 NUTS 一向较难，因为潜在 AR(1) 路径会在 $\phi$、$\sigma_\eta$ 与 252 个
+# 潜在状态之间形成漏斗形几何结构。因此，这些参数的 ESS 通常低于识别更充分的
+# $\mu_h$ 和 $\nu$。这也是实际运行时必须考虑的问题：生产级 SV 实现经常采用粒子
+# MCMC 或 Sequential Monte Carlo，而不是 NUTS，以处理这种几何结构。
 
 # %%
-# Diagnostics from the last refit
+# 最近一次重估的诊断
 diag_vars = ["phi", "sigma_eta", "mu_h", "nu"]
 summary = az.summary(last_trace, var_names=diag_vars)
 display(summary)
@@ -287,11 +277,10 @@ n_divergences = int(last_trace.sample_stats["diverging"].values.sum())
 print(f"\nDivergences: {n_divergences}")
 
 # %% [markdown]
-# ### Walk-Forward SV Features
+# ### 滚动前推 SV 特征
 #
-# The plot shows piecewise-constant features that update at each quarterly
-# refit. This honestly reflects the production protocol: features carry the
-# last filtered state forward between re-estimations.
+# 图中为分段常数特征，每季度重估时更新一次。这与生产规程一致：两次重估之间，
+# 特征沿用最近一次滤波状态。
 
 # %%
 fig, axes = plt.subplots(2, 1, figsize=(14, 8), sharex=True)
@@ -344,13 +333,11 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# **Interpretation**: The step-function updates show how SV features evolve at
-# quarterly refits. Between refits, features are constant — reflecting the
-# production reality that MCMC is too expensive to run daily. The CI width
-# varies across refits, widening during uncertain periods.
+# **解释**：阶梯函数反映 SV 特征在季度重估时的变化。由于每日运行 MCMC 的成本过高，
+# 两次重估之间特征保持不变。置信区间宽度随重估时点变化，在不确定性较高的时期扩大。
 
 # %% [markdown]
-# ### Parameter Posteriors (Last Refit)
+# ### 参数后验（最近一次重估）
 
 # %%
 phi_samples = last_trace.posterior["phi"].values.flatten()
@@ -385,44 +372,40 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# **Interpretation**: The $\phi$ posterior captures volatility persistence — values
-# near 1 mean shocks decay slowly (clustering), lower values indicate faster
-# mean-reversion. The $\nu$ posterior indicates tail thickness: values near 4–6
-# confirm that Student-t is substantially better than Gaussian ($\nu \to \infty$);
-# values above 30 suggest Gaussian is adequate. Both $\sigma_\eta$ (vol-of-vol)
-# and $\phi$ are re-estimated quarterly and serve as slowly varying features.
+# **解释**：$\phi$ 的后验反映波动率持续性。取值接近 1 表示冲击衰减缓慢、聚集性强；
+# 较低的取值表示均值回归更快。$\nu$ 的后验反映尾部厚度：取值约为 4-6 时，Student-t
+# 通常明显优于 Gaussian（$\nu \to \infty$）；取值高于 30 则说明 Gaussian 已较为充分。
+# $\sigma_\eta$（波动率的波动率）与 $\phi$ 均按季度重估，作为缓慢变化的特征。
 
 # %% [markdown]
-# ### Scalability
+# ### 可扩展性
 #
-# Full MCMC-based SV is practical for small universes (tens of assets). For
-# large panels (1000+ assets), pragmatic alternatives include:
-# - **Sector aggregates**: Run SV on sector ETFs, broadcast uncertainty features
-# - **Variational inference**: `pm.fit()` gives faster but less accurate posteriors
-# - **GARCH baseline with SV overlay**: Reserve SV for portfolio-level risk
+# 基于完整 MCMC 的 SV 适用于几十只资产的小型标的池。对于 1,000 只以上资产的大型
+# 面板，可采用以下替代方案：
+# - **行业汇总**：在行业 ETF 上运行 SV，再将不确定性特征映射到行业成分
+# - **变分推断**：`pm.fit()` 速度更快，但后验精度较低
+# - **GARCH 基准叠加 SV**：只在投资组合层面的风险估计中使用 SV
 #
-# See the chapter text (§9.4) for universe-size guidance.
+# 不同标的池规模的建议见教材第 9.4 节。
 
 # %% [markdown]
-# ## ARIMA Forecast Uncertainty on Log-Volatility
+# ## 对数波动率上的 ARIMA 预测不确定性
 #
-# ARIMA produces prediction intervals alongside point forecasts. We apply it
-# to **log-volatility** rather than raw volatility for two reasons:
+# ARIMA 除点预测外，还能给出预测区间。这里对**对数波动率**而非原始波动率建模，
+# 原因有二：
 #
-# 1. Log-transform ensures forecasts stay positive (volatility cannot be negative)
-# 2. ARIMA residuals on log-vol are more Gaussian, improving interval coverage
+# 1. 对数变换保证反变换后的预测为正，因为波动率不能为负
+# 2. 对数波动率上的 ARIMA 残差更接近 Gaussian，有助于提高区间覆盖率
 #
-# The back-transform uses the log-normal property: $\exp(\mu_f)$ gives the
-# **median** forecast on the original scale (not the mean, which is
-# $\exp(\mu_f + \sigma_f^2/2)$). The prediction interval is
+# 反变换利用对数正态分布性质：$\exp(\mu_f)$ 给出原尺度上的预测**中位数**，而不是
+# 均值 $\exp(\mu_f + \sigma_f^2/2)$。预测区间为
 # $[\exp(\mu_f - z \cdot \sigma_f),\; \exp(\mu_f + z \cdot \sigma_f)]$.
-# Both the median and the interval are exact, not approximations.
+# 该中位数和区间均为精确变换，并非近似值。
 
 # %% [markdown]
-# ### Pre-ARIMA Diagnostics
+# ### ARIMA 拟合前诊断
 #
-# Before fitting, verify that log-volatility is stationary (confirming $d=0$)
-# and examine autocorrelation structure.
+# 拟合前先确认对数波动率平稳，即 d=0，并检查自相关结构。
 
 # %%
 log_rv = np.log(rv_gk.clip(lower=1e-8))
@@ -435,23 +418,21 @@ print(f"Stationarity: {stat_check.consensus} (agreement: {stat_check.agreement_s
 print(f"Suggested ARIMA order: {acf_analysis.suggested_arima_order}")
 
 # %% [markdown]
-# ### Order Selection and Rolling Forecast via Nixtla
+# ### 使用 Nixtla 选择阶数并进行滚动预测
 #
-# We use Nixtla's `AutoARIMA` (compiled C, AIC-based order selection) on the
-# first training window to choose (p, d, q), then roll forward with that fixed
-# order using Nixtla's `ARIMA` for speed. The model operates on
-# $\log(\text{RV}_{GK})$; we back-transform to the original scale afterward.
+# 首先在第一个训练窗口上使用 Nixtla 的 `AutoARIMA`（C 编译实现，按 AIC 选择阶数）
+# 选择 (p, d, q)，随后为提高速度，使用 Nixtla `ARIMA` 以固定阶数滚动预测。模型在
+# $\log(\text{RV}_{GK})$ 上运行，预测完成后再反变换至原尺度。
 #
-# $\exp(\hat{\mu}_f)$ gives the **median** forecast on the original scale
-# (not the mean $\exp(\hat{\mu}_f + \hat{\sigma}_f^2/2)$), which is more
-# robust for position sizing.
+# $\exp(\hat{\mu}_f)$ 给出原尺度上的预测**中位数**，而不是均值
+# $\exp(\hat{\mu}_f + \hat{\sigma}_f^2/2)$；用于头寸规模控制时，中位数更稳健。
 
 # %%
 from statsforecast.models import ARIMA as NixtlaARIMA
 
 log_rv_clean = log_rv.dropna()
 
-# Step 1: AutoARIMA order selection on first training window
+# 第一步：在首个训练窗口上使用 AutoARIMA 选择阶数
 first_window_df = pd.DataFrame(
     {
         "unique_id": "SPY",
@@ -467,7 +448,7 @@ p, q, P, Q, s, d, D = selected_order
 print(f"AutoARIMA selected: ARIMA({p},{d},{q})")
 
 # %%
-# Step 2: Rolling forecast with fixed order (fast)
+# 第二步：使用固定阶数进行滚动预测，以提高速度
 n_total = len(log_rv_clean)
 n_windows = n_total - ARIMA_WINDOW
 
@@ -492,7 +473,7 @@ cv_result = sf.cross_validation(
     level=[95],
 )
 
-# Back-transform from log scale to original scale
+# 从对数尺度反变换至原尺度
 col = "ARIMA"
 arima_df = pd.DataFrame(
     {
@@ -506,7 +487,7 @@ arima_df = pd.DataFrame(
 arima_df["arima_ci_width"] = arima_df["arima_hi_95"] - arima_df["arima_lo_95"]
 arima_df["forecast_uncertainty_ratio"] = arima_df["arima_ci_width"] / arima_df["arima_forecast"]
 
-# Forecast std from the CI width on original scale (robust to negative log-CIs)
+# 根据原尺度置信区间宽度计算预测标准差，可稳健处理对数尺度下的负区间端点
 arima_df["arima_forecast_std"] = arima_df["arima_ci_width"] / (2 * 1.96)
 
 arima_df = arima_df.set_index("timestamp")
@@ -558,15 +539,13 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# **Interpretation**: The forecast standard error spikes during volatile periods
-# (COVID, 2022 rate hikes) — precisely when the model is least confident.
-# The log-normal back-transform produces asymmetric prediction intervals on the
-# original scale: wider on the upside, reflecting that volatility spikes are
-# unbounded while the floor is zero. The order was selected by AutoARIMA on
-# the first window; periodic reselection would guard against structural change.
+# **解释**：COVID 冲击、2022 年加息等高波动期，预测标准误会明显上升，这正是模型
+# 置信度最低的阶段。对数正态反变换在原尺度上产生非对称预测区间：上侧更宽，因为
+# 波动率上升没有上限，而下限为零。当前阶数由 AutoARIMA 在首个窗口上选择；定期
+# 重新选择阶数有助于应对结构变化。
 
 # %% [markdown]
-# ## Feature Summary
+# ## 特征汇总
 
 # %%
 print("SV Uncertainty Features (Walk-Forward):")
@@ -580,21 +559,18 @@ display(
 )
 
 # %% [markdown]
-# ### Production Notes
+# ### 生产应用说明
 #
-# The walk-forward protocol implemented above is the correct production pattern:
-# SV features are re-estimated at periodic boundaries and carried forward between
-# refits. ARIMA features update daily with negligible cost (refit on a rolling
-# window and call `get_forecast()`).
+# 上述滚动前推规程符合生产应用模式：SV 特征在定期边界上重估，并在两次重估之间沿用。
+# ARIMA 特征的日更成本很低，只需在滚动窗口上重估并调用 `get_forecast()`。
 #
-# For production hardening beyond this notebook:
-# - **Particle filtering** provides online posterior updates without full MCMC
-#   re-estimation — useful for daily SV updates between quarterly refits
-# - AutoARIMA reselects the order at each window automatically; for even
-#   faster rolling forecasts, fix the order after an initial selection pass
+# 进一步用于生产环境时，可考虑：
+# - **粒子滤波**：无需完整重跑 MCMC 即可在线更新后验，适合在季度重估之间每日更新 SV
+# - AutoARIMA 可以在每个窗口自动重新选择阶数；若需进一步提高滚动预测速度，可在首次
+#   选择后固定阶数
 
 # %% [markdown]
-# ## Save Uncertainty Features
+# ## 保存不确定性特征
 
 # %%
 MODEL_DIR = get_case_study_dir("etfs") / "models" / "time_series"
@@ -619,23 +595,19 @@ print(f"Saved SV uncertainty features to {sv_path}")
 print(f"  Shape: {sv_output.shape}")
 
 # %% [markdown]
-# ## Key Takeaways
+# ## 要点
 #
-# 1. **Walk-forward SV preserves point-in-time integrity** — the filtered final
-#    state from each training window produces features conditioned only on past
-#    data, unlike full-sample smoothed posteriors
-# 2. **Student-t observation model handles fat tails** — the estimated $\nu$
-#    posterior confirms whether Gaussian is adequate; values near 4–6 show
-#    Student-t materially improves the fit
-# 3. **Vol persistence ($\phi$) and vol-of-vol ($\sigma_\eta$)** are complementary:
-#    $\phi$ near 1 means shocks decay slowly; high $\sigma_\eta$ means the
-#    volatility process itself is unstable
-# 4. **Log-vol ARIMA ensures positive forecasts** — the log-normal back-transform
-#    produces exact, asymmetric prediction intervals on the original scale
-# 5. **MCMC diagnostics go beyond divergences** — $\hat{R}$, ESS, and the $\nu$
-#    posterior all provide information about posterior reliability
-# 6. **Computational cost scales with universe** — full MCMC is practical for
-#    tens of assets; large panels require variational inference or sector aggregates
+# 1. **滚动前推 SV 保持时点一致性**：每个训练窗口的滤波最终状态只以历史数据为条件，
+#    不同于使用全样本的平滑后验
+# 2. **Student-t 观测模型处理肥尾**：估计得到的 $\nu$ 后验可判断 Gaussian 是否充分；
+#    取值约为 4-6 时，Student-t 通常能显著改善拟合
+# 3. **波动率持续性 $\phi$ 与波动率的波动率 $\sigma_\eta$ 互为补充**：$\phi$ 接近 1
+#    表示冲击衰减缓慢，$\sigma_\eta$ 较高表示波动率过程本身不稳定
+# 4. **对数波动率 ARIMA 保证预测为正**：对数正态反变换在原尺度上产生精确、非对称的
+#    预测区间
+# 5. **MCMC 诊断不止发散次数**：$\hat{R}$、ESS 与 $\nu$ 后验都能反映后验可靠性
+# 6. **计算成本随标的池规模增长**：完整 MCMC 适合几十只资产；大型面板需要使用
+#    变分推断或行业汇总
 #
-# **Previous**: `09_har_rough_volatility` for multi-horizon volatility decomposition.
-# **Next**: `11_hmm_regimes` for regime detection via Hidden Markov Models.
+# **前序内容**：`09_har_rough_volatility` 介绍多周期波动率分解。
+# **下一步**：`11_hmm_regimes` 使用 Hidden Markov Model 识别市场状态。
